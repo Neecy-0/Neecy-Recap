@@ -1,0 +1,156 @@
+import type {
+  AppSettings,
+  DashboardSummary,
+  DataQueryConfig,
+  DataQueryResult,
+  DataStatusSummary,
+  ListenBrainzSyncMode,
+  PaginatedScrobblesResult,
+  ScrobbleSortColumn,
+  ScrobbleSortDirection,
+  SyncCheckpoint,
+  SyncJob,
+  TimePreset,
+  WorkspaceConfig,
+} from '../../shared/types.ts';
+
+async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = (data as { error?: string }).error || `Request failed (${res.status})`;
+    const err = new Error(msg) as Error & { status?: number; data?: unknown };
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data as T;
+}
+
+export const api = {
+  getDashboard(preset: TimePreset, startDate?: string, endDate?: string): Promise<DashboardSummary> {
+    const params = new URLSearchParams({ preset });
+    if (startDate) params.set('startDate', startDate);
+    if (endDate) params.set('endDate', endDate);
+    return requestJson<DashboardSummary>(`/api/v1/dashboard?${params.toString()}`);
+  },
+
+  getScrobbles(params: {
+    page: number;
+    pageSize: 10 | 15 | 30 | 50;
+    sortBy: ScrobbleSortColumn;
+    sortDir: ScrobbleSortDirection;
+  }): Promise<PaginatedScrobblesResult> {
+    const q = new URLSearchParams({
+      page: String(params.page),
+      pageSize: String(params.pageSize),
+      sortBy: params.sortBy,
+      sortDir: params.sortDir,
+    });
+    return requestJson<PaginatedScrobblesResult>(`/api/v1/scrobbles?${q.toString()}`);
+  },
+
+  runQuery(config: DataQueryConfig): Promise<DataQueryResult> {
+    return requestJson<DataQueryResult>('/api/v1/query', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    });
+  },
+
+  getDataStatus(): Promise<DataStatusSummary> {
+    return requestJson<DataStatusSummary>('/api/v1/data-status');
+  },
+
+  syncListenBrainz(
+    username: string,
+    options: { mode?: ListenBrainzSyncMode; pageSize?: number; maxPages?: number } = {}
+  ): Promise<{ job: SyncJob }> {
+    return requestJson<{ job: SyncJob }>('/api/v1/scrobbles/sync', {
+      method: 'POST',
+      body: JSON.stringify({ username, ...options }),
+    });
+  },
+
+  loadSampleArchive(): Promise<{ inserted: number; duplicates: number; errors: number; dataStatus: DataStatusSummary }> {
+    return requestJson('/api/v1/scrobbles/sample', { method: 'POST' });
+  },
+
+  importScrobbles(format: 'csv' | 'json', content: string): Promise<{ inserted: number; duplicates: number; errors: number; dataStatus: DataStatusSummary }> {
+    return requestJson('/api/v1/scrobbles/import', {
+      method: 'POST',
+      body: JSON.stringify({ format, content }),
+    });
+  },
+
+  enrichMetadata(): Promise<{ job: SyncJob }> {
+    return requestJson<{ job: SyncJob }>('/api/v1/scrobbles/enrich', { method: 'POST' });
+  },
+
+  clearListeningData(): Promise<{ ok: boolean; dataStatus: DataStatusSummary }> {
+    return requestJson('/api/v1/scrobbles', { method: 'DELETE' });
+  },
+
+  getJob(jobId: string): Promise<{ job: SyncJob }> {
+    return requestJson<{ job: SyncJob }>(`/api/v1/jobs/${jobId}`);
+  },
+
+  getJobs(): Promise<{ jobs: SyncJob[] }> {
+    return requestJson<{ jobs: SyncJob[] }>('/api/v1/jobs');
+  },
+
+  getSettings(): Promise<{ settings: AppSettings; activeCheckpoint: SyncCheckpoint | null }> {
+    return requestJson<{ settings: AppSettings; activeCheckpoint: SyncCheckpoint | null }>('/api/v1/settings');
+  },
+
+  updateSettings(
+    patch: Partial<AppSettings>
+  ): Promise<{ settings: AppSettings; activeCheckpoint: SyncCheckpoint | null }> {
+    return requestJson<{ settings: AppSettings; activeCheckpoint: SyncCheckpoint | null }>('/api/v1/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  listWorkspaces(): Promise<{ workspaces: WorkspaceConfig[] }> {
+    return requestJson<{ workspaces: WorkspaceConfig[] }>('/api/v1/workspaces');
+  },
+
+  createWorkspace(input: {
+    name: string;
+    canvas?: Partial<WorkspaceConfig['canvas']>;
+    blocks?: WorkspaceConfig['blocks'];
+  }): Promise<{ workspace: WorkspaceConfig }> {
+    return requestJson<{ workspace: WorkspaceConfig }>('/api/v1/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getWorkspace(id: string): Promise<{ workspace: WorkspaceConfig }> {
+    return requestJson<{ workspace: WorkspaceConfig }>(`/api/v1/workspaces/${id}`);
+  },
+
+  saveWorkspace(
+    id: string,
+    payload: {
+      name: string;
+      expectedVersion: number;
+      canvas: WorkspaceConfig['canvas'];
+      blocks: WorkspaceConfig['blocks'];
+    }
+  ): Promise<{ workspace: WorkspaceConfig }> {
+    return requestJson<{ workspace: WorkspaceConfig }>(`/api/v1/workspaces/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWorkspace(id: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/v1/workspaces/${id}`, {
+      method: 'DELETE',
+    });
+  },
+};

@@ -1,0 +1,468 @@
+export type MetadataStatus = 'Pending' | 'Available' | 'Unavailable' | 'Error';
+export type ProcessingStatus = 'Normalized' | 'Unprocessed' | 'Error';
+export type SourceType = 'listenbrainz' | 'csv' | 'json' | 'sample';
+
+export interface RawScrobble {
+  id: string;
+  sourceId: SourceType;
+  sourceScrobbleId: string | null;
+  rawPayload: Record<string, unknown>;
+  ingestedAt: string;
+}
+
+export interface ArtistEntity {
+  id: string;
+  name: string;
+  mbid: string | null;
+  metadataStatus: MetadataStatus;
+  country?: string | null;
+  area?: string | null;
+  mainGenre?: string | null;
+  subGenre?: string | null;
+  tags?: string[];
+}
+
+export interface AlbumEntity {
+  id: string;
+  title: string;
+  artistId: string | null;
+  mbid: string | null;
+  metadataStatus: MetadataStatus;
+  releaseYear?: number | null;
+  mainGenre?: string | null;
+  subGenre?: string | null;
+  coverArtUrl?: string | null;
+}
+
+export interface TrackEntity {
+  id: string;
+  title: string;
+  artistId: string | null;
+  albumId: string | null;
+  mbid: string | null;
+  metadataStatus: MetadataStatus;
+}
+
+export interface NormalizedScrobble {
+  id: string;
+  rawScrobbleId: string;
+  sourceId: SourceType;
+  trackId: string | null;
+  artistId: string | null;
+  albumId: string | null;
+  trackName: string;
+  artistName: string;
+  albumName: string | null;
+  listenedAtUtc: string;
+  originalTimestamp: string;
+  normalizedAt: string;
+  processingStatus: ProcessingStatus;
+  metadataStatus: MetadataStatus;
+  recordingMbid?: string | null;
+  artistMbid?: string | null;
+  releaseMbid?: string | null;
+  releaseYear?: number | null;
+  mainGenre?: string | null;
+  subGenre?: string | null;
+  area?: string | null;
+  tags?: string[];
+  coverArtUrl?: string | null;
+}
+
+export interface SyncJob {
+  id: string;
+  type: 'listenbrainz_sync' | 'metadata_enrichment' | 'csv_import';
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  progress: number;
+  processedCount: number;
+  insertedCount: number;
+  duplicateCount: number;
+  errorCount: number;
+  message: string;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export interface DataStatusSummary {
+  rawCount: number;
+  normalizedCount: number;
+  unprocessedCount: number;
+  errorCount: number;
+  metadataAvailableCount: number;
+  metadataPendingCount: number;
+  metadataUnavailableCount: number;
+  metadataErrorCount: number;
+  zeroDaysInScope: number;
+  missingDaysInScope: number;
+  lastSyncAt: string | null;
+  lastSyncStatus: 'idle' | 'completed' | 'failed' | 'running';
+  sources: { sourceId: SourceType; count: number }[];
+  earliestScrobbleAt: string | null;
+  latestScrobbleAt: string | null;
+  dimensionCoverage?: {
+    releaseYearCount: number;
+    genreCount: number;
+    areaCount: number;
+    missingDimensionsCount: number;
+  };
+}
+
+export type DimensionKey =
+  | 'time_day'
+  | 'time_hour'
+  | 'time_week'
+  | 'time_month'
+  | 'time_year'
+  | 'time_decade'
+  | 'artist'
+  | 'album'
+  | 'track'
+  | 'release_year'
+  | 'release_decade'
+  | 'genre_main'
+  | 'genre_sub'
+  | 'area'
+  | 'source'
+  | 'metadata_status';
+
+export type MetricKey =
+  | 'total_scrobbles'
+  | 'unique_artists'
+  | 'unique_albums'
+  | 'unique_tracks'
+  | 'unique_genres'
+  | 'unique_areas'
+  | 'listening_days'
+  | 'listening_frequency'
+  | 'share_percent'
+  | 'avg_release_year'
+  | 'decade';
+
+export type AggregationKey =
+  | 'count'
+  | 'distinct_count'
+  | 'sum'
+  | 'avg'
+  | 'median'
+  | 'min'
+  | 'max';
+
+export type TransformationKey =
+  | 'none'
+  | 'share_percent'
+  | 'cumulative'
+  | 'difference'
+  | 'moving_average'
+  | 'rank';
+
+export type SortKey =
+  | 'value_desc'
+  | 'value_asc'
+  | 'label_asc'
+  | 'label_desc'
+  | 'chronological';
+
+export type TimePreset = '1d' | '3d' | '5d' | '7d' | '14d' | '30d' | '12m' | 'all' | 'custom';
+
+export interface QueryFilter {
+  id: string;
+  mode: 'include' | 'exclude';
+  field:
+    | 'artist'
+    | 'album'
+    | 'track'
+    | 'release_year'
+    | 'genre_main'
+    | 'genre_sub'
+    | 'area'
+    | 'source'
+    | 'metadata_status';
+  value: string;
+}
+
+export interface DataQueryConfig {
+  dimension: DimensionKey;
+  secondaryDimension?: DimensionKey;
+  metric: MetricKey;
+  aggregation: AggregationKey;
+  transformation: TransformationKey;
+  sortBy: SortKey;
+  limit: number;
+  timeScope: {
+    preset: TimePreset;
+    startDate?: string;
+    endDate?: string;
+  };
+  filters: QueryFilter[];
+}
+
+export interface QueryDataPoint {
+  key: string;
+  label: string;
+  value: number;
+  rawCount: number;
+  share: number;
+  secondaryValue?: number;
+  secondaryLabel?: string;
+  isZero?: boolean;
+  isMissing?: boolean;
+  metadataStatus?: MetadataStatus;
+  extra?: Record<string, number | string>;
+}
+
+export interface FlowLink {
+  source: string;
+  target: string;
+  value: number;
+}
+
+export interface HierarchyNode {
+  name: string;
+  value: number;
+  children?: HierarchyNode[];
+}
+
+export interface DistributionStat {
+  category: string;
+  values: number[];
+  min: number;
+  q1: number;
+  median: number;
+  q3: number;
+  max: number;
+}
+
+export interface MultidimensionalSeries {
+  label: string;
+  axes: { axis: string; value: number }[];
+}
+
+export interface DataQueryResult {
+  rows: QueryDataPoint[];
+  links: FlowLink[];
+  hierarchy: HierarchyNode;
+  distributions: DistributionStat[];
+  multidimensional: MultidimensionalSeries[];
+  summary: {
+    totalScrobbles: number;
+    matchedScrobbles: number;
+    uniqueArtists: number;
+    uniqueAlbums: number;
+    uniqueTracks: number;
+    zeroCount: number;
+    missingCount: number;
+    unavailableCount: number;
+    unprocessedCount: number;
+    errorCount: number;
+    dateRange: { start: string; end: string } | null;
+    metricLabel: string;
+    dimensionLabel: string;
+    integrityNote: string;
+  };
+  warnings: string[];
+}
+
+export interface DashboardSummary {
+  timeScope: {
+    preset: TimePreset;
+    startDate: string;
+    endDate: string;
+  };
+  totals: {
+    scrobbles: number;
+    uniqueArtists: number;
+    uniqueAlbums: number;
+    uniqueTracks: number;
+    listeningDays: number;
+  };
+  listeningActivity: {
+    date: string;
+    label: string;
+    count: number;
+    isZero: boolean;
+    isMissing: boolean;
+  }[];
+  activeHours: {
+    hour: number;
+    label: string;
+    count: number;
+    share: number;
+  }[];
+  topArtist: {
+    name: string;
+    count: number;
+    share: number;
+    uniqueTracks: number;
+    metadataStatus: MetadataStatus;
+  } | null;
+  topTrack: {
+    name: string;
+    artistName: string;
+    count: number;
+    share: number;
+    metadataStatus: MetadataStatus;
+  } | null;
+  topAlbum: {
+    name: string;
+    artistName: string;
+    count: number;
+    share: number;
+    metadataStatus: MetadataStatus;
+  } | null;
+  topGenre: {
+    name: string;
+    count: number;
+    share: number;
+    uniqueArtists: number;
+  } | null;
+  recentListening: NormalizedScrobble[];
+  dataStatus: DataStatusSummary;
+}
+
+export type ScrobbleSortColumn = 'timestamp' | 'track' | 'artist' | 'album' | 'metadata';
+export type ScrobbleSortDirection = 'asc' | 'desc';
+
+export interface PaginatedScrobblesResult {
+  items: NormalizedScrobble[];
+  total: number;
+  page: number;
+  pageSize: 10 | 15 | 30 | 50;
+  totalPages: number;
+  sortBy: ScrobbleSortColumn;
+  sortDir: ScrobbleSortDirection;
+}
+
+export type VizModelId =
+  | 'bar'
+  | 'lollipop'
+  | 'pie'
+  | 'treemap'
+  | 'histogram'
+  | 'box_plot'
+  | 'line'
+  | 'area'
+  | 'calendar_heatmap'
+  | 'scatter'
+  | 'network_graph'
+  | 'tree'
+  | 'sunburst'
+  | 'sankey'
+  | 'chord'
+  | 'radar'
+  | 'parallel_coordinates';
+
+export type VizCategory =
+  | 'Comparison'
+  | 'Composition'
+  | 'Distribution'
+  | 'Temporal'
+  | 'Relationship'
+  | 'Hierarchy'
+  | 'Flow'
+  | 'Multidimensional';
+
+export type VizPaletteId =
+  | 'swiss_ink'
+  | 'warm_archival'
+  | 'cobalt_slate'
+  | 'forest_mineral'
+  | 'colorblind_safe';
+
+export interface VizEncodingConfig {
+  palette: VizPaletteId;
+  showGrid: boolean;
+  showLabels: boolean;
+  showLegend: boolean;
+  showTooltips: boolean;
+  scaleType: 'linear' | 'log';
+  showReferenceLine: boolean;
+  referenceValue: number;
+  referenceLabel: string;
+  opacity: number;
+  strokeWidth: number;
+  title: string;
+  subtitle: string;
+  accessibleDescription: string;
+}
+
+export interface VisualizationConfiguration {
+  schemaVersion: number;
+  model: VizModelId;
+  query: DataQueryConfig;
+  encoding: VizEncodingConfig;
+}
+
+export interface BaseBlock {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex: number;
+  groupId: string | null;
+}
+
+export interface VisualizationBlock extends BaseBlock {
+  kind: 'visualization';
+  title: string;
+  config: VisualizationConfiguration;
+}
+
+export interface EditorialBlock extends BaseBlock {
+  kind: 'editorial';
+  variant: 'title' | 'subtitle' | 'body' | 'annotation' | 'legend';
+  text: string;
+  attachedToBlockId?: string | null;
+  style: {
+    fontFamily: 'sans' | 'mono';
+    fontSize: number;
+    fontWeight: 400 | 500 | 600 | 700;
+    color: string;
+    backgroundColor: string;
+    backgroundOpacity: number;
+    borderColor: string;
+    borderWidth: number;
+    padding: number;
+    textAlign: 'left' | 'center' | 'right';
+    lineHeight: number;
+    letterSpacing: number;
+  };
+}
+
+export type WorkspaceBlock = VisualizationBlock | EditorialBlock;
+
+export interface WorkspaceConfig {
+  id: string;
+  name: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  canvas: {
+    width: number;
+    height: number;
+    preset: 'editorial_1200' | 'a4_landscape' | 'square_1080' | 'wide_1440' | 'custom';
+    backgroundColor: string;
+    showGrid: boolean;
+    snapToGrid: boolean;
+    gridSize: number;
+    locked?: boolean;
+  };
+  blocks: WorkspaceBlock[];
+}
+
+export type ListenBrainzSyncMode = 'smart' | 'new_only' | 'older_batch' | 'full_history';
+
+export interface SyncCheckpoint {
+  username: string;
+  newestTs: number | null;
+  oldestTs: number | null;
+  historyExhausted: boolean;
+  updatedAt: string;
+}
+
+export interface AppSettings {
+  listenbrainzUsername: string;
+  lastSyncAt: string | null;
+  autoEnrichOnSync: boolean;
+  syncCheckpoints?: Record<string, SyncCheckpoint>;
+}
