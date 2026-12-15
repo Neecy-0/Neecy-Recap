@@ -1,17 +1,50 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
+    color-scheme: light;
     --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
     --neecap-accent: #FFE8A3;
+    --neecap-accent-ink: #111111;
     --neecap-ink: #111111;
     --neecap-muted: #5C5C58;
     --neecap-border: #DDDCD5;
     --neecap-border-subtle: #ECEBE4;
-    --neecap-bg: #F5F4EF;
+    --neecap-bg: #FCF1D0;
     --neecap-surface: #FFFFFF;
+    --neecap-surface-muted: #F5F4EF;
+    --neecap-chart: #111111;
+    --neecap-chart-hover: #3A3A38;
+    --neecap-chart-secondary: #2F2F2D;
+    --neecap-chart-zero: #D4C9A8;
+    --neecap-chart-missing: #A3A39E;
+    --neecap-chart-grid: #ECEBE4;
+    --neecap-chart-ring: #DDDCD5;
+    --neecap-chart-axis: #111111;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --neecap-accent: #3D3519;
+    --neecap-accent-ink: #FFE8A3;
+    --neecap-ink: #E1DCC9;
+    --neecap-muted: #A1A19A;
+    --neecap-border: #333330;
+    --neecap-border-subtle: #2A2A27;
+    --neecap-bg: #121212;
+    --neecap-surface: #1A1A18;
+    --neecap-surface-muted: #181816;
+    --neecap-chart: #FFFFFF;
+    --neecap-chart-hover: #FFE8A3;
+    --neecap-chart-secondary: #FFFFFF;
+    --neecap-chart-zero: #4B4B45;
+    --neecap-chart-missing: #7A7A72;
+    --neecap-chart-grid: #2C2C29;
+    --neecap-chart-ring: #333330;
+    --neecap-chart-axis: #E1DCC9;
   }
 
   body {

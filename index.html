@@ -19,8 +19,20 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('neecap_theme') || 'system';
+          var isDark =
+            t === 'dark' ||
+            (t === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) document.documentElement.classList.add('dark');
+          else document.documentElement.classList.remove('dark');
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F5F4EF] text-[#111111] antialiased selection:bg-[#FFE8A3] selection:text-[#111111]">
+  <body class="bg-[#FCF1D0] dark:bg-[#121212] text-[#111111] dark:text-[#E1DCC9] antialiased selection:bg-[#FFE8A3] selection:text-[#111111] dark:selection:bg-[#3D3519] dark:selection:text-[#FFE8A3]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

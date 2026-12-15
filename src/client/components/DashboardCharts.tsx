@@ -44,14 +44,14 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
                 x2={width - pad.right}
                 y1={y}
                 y2={y}
-                stroke={idx === 0 ? '#111111' : '#ECEBE4'}
+                stroke={idx === 0 ? 'var(--neecap-chart-axis)' : 'var(--neecap-chart-grid)'}
                 strokeWidth={idx === 0 ? 1.2 : 1}
               />
               <text
                 x={pad.left - 8}
                 y={y + 3.5}
                 textAnchor="end"
-                className="fill-[#5C5C58] text-[9px] font-mono"
+                className="fill-[var(--neecap-muted)] text-[9px] font-mono"
               >
                 {val}
               </text>
@@ -79,7 +79,7 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
                 y={pad.top}
                 width={barStep}
                 height={plotH}
-                fill={isHovered ? '#FFE8A3' : 'transparent'}
+                fill="var(--neecap-accent)"
                 opacity={isHovered ? 0.55 : 0}
               />
 
@@ -89,7 +89,7 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
                   y={y}
                   width={barW}
                   height={Math.max(2, barH)}
-                  fill={isHovered ? '#3A3A38' : '#111111'}
+                  fill={isHovered ? 'var(--neecap-chart-hover)' : 'var(--neecap-chart)'}
                 />
               ) : d.isMissing ? (
                 <line
@@ -97,7 +97,7 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
                   x2={cx + barW / 2}
                   y1={pad.top + plotH - 3}
                   y2={pad.top + plotH - 3}
-                  stroke="#A3A39E"
+                  stroke="var(--neecap-chart-missing)"
                   strokeWidth={2}
                   strokeDasharray="3 3"
                 />
@@ -107,7 +107,7 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
                   y={pad.top + plotH - 3}
                   width={barW}
                   height={3}
-                  fill="#D4C9A8"
+                  fill="var(--neecap-chart-zero)"
                 />
               )}
 
@@ -116,7 +116,7 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
                   x={cx}
                   y={height - 8}
                   textAnchor="middle"
-                  className="fill-[#5C5C58] text-[9px] font-mono"
+                  className="fill-[var(--neecap-muted)] text-[9px] font-mono"
                 >
                   {d.label}
                 </text>
@@ -127,7 +127,7 @@ export const ListeningActivityBarChart: React.FC<ActivityChartProps> = ({ data }
       </svg>
 
       {hovered && (
-        <div className="pointer-events-none absolute top-1 right-2 flex items-center gap-3 text-[11px] font-mono text-[#111111] bg-[#FFE8A3] border border-[#111111] px-2.5 py-0.5">
+        <div className="pointer-events-none absolute top-1 right-2 flex items-center gap-3 text-[11px] font-mono text-[#111111] dark:text-[#FFE8A3] bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] px-2.5 py-0.5">
           <span>{hovered.date}</span>
           <span className="font-semibold">
             {hovered.count > 0
@@ -171,9 +171,9 @@ export const MostActiveHourCircularChart: React.FC<ActiveHourChartProps> = ({ da
         aria-label="Most active hour 24-hour circular bar chart"
       >
         {/* Reference rings */}
-        <circle cx={cx} cy={cy} r={innerR} fill="none" stroke="#DDDCD5" strokeWidth={1} />
-        <circle cx={cx} cy={cy} r={(innerR + outerMaxR) / 2} fill="none" stroke="#ECEBE4" strokeWidth={1} />
-        <circle cx={cx} cy={cy} r={outerMaxR} fill="none" stroke="#DDDCD5" strokeWidth={1} strokeDasharray="2 3" />
+        <circle cx={cx} cy={cy} r={innerR} fill="none" stroke="var(--neecap-chart-ring)" strokeWidth={1} />
+        <circle cx={cx} cy={cy} r={(innerR + outerMaxR) / 2} fill="none" stroke="var(--neecap-chart-grid)" strokeWidth={1} />
+        <circle cx={cx} cy={cy} r={outerMaxR} fill="none" stroke="var(--neecap-chart-ring)" strokeWidth={1} strokeDasharray="2 3" />
 
         {/* 24 radial bars */}
         {data.map((d) => {
@@ -201,13 +201,12 @@ export const MostActiveHourCircularChart: React.FC<ActiveHourChartProps> = ({ da
                 y2={y2}
                 stroke={
                   d.count === 0
-                    ? '#DDDCD5'
+                    ? 'var(--neecap-chart-ring)'
                     : isHovered
-                    ? '#5C5C58'
-                    : isPeak
-                    ? '#111111'
-                    : '#2F2F2D'
+                    ? 'var(--neecap-chart-hover)'
+                    : 'var(--neecap-chart)'
                 }
+                strokeOpacity={d.count === 0 ? 1 : isHovered || isPeak ? 1 : 0.72}
                 strokeWidth={isHovered || isPeak ? 6.5 : 4.5}
                 strokeLinecap="butt"
               />
@@ -227,17 +226,17 @@ export const MostActiveHourCircularChart: React.FC<ActiveHourChartProps> = ({ da
             x={lbl.x}
             y={lbl.y}
             textAnchor={lbl.anchor}
-            className="fill-[#5C5C58] text-[9px] font-mono"
+            className="fill-[var(--neecap-muted)] text-[9px] font-mono"
           >
             {lbl.label}
           </text>
         ))}
 
         {/* Center summary */}
-        <text x={cx} y={cy - 2} textAnchor="middle" className="fill-[#111111] text-[13px] font-mono font-semibold">
+        <text x={cx} y={cy - 2} textAnchor="middle" className="fill-[var(--neecap-ink)] text-[13px] font-mono font-semibold">
           {active ? active.label : peak.count > 0 ? peak.label : '—'}
         </text>
-        <text x={cx} y={cy + 12} textAnchor="middle" className="fill-[#5C5C58] text-[9px] font-mono">
+        <text x={cx} y={cy + 12} textAnchor="middle" className="fill-[var(--neecap-muted)] text-[9px] font-mono">
           {active ? `${active.count} plays` : peak.count > 0 ? `Peak (${peak.count})` : 'No plays'}
         </text>
       </svg>

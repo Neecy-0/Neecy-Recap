@@ -185,20 +185,20 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
   const activeModelSpec = VIZ_CATALOG.find((m) => m.id === model) || VIZ_CATALOG[0];
 
   return (
-    <main className="max-w-[1440px] mx-auto px-4 md:px-8 py-6">
+    <main className="w-full max-w-[1440px] mx-auto px-4 md:px-8 py-6 bg-[#FCF1D0] dark:bg-[#121212]">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Configuration Panel */}
-        <aside className="lg:col-span-4 bg-[#FFFFFF] border border-[#DDDCD5] divide-y divide-[#DDDCD5]">
+        <aside className="lg:col-span-4 bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] divide-y divide-[#DDDCD5] dark:divide-[#333330]">
           <div className="p-5">
-            <h1 className="font-display text-lg font-bold text-[#111111]">Data Explorer</h1>
-            <p className="mt-1 text-xs text-[#5C5C58]">
+            <h1 className="font-display text-lg font-bold text-[#111111] dark:text-[#E1DCC9]">Data Explorer</h1>
+            <p className="mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">
               Configure dimensions, metrics, transformations, and visual models independently from Workbench.
             </p>
           </div>
 
           {/* Time Scope */}
           <div className="p-5 space-y-3">
-            <label className="block text-xs font-mono font-semibold text-[#111111]">
+            <label className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
               Time Scope
             </label>
             <div className="grid grid-cols-4 gap-1.5">
@@ -209,8 +209,8 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                   onClick={() => setQuery((prev) => ({ ...prev, timeScope: { ...prev.timeScope, preset: p } }))}
                   className={`py-1.5 text-xs font-mono border cursor-pointer transition-colors ${
                     query.timeScope.preset === p
-                      ? 'bg-[#FFE8A3] border-[#111111] font-semibold text-[#111111]'
-                      : 'bg-[#F5F4EF] border-[#DDDCD5] text-[#5C5C58] hover:text-[#111111]'
+                      ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] font-semibold text-[#111111] dark:text-[#FFE8A3]'
+                      : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9]'
                   }`}
                 >
                   {p.toUpperCase()}
@@ -228,7 +228,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                       timeScope: { ...prev.timeScope, startDate: e.target.value },
                     }))
                   }
-                  className="px-2 py-1.5 text-xs font-mono border border-[#DDDCD5]"
+                  className="px-2 py-1.5 text-xs font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 />
                 <input
                   type="date"
@@ -239,7 +239,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                       timeScope: { ...prev.timeScope, endDate: e.target.value },
                     }))
                   }
-                  className="px-2 py-1.5 text-xs font-mono border border-[#DDDCD5]"
+                  className="px-2 py-1.5 text-xs font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 />
               </div>
             )}
@@ -248,14 +248,14 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           {/* Dimensions & Metrics */}
           <div className="p-5 space-y-4">
             <div>
-              <label htmlFor="exp-dim" className="block text-xs font-mono font-semibold text-[#111111] mb-1.5">
+              <label htmlFor="exp-dim" className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] mb-1.5">
                 Primary Dimension
               </label>
               <select
                 id="exp-dim"
                 value={query.dimension}
                 onChange={(e) => setQuery((prev) => ({ ...prev, dimension: e.target.value as DimensionKey }))}
-                className="w-full px-3 py-2 text-xs bg-[#F5F4EF] border border-[#DDDCD5] text-[#111111]"
+                className="w-full px-3 py-2 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
               >
                 <option value="artist">Artist</option>
                 <option value="album">Album</option>
@@ -277,7 +277,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
             </div>
 
             <div>
-              <label htmlFor="exp-sec-dim" className="block text-xs font-mono font-semibold text-[#111111] mb-1.5">
+              <label htmlFor="exp-sec-dim" className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] mb-1.5">
                 Secondary Dimension (Flow / Relationship / Hierarchy)
               </label>
               <select
@@ -286,7 +286,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 onChange={(e) =>
                   setQuery((prev) => ({ ...prev, secondaryDimension: e.target.value as DimensionKey }))
                 }
-                className="w-full px-3 py-2 text-xs bg-[#F5F4EF] border border-[#DDDCD5] text-[#111111]"
+                className="w-full px-3 py-2 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
               >
                 <option value="album">Album</option>
                 <option value="artist">Artist</option>
@@ -306,14 +306,14 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="exp-metric" className="block text-xs font-mono font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="exp-metric" className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] mb-1.5">
                   Metric
                 </label>
                 <select
                   id="exp-metric"
                   value={query.metric}
                   onChange={(e) => setQuery((prev) => ({ ...prev, metric: e.target.value as MetricKey }))}
-                  className="w-full px-2.5 py-2 text-xs bg-[#F5F4EF] border border-[#DDDCD5] text-[#111111]"
+                  className="w-full px-2.5 py-2 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 >
                   <option value="total_scrobbles">Total Scrobbles</option>
                   <option value="unique_artists">Unique Artists</option>
@@ -330,14 +330,14 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor="exp-agg" className="block text-xs font-mono font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="exp-agg" className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] mb-1.5">
                   Aggregation
                 </label>
                 <select
                   id="exp-agg"
                   value={query.aggregation}
                   onChange={(e) => setQuery((prev) => ({ ...prev, aggregation: e.target.value as AggregationKey }))}
-                  className="w-full px-2.5 py-2 text-xs bg-[#F5F4EF] border border-[#DDDCD5] text-[#111111]"
+                  className="w-full px-2.5 py-2 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 >
                   <option value="count">Count</option>
                   <option value="distinct_count">Distinct Count</option>
@@ -352,7 +352,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label htmlFor="exp-trans" className="block text-[11px] font-mono text-[#5C5C58] mb-1">
+                <label htmlFor="exp-trans" className="block text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] mb-1">
                   Transform
                 </label>
                 <select
@@ -361,7 +361,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                   onChange={(e) =>
                     setQuery((prev) => ({ ...prev, transformation: e.target.value as TransformationKey }))
                   }
-                  className="w-full px-2 py-1.5 text-xs bg-[#F5F4EF] border border-[#DDDCD5]"
+                  className="w-full px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 >
                   <option value="none">None</option>
                   <option value="share_percent">Share (%)</option>
@@ -373,14 +373,14 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor="exp-sort" className="block text-[11px] font-mono text-[#5C5C58] mb-1">
+                <label htmlFor="exp-sort" className="block text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] mb-1">
                   Sort
                 </label>
                 <select
                   id="exp-sort"
                   value={query.sortBy}
                   onChange={(e) => setQuery((prev) => ({ ...prev, sortBy: e.target.value as SortKey }))}
-                  className="w-full px-2 py-1.5 text-xs bg-[#F5F4EF] border border-[#DDDCD5]"
+                  className="w-full px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 >
                   <option value="value_desc">Value Desc</option>
                   <option value="value_asc">Value Asc</option>
@@ -391,7 +391,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor="exp-limit" className="block text-[11px] font-mono text-[#5C5C58] mb-1">
+                <label htmlFor="exp-limit" className="block text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] mb-1">
                   Top N
                 </label>
                 <input
@@ -401,7 +401,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                   max={100}
                   value={query.limit}
                   onChange={(e) => setQuery((prev) => ({ ...prev, limit: Number(e.target.value) || 0 }))}
-                  className="w-full px-2 py-1.5 text-xs font-mono bg-[#F5F4EF] border border-[#DDDCD5]"
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 />
               </div>
             </div>
@@ -410,11 +410,11 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           {/* Filters */}
           <div className="p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-semibold text-[#111111]">Filters</span>
+              <span className="text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">Filters</span>
               <button
                 type="button"
                 onClick={addFilter}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#111111] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#111111] dark:text-[#E1DCC9] hover:underline cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add Filter</span>
@@ -422,7 +422,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
             </div>
 
             {query.filters.length === 0 ? (
-              <p className="text-xs text-[#5C5C58]">No active filters applied.</p>
+              <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A]">No active filters applied.</p>
             ) : (
               <div className="space-y-2">
                 {query.filters.map((f) => (
@@ -430,7 +430,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                     <select
                       value={f.mode}
                       onChange={(e) => updateFilter(f.id, { mode: e.target.value as 'include' | 'exclude' })}
-                      className="col-span-3 px-1.5 py-1.5 text-[11px] bg-[#F5F4EF] border border-[#DDDCD5]"
+                      className="col-span-3 px-1.5 py-1.5 text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                     >
                       <option value="include">Include</option>
                       <option value="exclude">Exclude</option>
@@ -438,7 +438,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                     <select
                       value={f.field}
                       onChange={(e) => updateFilter(f.id, { field: e.target.value as QueryFilter['field'] })}
-                      className="col-span-3 px-1.5 py-1.5 text-[11px] bg-[#F5F4EF] border border-[#DDDCD5]"
+                      className="col-span-3 px-1.5 py-1.5 text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                     >
                       <option value="artist">Artist</option>
                       <option value="album">Album</option>
@@ -455,13 +455,13 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                       value={f.value}
                       placeholder="Value..."
                       onChange={(e) => updateFilter(f.id, { value: e.target.value })}
-                      className="col-span-5 px-2 py-1.5 text-xs bg-[#F5F4EF] border border-[#DDDCD5]"
+                      className="col-span-5 px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] placeholder:text-[#5C5C58] dark:placeholder:text-[#A1A19A]"
                     />
                     <button
                       type="button"
                       onClick={() => removeFilter(f.id)}
                       aria-label="Remove filter"
-                      className="col-span-1 flex justify-center text-[#5C5C58] hover:text-[#111111] cursor-pointer"
+                      className="col-span-1 flex justify-center text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -474,7 +474,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           {/* Open Visualization Catalog */}
           <div className="p-5 space-y-3">
             <div className="flex items-baseline justify-between">
-              <span className="text-xs font-mono font-semibold text-[#111111]">
+              <span className="text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
                 Visualization Catalog (17 Models)
               </span>
             </div>
@@ -484,7 +484,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 const models = VIZ_CATALOG.filter((m) => m.categories.includes(cat));
                 return (
                   <div key={cat} className="space-y-1">
-                    <div className="text-[11px] font-mono text-[#5C5C58]">{cat}</div>
+                    <div className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">{cat}</div>
                     <div className="flex flex-wrap gap-1.5">
                       {models.map((m) => (
                         <button
@@ -502,8 +502,8 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                           }}
                           className={`px-2.5 py-1 text-xs border cursor-pointer transition-colors whitespace-nowrap ${
                             model === m.id
-                              ? 'bg-[#FFE8A3] border-[#111111] font-semibold text-[#111111]'
-                              : 'bg-[#F5F4EF] border-[#DDDCD5] text-[#5C5C58] hover:text-[#111111]'
+                              ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] font-semibold text-[#111111] dark:text-[#FFE8A3]'
+                              : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9]'
                           }`}
                         >
                           {m.name}
@@ -518,7 +518,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
           {/* Visual Encoding */}
           <div className="p-5 space-y-3">
-            <span className="block text-xs font-mono font-semibold text-[#111111]">
+            <span className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
               Visual Encoding & Labels
             </span>
 
@@ -527,7 +527,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               value={encoding.title}
               onChange={(e) => setEncoding((prev) => ({ ...prev, title: e.target.value }))}
               placeholder="Chart title"
-              className="w-full px-2.5 py-1.5 text-xs bg-[#F5F4EF] border border-[#DDDCD5]"
+              className="w-full px-2.5 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] placeholder:text-[#5C5C58] dark:placeholder:text-[#A1A19A]"
             />
 
             <div className="grid grid-cols-2 gap-2">
@@ -535,7 +535,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 value={encoding.palette}
                 onChange={(e) => setEncoding((prev) => ({ ...prev, palette: e.target.value as VizPaletteId }))}
                 aria-label="Palette"
-                className="px-2 py-1.5 text-xs bg-[#F5F4EF] border border-[#DDDCD5]"
+                className="px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
               >
                 {Object.entries(VIZ_PALETTES).map(([id, pal]) => (
                   <option key={id} value={id}>
@@ -550,14 +550,14 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                   setEncoding((prev) => ({ ...prev, scaleType: e.target.value as 'linear' | 'log' }))
                 }
                 aria-label="Scale type"
-                className="px-2 py-1.5 text-xs bg-[#F5F4EF] border border-[#DDDCD5]"
+                className="px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
               >
                 <option value="linear">Linear Scale</option>
                 <option value="log">Logarithmic Scale</option>
               </select>
             </div>
 
-            <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-[#111111]">
+            <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-[#111111] dark:text-[#E1DCC9]">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -596,13 +596,13 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
         {/* Right Exploration Area */}
         <section className="lg:col-span-8 space-y-6">
-          <div className="bg-[#FFFFFF] border border-[#DDDCD5] p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DDDCD5]">
+          <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DDDCD5] dark:border-[#333330]">
               <div>
-                <h2 className="font-display text-xl font-bold text-[#111111]">
+                <h2 className="font-display text-xl font-bold text-[#111111] dark:text-[#E1DCC9]">
                   {encoding.title || activeModelSpec.name}
                 </h2>
-                <p className="text-xs text-[#5C5C58] mt-0.5">
+                <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
                   {activeModelSpec.name} · {activeModelSpec.description}
                 </p>
               </div>
@@ -611,7 +611,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => exportSvgElement(svgRef.current, `neecap-${model}`)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] text-[#111111] hover:bg-[#F5F4EF] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>SVG</span>
@@ -619,7 +619,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => exportSvgAsPng(svgRef.current, `neecap-${model}`)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] text-[#111111] hover:bg-[#F5F4EF] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>PNG</span>
@@ -627,7 +627,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 <button
                   type="button"
                   onClick={openTransferDialog}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#111111] text-[#FFFFFF] hover:bg-[#2F2F2D] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer whitespace-nowrap"
                 >
                   <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Add to Workbench</span>
@@ -646,7 +646,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
             />
 
             {result && (
-              <div className="pt-3 border-t border-[#DDDCD5] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#5C5C58]">
+              <div className="pt-3 border-t border-[#DDDCD5] dark:border-[#333330] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
                 <span>
                   Matched: {result.summary.matchedScrobbles} / {result.summary.totalScrobbles} scrobbles · Zero buckets:{' '}
                   {result.summary.zeroCount} · Unavailable metadata: {result.summary.unavailableCount}
@@ -658,18 +658,18 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
           {/* Underlying Data Engine Output Table */}
           {result && result.rows.length > 0 && (
-            <div className="bg-[#FFFFFF] border border-[#DDDCD5]">
-              <div className="px-6 py-3.5 border-b border-[#DDDCD5] flex items-center justify-between">
-                <h3 className="font-display text-sm font-bold text-[#111111]">
+            <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330]">
+              <div className="px-6 py-3.5 border-b border-[#DDDCD5] dark:border-[#333330] flex items-center justify-between">
+                <h3 className="font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9]">
                   Data Engine Output ({result.rows.length} rows)
                 </h3>
-                <span className="text-xs font-mono text-[#5C5C58]">
+                <span className="text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A]">
                   {result.summary.dateRange?.start} to {result.summary.dateRange?.end}
                 </span>
               </div>
               <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
                 <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 bg-[#F5F4EF] border-b border-[#DDDCD5] text-[11px] font-mono text-[#5C5C58]">
+                  <thead className="sticky top-0 bg-[#F5F4EF] dark:bg-[#181816] border-b border-[#DDDCD5] dark:border-[#333330] text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
                     <tr>
                       <th className="py-2 px-6 font-medium">Bucket</th>
                       <th className="py-2 px-4 font-medium text-right">Value</th>
@@ -678,20 +678,20 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                       <th className="py-2 px-6 font-medium text-right">State</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#ECEBE4] text-xs">
+                  <tbody className="divide-y divide-[#ECEBE4] dark:divide-[#2A2A27] text-xs">
                     {result.rows.map((r) => (
-                      <tr key={r.key} className="hover:bg-[#FFE8A3]/40">
-                        <td className="py-2 px-6 font-medium text-[#111111]">{r.label}</td>
-                        <td className="py-2 px-4 text-right font-mono tabular-nums text-[#111111]">
+                      <tr key={r.key} className="hover:bg-[#FFE8A3]/40 dark:hover:bg-[#3D3519]/45">
+                        <td className="py-2 px-6 font-medium text-[#111111] dark:text-[#E1DCC9]">{r.label}</td>
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-[#111111] dark:text-[#E1DCC9]">
                           {r.value}
                         </td>
-                        <td className="py-2 px-4 text-right font-mono tabular-nums text-[#5C5C58]">
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-[#5C5C58] dark:text-[#A1A19A]">
                           {r.rawCount}
                         </td>
-                        <td className="py-2 px-4 text-right font-mono tabular-nums text-[#5C5C58]">
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-[#5C5C58] dark:text-[#A1A19A]">
                           {r.share}%
                         </td>
-                        <td className="py-2 px-6 text-right font-mono text-[#5C5C58]">
+                        <td className="py-2 px-6 text-right font-mono text-[#5C5C58] dark:text-[#A1A19A]">
                           {r.isMissing ? 'Missing' : r.isZero ? 'Zero' : 'Active'}
                         </td>
                       </tr>
@@ -710,24 +710,24 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Add visualization to Workbench"
-          className="fixed inset-0 z-50 bg-[#111111]/40 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#111111]/40 dark:bg-[#000000]/65 flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md bg-[#FFFFFF] border border-[#111111] p-6 space-y-5">
+          <div className="w-full max-w-md bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#111111] dark:border-[#333330] p-6 space-y-5">
             <div>
-              <h2 className="font-display text-lg font-bold text-[#111111]">Add to Workbench</h2>
-              <p className="mt-1 text-xs text-[#5C5C58]">
+              <h2 className="font-display text-lg font-bold text-[#111111] dark:text-[#E1DCC9]">Add to Workbench</h2>
+              <p className="mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">
                 Transfers an independent copy of this visualization configuration. Future Explorer edits will not mutate the saved block.
               </p>
             </div>
 
             <div className="space-y-3">
-              <label className="block text-xs font-mono font-semibold text-[#111111]">
+              <label className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
                 Target Workspace
               </label>
               <select
                 value={targetWorkspaceId}
                 onChange={(e) => setTargetWorkspaceId(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-[#F5F4EF] border border-[#DDDCD5]"
+                className="w-full px-3 py-2 text-sm bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
               >
                 {workspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
@@ -743,7 +743,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                   value={newWorkspaceName}
                   onChange={(e) => setNewWorkspaceName(e.target.value)}
                   placeholder="Workspace name"
-                  className="w-full px-3 py-2 text-sm bg-[#F5F4EF] border border-[#DDDCD5]"
+                  className="w-full px-3 py-2 text-sm bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] placeholder:text-[#5C5C58] dark:placeholder:text-[#A1A19A]"
                 />
               )}
             </div>
@@ -752,7 +752,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowTransferModal(false)}
-                className="px-4 py-2 text-xs font-medium border border-[#DDDCD5] text-[#111111] cursor-pointer"
+                className="px-4 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer"
               >
                 Cancel
               </button>
@@ -760,7 +760,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 type="button"
                 disabled={transferring}
                 onClick={handleAddToWorkbench}
-                className="px-4 py-2 text-xs font-semibold bg-[#111111] text-[#FFFFFF] cursor-pointer disabled:opacity-60"
+                className="px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer disabled:opacity-60"
               >
                 {transferring ? 'Transferring...' : 'Transfer Block'}
               </button>

@@ -42,6 +42,16 @@ function buildPageNumbers(current: number, total: number): (number | 'ellipsis')
   return pages;
 }
 
+function computeAvgPerDay(summary: DashboardSummary): number {
+  const startMs = Date.parse(`${summary.timeScope.startDate}T00:00:00.000Z`);
+  const endMs = Date.parse(`${summary.timeScope.endDate}T00:00:00.000Z`);
+  const scopeDays =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+      ? Math.round((endMs - startMs) / 86400_000) + 1
+      : Math.max(1, summary.listeningActivity.length);
+  return Math.round(summary.totals.scrobbles / Math.max(1, scopeDays));
+}
+
 function getDefaultCustomDates(): { start: string; end: string } {
   const now = new Date();
   const endUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
@@ -51,6 +61,36 @@ function getDefaultCustomDates(): { start: string; end: string } {
     end: endUtc.toISOString().slice(0, 10),
   };
 }
+
+const EntityCardCoverArt: React.FC<{ url?: string | null; fallbacks?: string[] }> = ({
+  url,
+  fallbacks = [],
+}) => {
+  const candidates = [url, ...fallbacks].filter((u): u is string => Boolean(u));
+  const candidatesKey = candidates.join('|');
+  const [attemptIndex, setAttemptIndex] = useState(0);
+
+  useEffect(() => {
+    setAttemptIndex(0);
+  }, [candidatesKey]);
+
+  const activeUrl = candidates[attemptIndex];
+  if (!activeUrl) return null;
+
+  return (
+    <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none overflow-hidden">
+      <img
+        key={activeUrl}
+        src={activeUrl}
+        alt=""
+        loading="lazy"
+        onError={() => setAttemptIndex((prev) => prev + 1)}
+        className="absolute inset-y-0 right-0 w-[68%] h-full object-cover object-center opacity-85 dark:opacity-70"
+      />
+      <div className="absolute inset-0 bg-gradient-to-r from-[#FFFFFF] from-30% via-[#FFFFFF]/88 via-62% to-[#FFFFFF]/25 dark:from-[#1A1A18] dark:from-30% dark:via-[#1A1A18]/88 dark:via-62% dark:to-[#1A1A18]/30" />
+    </div>
+  );
+};
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   refreshToken,
@@ -178,16 +218,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div className="w-full max-w-[1600px] mx-auto px-4 md:px-8 flex-1 flex flex-col justify-between min-h-[calc(100vh-54px)]">
       <div className="flex-1 flex flex-col">
         {/* Subheader */}
-        <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-[14px] pb-[12px] border-b-[1.5px] border-[#DDDCD5] shrink-0">
+        <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-[14px] pb-[12px] border-b-[1.5px] border-[#DDDCD5] dark:border-[#333330] shrink-0">
           <div>
-            <h1 className="font-display text-[1.6rem] font-extrabold tracking-[-0.035em] leading-[1.1] text-[#111111]">
+            <h1 className="font-display text-[1.6rem] font-extrabold tracking-[-0.035em] leading-[1.1] text-[#111111] dark:text-[#E1DCC9]">
               Listening Overview
             </h1>
-            <p className="mt-1 font-mono text-[0.72rem] tracking-[0.01em] text-[#5C5C58]">
-              {summary
-                ? `${summary.timeScope.startDate} to ${summary.timeScope.endDate} · Scrobble events only (duration not inferred)`
-                : 'Loading listening scope...'}
-            </p>
           </div>
 
           {/* Mobile Date Scope (current model preserved) */}
@@ -195,7 +230,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div
               role="group"
               aria-label="Dashboard Date Scope"
-              className="inline-flex flex-wrap items-center bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] p-[3px] gap-[4px]"
+              className="inline-flex flex-wrap items-center bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] p-[3px] gap-[4px]"
             >
               {mobilePresets.map((p) => (
                 <button
@@ -204,8 +239,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onClick={() => setPreset(p.id)}
                   className={`px-3 py-[5px] text-[0.72rem] font-semibold text-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     preset === p.id
-                      ? 'bg-[#FFE8A3] text-[#111111] font-bold border border-[#111111]'
-                      : 'text-[#5C5C58] hover:text-[#111111] border border-transparent'
+                      ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
+                      : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
                   }`}
                 >
                   {p.label}
@@ -221,16 +256,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   value={customStart}
                   onChange={(e) => setCustomStart(e.target.value)}
                   aria-label="Start date"
-                  className="px-2.5 py-1 bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] text-[#111111]"
+                  className="px-2.5 py-1 bg-[#FFFFFF] dark:bg-[#181816] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 />
-                <span className="text-[#5C5C58]">to</span>
+                <span className="text-[#5C5C58] dark:text-[#A1A19A]">to</span>
                 <input
                   id="mobile-custom-to"
                   type="date"
                   value={customEnd}
                   onChange={(e) => setCustomEnd(e.target.value)}
                   aria-label="End date"
-                  className="px-2.5 py-1 bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] text-[#111111]"
+                  className="px-2.5 py-1 bg-[#FFFFFF] dark:bg-[#181816] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                 />
               </div>
             )}
@@ -240,7 +275,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div
             role="group"
             aria-label="Dashboard Date Scope"
-            className="hidden md:flex flex-col justify-between gap-[4px] bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] p-[3px] shrink-0"
+            className="hidden md:flex flex-col justify-between gap-[4px] bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] p-[3px] shrink-0"
           >
             <div className="grid grid-cols-5 gap-[4px]">
               {desktopFixedPresets.map((p) => (
@@ -250,8 +285,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onClick={() => setPreset(p.id)}
                   className={`px-3 py-[5px] text-[0.72rem] font-semibold text-center transition-colors whitespace-nowrap cursor-pointer ${
                     preset === p.id
-                      ? 'bg-[#FFE8A3] text-[#111111] font-bold border border-[#111111]'
-                      : 'text-[#5C5C58] hover:text-[#111111] border border-transparent'
+                      ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
+                      : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
                   }`}
                 >
                   {p.label}
@@ -259,14 +294,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-[#ECEBE4] pt-[4px]">
+            <div className="flex items-center justify-between gap-3 border-t border-[#ECEBE4] dark:border-[#2A2A27] pt-[4px]">
               <button
                 type="button"
                 onClick={() => setPreset('custom')}
                 className={`px-3 py-[4px] text-[0.72rem] font-semibold text-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   preset === 'custom'
-                    ? 'bg-[#FFE8A3] text-[#111111] font-bold border border-[#111111]'
-                    : 'text-[#5C5C58] hover:text-[#111111] border border-transparent'
+                    ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
+                    : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
                 }`}
               >
                 Custom
@@ -275,7 +310,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="flex items-center gap-2 font-mono text-[0.7rem]">
                 <label
                   htmlFor="desktop-custom-from"
-                  className="text-[#5C5C58] uppercase tracking-[0.04em] text-[0.65rem] font-semibold"
+                  className="text-[#5C5C58] dark:text-[#A1A19A] uppercase tracking-[0.04em] text-[0.65rem] font-semibold"
                 >
                   From
                 </label>
@@ -288,13 +323,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     setPreset('custom');
                   }}
                   aria-label="From date"
-                  className={`px-2 py-[3px] bg-[#FFFFFF] border text-[0.7rem] text-[#111111] transition-colors ${
-                    preset === 'custom' ? 'border-[#111111]' : 'border-[#DDDCD5]'
+                  className={`px-2 py-[3px] bg-[#FFFFFF] dark:bg-[#181816] border text-[0.7rem] text-[#111111] dark:text-[#E1DCC9] transition-colors ${
+                    preset === 'custom'
+                      ? 'border-[#111111] dark:border-[#FFE8A3]'
+                      : 'border-[#DDDCD5] dark:border-[#333330]'
                   }`}
                 />
                 <label
                   htmlFor="desktop-custom-to"
-                  className="text-[#5C5C58] uppercase tracking-[0.04em] text-[0.65rem] font-semibold ml-1"
+                  className="text-[#5C5C58] dark:text-[#A1A19A] uppercase tracking-[0.04em] text-[0.65rem] font-semibold ml-1"
                 >
                   To
                 </label>
@@ -307,8 +344,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     setPreset('custom');
                   }}
                   aria-label="To date"
-                  className={`px-2 py-[3px] bg-[#FFFFFF] border text-[0.7rem] text-[#111111] transition-colors ${
-                    preset === 'custom' ? 'border-[#111111]' : 'border-[#DDDCD5]'
+                  className={`px-2 py-[3px] bg-[#FFFFFF] dark:bg-[#181816] border text-[0.7rem] text-[#111111] dark:text-[#E1DCC9] transition-colors ${
+                    preset === 'custom'
+                      ? 'border-[#111111] dark:border-[#FFE8A3]'
+                      : 'border-[#DDDCD5] dark:border-[#333330]'
                   }`}
                 />
               </div>
@@ -318,19 +357,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         {/* Empty State when no scrobbles exist yet */}
         {!loading && isEmpty && (
-          <section className="mt-[14px] bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] p-8 md:p-10">
+          <section className="mt-[14px] bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] p-8 md:p-10">
             <div className="max-w-2xl space-y-4">
-              <h2 className="font-display text-xl font-extrabold text-[#111111]">
+              <h2 className="font-display text-xl font-extrabold text-[#111111] dark:text-[#E1DCC9]">
                 No listening records ingested yet
               </h2>
-              <p className="text-sm text-[#5C5C58] leading-relaxed">
+              <p className="text-sm text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
                 Neecap starts clean with manual synchronization. Connect a public ListenBrainz username, import a CSV or JSON scrobble file in Settings, or load the deterministic 30-day sample archive to inspect all visualizations immediately.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => onNavigate('settings', '/settings')}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#111111] text-[#FFFFFF] hover:bg-[#2F2F2D] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Database className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Configure ListenBrainz or Import</span>
@@ -339,7 +378,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   type="button"
                   onClick={handleLoadSample}
                   disabled={loadingSample}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold font-mono bg-[#FFE8A3] text-[#111111] border-[1.5px] border-[#111111] hover:bg-[#111111] hover:text-[#FFE8A3] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold font-mono bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] border-[1.5px] border-[#111111] dark:border-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{loadingSample ? 'Loading Archive...' : 'Load Sample Scrobble Archive'}</span>
@@ -353,20 +392,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {summary && !isEmpty && (
           <main className="grid grid-cols-1 md:grid-cols-[minmax(0,1.55fr)_1fr] xl:grid-cols-[800px_1fr] md:grid-rows-[auto_auto_auto] gap-[14px] pt-[14px] pb-4 flex-1">
             {/* Row 1, Col 1: Activity Card */}
-            <section className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[18px] py-[14px] flex flex-col justify-between md:col-start-1 md:row-start-1">
+            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] py-[14px] flex flex-col justify-between md:col-start-1 md:row-start-1">
               <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
                 <div>
-                  <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111]">
+                  <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
                     Listening Activity
                   </h2>
-                  <p className="text-[0.7rem] text-[#5C5C58]">
-                    Daily scrobble counts · {summary.totals.scrobbles.toLocaleString()} total in scope
-                  </p>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-[9px] text-[#5C5C58]">
-                  <span>Solid: Scrobble count</span>
-                  <span>Cream rule: Zero (0)</span>
-                  <span>Dashed: Missing</span>
+                <div className="flex items-baseline gap-2.5 text-[0.76rem] tabular-nums whitespace-nowrap">
+                  <span>
+                    <strong className="font-bold text-[#111111] dark:text-[#E1DCC9]">
+                      {summary.totals.scrobbles.toLocaleString()}
+                    </strong>{' '}
+                    <span className="font-normal text-[#5C5C58] dark:text-[#A1A19A]">Song</span>
+                  </span>
+                  <span className="text-[#DDDCD5] dark:text-[#333330]" aria-hidden="true">·</span>
+                  <span>
+                    <strong className="font-bold text-[#111111] dark:text-[#E1DCC9]">
+                      {computeAvgPerDay(summary).toLocaleString()}
+                    </strong>{' '}
+                    <span className="font-normal text-[#5C5C58] dark:text-[#A1A19A]">/ Day</span>
+                  </span>
                 </div>
               </div>
 
@@ -374,19 +420,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </section>
 
             {/* Row 1, Col 2: Most Active Hour */}
-            <section className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[18px] py-[14px] flex flex-col justify-between md:col-start-2 md:row-start-1">
+            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] py-[14px] flex flex-col justify-between md:col-start-2 md:row-start-1">
               <div className="mb-1">
-                <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111]">
+                <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
                   Most Active Hour
                 </h2>
-                <p className="text-[0.7rem] text-[#5C5C58]">
-                  24-hour UTC distribution across scope
-                </p>
               </div>
 
               <MostActiveHourCircularChart data={summary.activeHours} />
 
-              <div className="border-t-[1.5px] border-[#DDDCD5] pt-2 flex items-center justify-between font-mono text-[10px] text-[#5C5C58] tabular-nums">
+              <div className="border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] pt-2 flex items-center justify-between font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums">
                 <span>Active days: {summary.totals.listeningDays}</span>
                 <span>Unique tracks: {summary.totals.uniqueTracks}</span>
               </div>
@@ -397,127 +440,143 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               aria-label="Top Entities in Scope"
               className="grid grid-cols-1 sm:grid-cols-2 sm:grid-rows-2 gap-[10px] md:col-start-1 md:row-start-2"
             >
-              <div className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <div className="font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58]">
+              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
+                <EntityCardCoverArt
+                  url={summary.topArtist?.coverArtUrl}
+                  fallbacks={summary.topArtist?.coverArtFallbacks}
+                />
+                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
                   Top Artist
                 </div>
                 {summary.topArtist ? (
-                  <div className="mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] truncate" title={summary.topArtist.name}>
+                  <div className="relative z-10 mt-1">
+                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topArtist.name}>
                       {summary.topArtist.name}
                     </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] tabular-nums truncate">
+                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
                       {summary.topArtist.count} scrobbles · {summary.topArtist.share}% share · {summary.topArtist.uniqueTracks} tracks
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-1 text-xs text-[#5C5C58]">Zero scrobbles in selected range</div>
+                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Zero scrobbles in selected range</div>
                 )}
               </div>
 
-              <div className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <div className="font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58]">
+              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
+                <EntityCardCoverArt
+                  url={summary.topTrack?.coverArtUrl}
+                  fallbacks={summary.topTrack?.coverArtFallbacks}
+                />
+                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
                   Top Track
                 </div>
                 {summary.topTrack ? (
-                  <div className="mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] truncate" title={summary.topTrack.name}>
+                  <div className="relative z-10 mt-1">
+                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topTrack.name}>
                       {summary.topTrack.name}
                     </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] tabular-nums truncate">
+                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
                       {summary.topTrack.artistName} · {summary.topTrack.count} scrobbles · {summary.topTrack.share}% share
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-1 text-xs text-[#5C5C58]">Zero scrobbles in selected range</div>
+                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Zero scrobbles in selected range</div>
                 )}
               </div>
 
-              <div className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <div className="font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58]">
+              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
+                <EntityCardCoverArt
+                  url={summary.topAlbum?.coverArtUrl}
+                  fallbacks={summary.topAlbum?.coverArtFallbacks}
+                />
+                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
                   Top Album
                 </div>
                 {summary.topAlbum ? (
-                  <div className="mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] truncate" title={summary.topAlbum.name}>
+                  <div className="relative z-10 mt-1">
+                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topAlbum.name}>
                       {summary.topAlbum.name}
                     </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] tabular-nums truncate">
+                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
                       {summary.topAlbum.artistName} · {summary.topAlbum.count} scrobbles · {summary.topAlbum.share}% share
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-1 text-xs text-[#5C5C58]">Unavailable / no album metadata in range</div>
+                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Unavailable / no album metadata in range</div>
                 )}
               </div>
 
-              <div className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <div className="font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58]">
+              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
+                <EntityCardCoverArt
+                  url={summary.topGenre?.coverArtUrl}
+                  fallbacks={summary.topGenre?.coverArtFallbacks}
+                />
+                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
                   Top Genre
                 </div>
                 {summary.topGenre ? (
-                  <div className="mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] truncate" title={summary.topGenre.name}>
+                  <div className="relative z-10 mt-1">
+                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topGenre.name}>
                       {summary.topGenre.name}
                     </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] tabular-nums truncate">
+                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
                       {summary.topGenre.count} scrobbles · {summary.topGenre.share}% share · {summary.topGenre.uniqueArtists} artists
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-1 text-xs text-[#5C5C58]">Unavailable / enrich metadata in Settings</div>
+                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Unavailable / enrich metadata in Settings</div>
                 )}
               </div>
             </section>
 
             {/* Row 2, Col 2: Data Status */}
-            <section className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[18px] py-[14px] flex flex-col justify-between md:col-start-2 md:row-start-2">
+            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] py-[14px] flex flex-col justify-between md:col-start-2 md:row-start-2">
               <div>
                 <div className="mb-1">
-                  <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111]">
+                  <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
                     Data Status
                   </h2>
                 </div>
 
                 <dl className="w-full text-[0.73rem]">
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Raw Scrobbles (Immutable)</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.rawCount}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Raw Scrobbles (Immutable)</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.rawCount}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Normalized Records</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.normalizedCount}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Normalized Records</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.normalizedCount}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Zero Days in Scope</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.zeroDaysInScope}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Zero Days in Scope</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.zeroDaysInScope}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Missing Days (Pre-History)</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.missingDaysInScope}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Missing Days (Pre-History)</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.missingDaysInScope}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Metadata Available</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.metadataAvailableCount}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Metadata Available</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.metadataAvailableCount}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Metadata Pending</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.metadataPendingCount}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Metadata Pending</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.metadataPendingCount}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Metadata Unavailable</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">{summary.dataStatus.metadataUnavailableCount}</dd>
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Metadata Unavailable</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.metadataUnavailableCount}</dd>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4]">
-                    <dt className="text-[#5C5C58]">Unprocessed / Error</dt>
-                    <dd className="font-mono font-semibold text-[#111111] tabular-nums">
+                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
+                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Unprocessed / Error</dt>
+                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">
                       {summary.dataStatus.unprocessedCount} / {summary.dataStatus.errorCount + summary.dataStatus.metadataErrorCount}
                     </dd>
                   </div>
                 </dl>
               </div>
 
-              <div className="border-t-[1.5px] border-[#DDDCD5] mt-1.5 pt-1.5 font-mono text-[9.5px] text-[#5C5C58] flex flex-wrap items-center justify-between gap-2">
+              <div className="border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] mt-1.5 pt-1.5 font-mono text-[9.5px] text-[#5C5C58] dark:text-[#A1A19A] flex flex-wrap items-center justify-between gap-2">
                 <span>
                   Last sync:{' '}
                   {summary.dataStatus.lastSyncAt
@@ -534,18 +593,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </section>
 
             {/* Row 3, Span 2: Full Width Recent Listening (Full History, Paginated & Sortable) */}
-            <section className="bg-[#FFFFFF] border-[1.5px] border-[#DDDCD5] px-[18px] pt-[12px] pb-[10px] flex flex-col md:col-span-2 md:row-start-3">
+            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] pt-[12px] pb-[10px] flex flex-col md:col-span-2 md:row-start-3">
               <div className="flex items-center justify-between gap-3 mb-2">
-                <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111]">
+                <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
                   Recent Listening
                 </h2>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[10px] text-[#5C5C58]">Scrobbles:</span>
+                  <span className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">Scrobbles:</span>
                   <div
                     role="group"
                     aria-label="Scrobbles per page"
-                    className="inline-flex items-center bg-[#F5F4EF] border border-[#DDDCD5] p-[2px] gap-[2px]"
+                    className="inline-flex items-center bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] p-[2px] gap-[2px]"
                   >
                     {PAGE_SIZE_OPTIONS.map((size) => (
                       <button
@@ -554,8 +613,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         onClick={() => handlePageSizeChange(size)}
                         className={`px-2 py-[2px] font-mono text-[10px] cursor-pointer transition-colors whitespace-nowrap ${
                           scrobblePageSize === size
-                            ? 'bg-[#FFE8A3] border border-[#111111] text-[#111111] font-bold'
-                            : 'border border-transparent text-[#5C5C58] hover:text-[#111111]'
+                            ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] font-bold'
+                            : 'border border-transparent text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9]'
                         }`}
                       >
                         {size}
@@ -566,7 +625,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               {scrobbleResult && scrobbleResult.total === 0 ? (
-                <div className="py-4 text-xs text-[#5C5C58]">
+                <div className="py-4 text-xs text-[#5C5C58] dark:text-[#A1A19A]">
                   No scrobbles recorded yet. Run a sync or import listening data in Settings.
                 </div>
               ) : (
@@ -574,7 +633,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <div className="w-full overflow-x-auto">
                     <table className="w-full border-collapse text-[0.74rem] text-left">
                       <thead className="sticky top-0 z-10">
-                        <tr className="bg-[#F5F4EF] border-b-[1.5px] border-[#DDDCD5] font-mono text-[9.5px] font-semibold text-[#5C5C58]">
+                        <tr className="bg-[#F5F4EF] dark:bg-[#181816] border-b-[1.5px] border-[#DDDCD5] dark:border-[#333330] font-mono text-[9.5px] font-semibold text-[#5C5C58] dark:text-[#A1A19A]">
                           {(
                             [
                               { id: 'timestamp', label: 'Timestamp (UTC)', className: 'w-[155px]', align: 'left' },
@@ -594,9 +653,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleSort(col.id)}
-                                  className={`inline-flex items-center gap-1 cursor-pointer select-none transition-colors hover:text-[#111111] ${
+                                  className={`inline-flex items-center gap-1 cursor-pointer select-none transition-colors hover:text-[#111111] dark:hover:text-[#E1DCC9] ${
                                     col.align === 'right' ? 'flex-row-reverse ml-auto' : ''
-                                  } ${active ? 'text-[#111111] font-bold' : 'text-[#5C5C58]'}`}
+                                  } ${active ? 'text-[#111111] dark:text-[#E1DCC9] font-bold' : 'text-[#5C5C58] dark:text-[#A1A19A]'}`}
                                 >
                                   <span>{col.label}</span>
                                   {active ? (
@@ -618,34 +677,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {(scrobbleResult?.items ?? summary.recentListening).map((row) => (
                           <tr
                             key={row.id}
-                            className="border-b border-[#ECEBE4] hover:bg-[#FFE8A3]/35 transition-colors"
+                            className="border-b border-[#ECEBE4] dark:border-[#2A2A27] hover:bg-[#FFE8A3]/35 dark:hover:bg-[#3D3519]/45 transition-colors"
                           >
-                            <td className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] whitespace-nowrap tabular-nums">
+                            <td className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] dark:text-[#A1A19A] whitespace-nowrap tabular-nums">
                               {row.listenedAtUtc.slice(0, 16).replace('T', ' ')}
                             </td>
-                            <td className="py-[4px] px-2 font-semibold text-[#111111] max-w-[260px]">
+                            <td className="py-[4px] px-2 font-semibold text-[#111111] dark:text-[#E1DCC9] max-w-[260px]">
                               <div className="flex items-center gap-2">
                                 {row.coverArtUrl ? (
                                   <img
                                     src={row.coverArtUrl}
                                     alt=""
-                                    className="w-5 h-5 object-cover border border-[#DDDCD5] shrink-0"
+                                    className="w-5 h-5 object-cover border border-[#DDDCD5] dark:border-[#333330] shrink-0"
                                   />
                                 ) : (
-                                  <span className="w-5 h-5 bg-[#ECEBE4] border border-[#DDDCD5] flex items-center justify-center shrink-0 text-[9px] text-[#5C5C58]" aria-hidden="true">♫</span>
+                                  <span className="w-5 h-5 bg-[#ECEBE4] dark:bg-[#2A2A27] border border-[#DDDCD5] dark:border-[#333330] flex items-center justify-center shrink-0 text-[9px] text-[#5C5C58] dark:text-[#A1A19A]" aria-hidden="true">♫</span>
                                 )}
                                 <span className="truncate" title={row.trackName}>{row.trackName}</span>
                               </div>
                             </td>
-                            <td className="py-[4px] px-2 text-[#111111] max-w-[200px] truncate">
+                            <td className="py-[4px] px-2 text-[#111111] dark:text-[#E1DCC9] max-w-[200px] truncate">
                               {row.artistName}
                             </td>
-                            <td className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] max-w-[260px] truncate">
+                            <td className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] dark:text-[#A1A19A] max-w-[260px] truncate">
                               {row.albumName || 'Unavailable'}
                             </td>
                             <td
                               className={`py-[4px] px-2 font-mono text-[0.68rem] text-right whitespace-nowrap ${
-                                row.metadataStatus === 'Error' ? 'text-[#DC2626]' : 'text-[#5C5C58]'
+                                row.metadataStatus === 'Error'
+                                  ? 'text-[#DC2626] dark:text-[#F87171]'
+                                  : 'text-[#5C5C58] dark:text-[#A1A19A]'
                               }`}
                             >
                               {row.metadataStatus}
@@ -658,7 +719,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                   {/* Bottom-Center Pagination Block */}
                   {scrobbleResult && scrobbleResult.total > 0 && (
-                    <div className="border-t-[1.5px] border-[#DDDCD5] pt-[6px] mt-[4px] flex items-center justify-center shrink-0">
+                    <div className="border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] pt-[6px] mt-[4px] flex items-center justify-center shrink-0">
                       <nav
                         aria-label="Recent listening pagination"
                         className="inline-flex flex-wrap items-center justify-center gap-1 font-mono text-[10px]"
@@ -668,14 +729,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           onClick={() => setScrobblePage((p) => Math.max(1, p - 1))}
                           disabled={scrobbleResult.page <= 1}
                           aria-label="Previous page"
-                          className="inline-flex items-center justify-center w-6 h-6 border border-[#DDDCD5] bg-[#FFFFFF] text-[#111111] hover:bg-[#FFE8A3] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="inline-flex items-center justify-center w-6 h-6 border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
                           <ChevronLeft className="w-3 h-3" aria-hidden="true" />
                         </button>
 
                         {buildPageNumbers(scrobbleResult.page, scrobbleResult.totalPages).map((entry, idx) =>
                           entry === 'ellipsis' ? (
-                            <span key={`e-${idx}`} className="px-1.5 text-[#5C5C58] select-none">
+                            <span key={`e-${idx}`} className="px-1.5 text-[#5C5C58] dark:text-[#A1A19A] select-none">
                               …
                             </span>
                           ) : (
@@ -686,8 +747,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               aria-current={scrobbleResult.page === entry ? 'page' : undefined}
                               className={`min-w-6 h-6 px-1.5 border tabular-nums cursor-pointer transition-colors ${
                                 scrobbleResult.page === entry
-                                  ? 'bg-[#FFE8A3] border-[#111111] text-[#111111] font-bold'
-                                  : 'bg-[#FFFFFF] border-[#DDDCD5] text-[#5C5C58] hover:text-[#111111] hover:bg-[#F5F4EF]'
+                                  ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] font-bold'
+                                  : 'bg-[#FFFFFF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623]'
                               }`}
                             >
                               {entry}
@@ -700,12 +761,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           onClick={() => setScrobblePage((p) => Math.min(scrobbleResult.totalPages, p + 1))}
                           disabled={scrobbleResult.page >= scrobbleResult.totalPages}
                           aria-label="Next page"
-                          className="inline-flex items-center justify-center w-6 h-6 border border-[#DDDCD5] bg-[#FFFFFF] text-[#111111] hover:bg-[#FFE8A3] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="inline-flex items-center justify-center w-6 h-6 border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
                           <ChevronRight className="w-3 h-3" aria-hidden="true" />
                         </button>
 
-                        <span className="ml-2 text-[#5C5C58] tabular-nums whitespace-nowrap">
+                        <span className="ml-2 text-[#5C5C58] dark:text-[#A1A19A] tabular-nums whitespace-nowrap">
                           {(scrobbleResult.page - 1) * scrobbleResult.pageSize + 1}–
                           {Math.min(scrobbleResult.page * scrobbleResult.pageSize, scrobbleResult.total)} /{' '}
                           {scrobbleResult.total.toLocaleString()}
@@ -721,7 +782,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Bottom Status Strip matching Variation 9 geometry with factual archive metrics */}
-      <footer className="h-[32px] border-t-[1.5px] border-[#DDDCD5] -mx-4 md:-mx-8 px-4 md:px-8 bg-[#FFFFFF] flex items-center justify-between font-mono text-[10px] text-[#5C5C58] tabular-nums shrink-0">
+      <footer className="h-[32px] border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] -mx-4 md:-mx-8 px-4 md:px-8 bg-[#FFFFFF] dark:bg-[#1A1A18] flex items-center justify-between font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums shrink-0">
         <span className="truncate">
           {summary
             ? `NEECAP MUSIC ARCHIVE · ${summary.dataStatus.sources.map((s) => s.sourceId.toUpperCase()).join(', ') || 'NO SOURCE'} · ${summary.dataStatus.metadataAvailableCount} METADATA AVAILABLE`

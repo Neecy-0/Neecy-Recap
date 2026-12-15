@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   DataQueryConfig,
   DataQueryResult,
@@ -16,6 +16,43 @@ interface VisualizationRendererProps {
   error?: string | null;
   svgRef?: React.RefObject<SVGSVGElement | null>;
   compact?: boolean;
+}
+
+function useIsDarkTheme(): boolean {
+  const [isDark, setIsDark] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => setIsDark(root.classList.contains('dark'));
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+
+  return isDark;
+}
+
+const DARK_PALETTE_COLOR_MAP: Record<string, string> = {
+  '#111111': '#FFFFFF',
+  '#454542': '#D4D0C2',
+  '#26231F': '#FFFFFF',
+  '#1E3A5F': '#7FB3E6',
+  '#274C77': '#93C5FD',
+  '#1B4332': '#6EE7B7',
+  '#2D6A4F': '#95D5B2',
+  '#495057': '#B8B8B0',
+};
+
+function isLightHex(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return (r * 299 + g * 587 + b * 114) / 1000 >= 155;
 }
 
 function scaleValue(val: number, maxVal: number, scaleType: 'linear' | 'log'): number {
@@ -42,9 +79,23 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
   compact = false,
 }) => {
   const [tooltip, setTooltip] = useState<{ label: string; detail: string } | null>(null);
+  const isDark = useIsDarkTheme();
 
   const spec = useMemo(() => VIZ_CATALOG.find((m) => m.id === model) || VIZ_CATALOG[0], [model]);
-  const palette = VIZ_PALETTES[encoding.palette] || VIZ_PALETTES.swiss_ink;
+  const palette = useMemo(() => {
+    const base = VIZ_PALETTES[encoding.palette] || VIZ_PALETTES.swiss_ink;
+    if (!isDark) return base;
+    return {
+      ...base,
+      colors:
+        encoding.palette === 'swiss_ink'
+          ? ['#FFFFFF', '#D4D0C2', '#A1A19A', '#73736E', '#FFE8A3', '#7BA4D9']
+          : base.colors.map((c) => DARK_PALETTE_COLOR_MAP[c.toUpperCase()] || c),
+      ink: '#E1DCC9',
+      grid: '#2C2C29',
+      bg: '#1A1A18',
+    };
+  }, [encoding.palette, isDark]);
 
   const validation = useMemo(() => {
     if (!result) return { invalidReason: undefined, warnings: [] as string[] };
@@ -56,7 +107,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
 
   if (loading) {
     return (
-      <div className="w-full h-full min-h-[260px] flex items-center justify-center bg-[#FFFFFF] text-xs font-mono text-[#5C5C58]">
+      <div className="w-full h-full min-h-[260px] flex items-center justify-center bg-[#FFFFFF] dark:bg-[#1A1A18] text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A]">
         Computing query via Data Engine...
       </div>
     );
@@ -64,18 +115,18 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
 
   if (error) {
     return (
-      <div className="w-full h-full min-h-[260px] flex flex-col items-center justify-center p-6 bg-[#FFFFFF] border border-[#DC2626]/30 text-center">
-        <div className="text-xs font-mono font-semibold text-[#DC2626]">Error State</div>
-        <p className="mt-1 text-sm text-[#111111]">{error}</p>
+      <div className="w-full h-full min-h-[260px] flex flex-col items-center justify-center p-6 bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DC2626]/30 dark:border-[#F87171]/40 text-center">
+        <div className="text-xs font-mono font-semibold text-[#DC2626] dark:text-[#F87171]">Error State</div>
+        <p className="mt-1 text-sm text-[#111111] dark:text-[#E1DCC9]">{error}</p>
       </div>
     );
   }
 
   if (!result || result.summary.matchedScrobbles === 0 || result.rows.length === 0) {
     return (
-      <div className="w-full h-full min-h-[260px] flex flex-col items-center justify-center p-6 bg-[#FFFFFF] text-center">
-        <div className="text-xs font-mono text-[#5C5C58]">Empty Scope</div>
-        <p className="mt-1 text-sm text-[#111111]">
+      <div className="w-full h-full min-h-[260px] flex flex-col items-center justify-center p-6 bg-[#FFFFFF] dark:bg-[#1A1A18] text-center">
+        <div className="text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A]">Empty Scope</div>
+        <p className="mt-1 text-sm text-[#111111] dark:text-[#E1DCC9]">
           No normalized scrobbles match the active time scope and filters.
         </p>
       </div>
@@ -84,11 +135,11 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
 
   if (validation.invalidReason) {
     return (
-      <div className="w-full h-full min-h-[260px] flex flex-col items-center justify-center p-6 bg-[#FFE8A3]/50 text-center">
-        <div className="text-xs font-mono font-semibold text-[#111111]">
+      <div className="w-full h-full min-h-[260px] flex flex-col items-center justify-center p-6 bg-[#FFE8A3]/50 dark:bg-[#3D3519]/60 text-center">
+        <div className="text-xs font-mono font-semibold text-[#111111] dark:text-[#FFE8A3]">
           Technical Validation Blocked ({spec.name})
         </div>
-        <p className="mt-2 text-sm text-[#5C5C58] max-w-md">{validation.invalidReason}</p>
+        <p className="mt-2 text-sm text-[#5C5C58] dark:text-[#E1DCC9] max-w-md">{validation.invalidReason}</p>
       </div>
     );
   }
@@ -122,7 +173,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                 return (
                   <g key={t}>
                     <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke={t === 0 ? palette.ink : palette.grid} />
-                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {tickVal}
                     </text>
                   </g>
@@ -155,12 +206,12 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                       x2={cx + barW / 2}
                       y1={pad.top + plotH - 3}
                       y2={pad.top + plotH - 3}
-                      stroke="#A3A39E"
+                      stroke={isDark ? '#7A7A72' : '#A3A39E'}
                       strokeWidth={2}
                       strokeDasharray="3 3"
                     />
                   ) : r.isZero ? (
-                    <rect x={cx - barW / 2} y={pad.top + plotH - 3} width={barW} height={3} fill="#D4C9A8" />
+                    <rect x={cx - barW / 2} y={pad.top + plotH - 3} width={barW} height={3} fill={isDark ? '#4B4B45' : '#D4C9A8'} />
                   ) : (
                     <rect
                       x={cx - barW / 2}
@@ -172,7 +223,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     />
                   )}
                   {encoding.showLabels && r.value > 0 && rows.length <= 14 && (
-                    <text x={cx} y={y - 5} textAnchor="middle" className="fill-[#111111] text-[10px] font-mono">
+                    <text x={cx} y={y - 5} textAnchor="middle" className="fill-[var(--neecap-ink)] text-[10px] font-mono">
                       {r.value}
                     </text>
                   )}
@@ -181,7 +232,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                       x={cx}
                       y={H - 28}
                       textAnchor="middle"
-                      className="fill-[#5C5C58] text-[9px] font-mono"
+                      className="fill-[var(--neecap-muted)] text-[9px] font-mono"
                     >
                       {trunc(r.label, rows.length > 10 ? 9 : 13)}
                     </text>
@@ -197,11 +248,11 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   x2={W - pad.right}
                   y1={refY}
                   y2={refY}
-                  stroke="#B45309"
+                  stroke={isDark ? '#FBBF24' : '#B45309'}
                   strokeDasharray="4 4"
                   strokeWidth={1.5}
                 />
-                <text x={W - pad.right} y={refY - 5} textAnchor="end" className="fill-[#B45309] text-[10px] font-mono">
+                <text x={W - pad.right} y={refY - 5} textAnchor="end" className="fill-[#B45309] dark:fill-[#FBBF24] text-[10px] font-mono">
                   {encoding.referenceLabel || 'Ref'}: {encoding.referenceValue}
                 </text>
               </g>
@@ -239,13 +290,13 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   {encoding.showGrid && (
                     <line x1={xStart} x2={W - pad.right} y1={cy} y2={cy} stroke={palette.grid} strokeDasharray="2 3" />
                   )}
-                  <text x={xStart - 10} y={cy + 4} textAnchor="end" className="fill-[#111111] text-[11px] font-mono">
+                  <text x={xStart - 10} y={cy + 4} textAnchor="end" className="fill-[var(--neecap-ink)] text-[11px] font-mono">
                     {trunc(r.label, 18)}
                   </text>
                   <line x1={xStart} x2={xEnd} y1={cy} y2={cy} stroke={col} strokeWidth={encoding.strokeWidth} />
                   <circle cx={xEnd} cy={cy} r={5} fill={col} fillOpacity={encoding.opacity} />
                   {encoding.showLabels && (
-                    <text x={xEnd + 9} y={cy + 4} className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={xEnd + 9} y={cy + 4} className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {r.value}
                     </text>
                   )}
@@ -299,7 +350,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   d={d}
                   fill={col}
                   fillOpacity={encoding.opacity}
-                  stroke="#FFFFFF"
+                  stroke={palette.bg}
                   strokeWidth={1.5}
                   className="cursor-pointer"
                   onMouseEnter={() =>
@@ -311,7 +362,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               );
             })}
 
-            <text x={cx} y={cy + 4} textAnchor="middle" className="fill-[#111111] text-[12px] font-mono font-semibold">
+            <text x={cx} y={cy + 4} textAnchor="middle" className="fill-[var(--neecap-ink)] text-[12px] font-mono font-semibold">
               {rows.length} groups
             </text>
 
@@ -319,7 +370,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               rows.slice(0, 10).map((r, i) => (
                 <g key={r.key} transform={`translate(${W * 0.72}, ${42 + i * 24})`}>
                   <rect width={10} height={10} fill={palette.colors[i % palette.colors.length]} />
-                  <text x={16} y={9} className="fill-[#111111] text-[10px] font-mono">
+                  <text x={16} y={9} className="fill-[var(--neecap-ink)] text-[10px] font-mono">
                     {trunc(r.label, 16)} ({r.value})
                   </text>
                 </g>
@@ -360,6 +411,9 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
           <g>
             {rects.map((rc) => {
               const col = palette.colors[rc.idx % palette.colors.length];
+              const lightTile = isLightHex(col);
+              const labelClass = lightTile ? 'fill-[#111111]' : 'fill-[#FFFFFF]';
+              const subLabelClass = lightTile ? 'fill-[#111111]/75' : 'fill-[#FFFFFF]/80';
               return (
                 <g
                   key={rc.row.key}
@@ -377,16 +431,16 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     height={Math.max(0, rc.h - 2)}
                     fill={col}
                     fillOpacity={encoding.opacity}
-                    stroke="#FFFFFF"
+                    stroke={palette.bg}
                     strokeWidth={1.5}
                   />
                   {encoding.showLabels && rc.w > 54 && rc.h > 32 && (
-                    <text x={rc.x + 8} y={rc.y + 18} className="fill-[#FFFFFF] text-[10px] font-mono">
+                    <text x={rc.x + 8} y={rc.y + 18} className={`${labelClass} text-[10px] font-mono`}>
                       {trunc(rc.row.label, Math.floor(rc.w / 7))}
                     </text>
                   )}
                   {encoding.showLabels && rc.w > 54 && rc.h > 46 && (
-                    <text x={rc.x + 8} y={rc.y + 32} className="fill-[#FFFFFF]/80 text-[10px] font-mono">
+                    <text x={rc.x + 8} y={rc.y + 32} className={`${subLabelClass} text-[10px] font-mono`}>
                       {rc.row.value}
                     </text>
                   )}
@@ -424,7 +478,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                 return (
                   <g key={t}>
                     <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke={t === 0 ? palette.ink : palette.grid} />
-                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {Math.round(maxBin * t)}
                     </text>
                   </g>
@@ -455,7 +509,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     fill={palette.colors[0]}
                     fillOpacity={encoding.opacity}
                   />
-                  <text x={x + bw / 2} y={H - 28} textAnchor="middle" className="fill-[#5C5C58] text-[9px] font-mono">
+                  <text x={x + bw / 2} y={H - 28} textAnchor="middle" className="fill-[var(--neecap-muted)] text-[9px] font-mono">
                     {b.from.toFixed(0)}–{b.to.toFixed(0)}
                   </text>
                 </g>
@@ -479,7 +533,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                 return (
                   <g key={t}>
                     <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke={t === 0 ? palette.ink : palette.grid} />
-                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {(globalMax * t).toFixed(0)}
                     </text>
                   </g>
@@ -522,7 +576,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     strokeWidth={1.5}
                   />
                   <line x1={cx - boxW / 2} x2={cx + boxW / 2} y1={yMed} y2={yMed} stroke={palette.ink} strokeWidth={2.5} />
-                  <text x={cx} y={H - 28} textAnchor="middle" className="fill-[#5C5C58] text-[9px] font-mono">
+                  <text x={cx} y={H - 28} textAnchor="middle" className="fill-[var(--neecap-muted)] text-[9px] font-mono">
                     {trunc(d.category, 11)}
                   </text>
                 </g>
@@ -563,7 +617,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                 return (
                   <g key={t}>
                     <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke={t === 0 ? palette.ink : palette.grid} />
-                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {labelVal}
                     </text>
                   </g>
@@ -600,7 +654,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   strokeWidth={1}
                 />
                 {i % skip === 0 && (
-                  <text x={p.x} y={H - 28} textAnchor="middle" className="fill-[#5C5C58] text-[9px] font-mono">
+                  <text x={p.x} y={H - 28} textAnchor="middle" className="fill-[var(--neecap-muted)] text-[9px] font-mono">
                     {trunc(p.row.label, 10)}
                   </text>
                 )}
@@ -625,7 +679,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                 x={startX - 8}
                 y={startY + idx * (cellSize + 3) + cellSize * 0.7}
                 textAnchor="end"
-                className="fill-[#5C5C58] text-[9px] font-mono"
+                className="fill-[var(--neecap-muted)] text-[9px] font-mono"
               >
                 {dn}
               </text>
@@ -643,9 +697,9 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   y={y}
                   width={cellSize}
                   height={cellSize}
-                  fill={r.value <= 0 ? '#F3F3EF' : palette.colors[0]}
+                  fill={r.value <= 0 ? (isDark ? '#232320' : '#F3F3EF') : palette.colors[0]}
                   fillOpacity={r.value <= 0 ? 1 : intensity}
-                  stroke={r.isMissing ? '#A3A39E' : '#DDDCD5'}
+                  stroke={r.isMissing ? (isDark ? '#7A7A72' : '#A3A39E') : (isDark ? '#333330' : '#DDDCD5')}
                   strokeDasharray={r.isMissing ? '2 2' : undefined}
                   className="cursor-pointer"
                   onMouseEnter={() =>
@@ -672,10 +726,10 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   <g key={t}>
                     <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke={t === 0 ? palette.ink : palette.grid} />
                     <line x1={x} x2={x} y1={pad.top} y2={pad.top + plotH} stroke={t === 0 ? palette.ink : palette.grid} />
-                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={pad.left - 8} y={y + 4} textAnchor="end" className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {Math.round(maxVal * t)}
                     </text>
-                    <text x={x} y={H - 28} textAnchor="middle" className="fill-[#5C5C58] text-[10px] font-mono">
+                    <text x={x} y={H - 28} textAnchor="middle" className="fill-[var(--neecap-muted)] text-[10px] font-mono">
                       {Math.round(maxSec * t)} tracks
                     </text>
                   </g>
@@ -700,9 +754,9 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                   onMouseLeave={() => setTooltip(null)}
                   className="cursor-pointer"
                 >
-                  <circle cx={x} cy={y} r={6} fill={col} fillOpacity={encoding.opacity} stroke="#FFFFFF" strokeWidth={1.5} />
+                  <circle cx={x} cy={y} r={6} fill={col} fillOpacity={encoding.opacity} stroke={palette.bg} strokeWidth={1.5} />
                   {encoding.showLabels && i < 8 && (
-                    <text x={x + 8} y={y + 3} className="fill-[#111111] text-[9px] font-mono">
+                    <text x={x + 8} y={y + 3} className="fill-[var(--neecap-ink)] text-[9px] font-mono">
                       {trunc(r.label, 12)}
                     </text>
                   )}
@@ -756,9 +810,9 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               const pt = coords.get(n)!;
               return (
                 <g key={n}>
-                  <circle cx={pt.x} cy={pt.y} r={6} fill={palette.colors[idx % palette.colors.length]} stroke="#FFFFFF" strokeWidth={1.5} />
+                  <circle cx={pt.x} cy={pt.y} r={6} fill={palette.colors[idx % palette.colors.length]} stroke={palette.bg} strokeWidth={1.5} />
                   {encoding.showLabels && (
-                    <text x={pt.x + 8} y={pt.y + 3} className="fill-[#111111] text-[9px] font-mono">
+                    <text x={pt.x + 8} y={pt.y + 3} className="fill-[var(--neecap-ink)] text-[9px] font-mono">
                       {trunc(n, 14)}
                     </text>
                   )}
@@ -786,7 +840,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
         return (
           <g>
             <circle cx={rootX} cy={rootY} r={7} fill={palette.ink} />
-            <text x={rootX - 10} y={rootY - 12} className="fill-[#111111] text-[10px] font-mono font-semibold">
+            <text x={rootX - 10} y={rootY - 12} className="fill-[var(--neecap-ink)] text-[10px] font-mono font-semibold">
               Scope ({result.hierarchy.value})
             </text>
 
@@ -810,7 +864,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                       strokeWidth={1.3}
                     />
                     <circle cx={childX} cy={cy} r={4} fill={col} />
-                    <text x={childX + 8} y={cy + 3} className="fill-[#5C5C58] text-[9px] font-mono">
+                    <text x={childX + 8} y={cy + 3} className="fill-[var(--neecap-muted)] text-[9px] font-mono">
                       {trunc(c.name, 16)} ({c.value})
                     </text>
                   </g>
@@ -829,7 +883,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     strokeWidth={1.5}
                   />
                   <circle cx={parentX} cy={py} r={5.5} fill={col} />
-                  <text x={parentX + 8} y={py - 6} className="fill-[#111111] text-[10px] font-mono font-semibold">
+                  <text x={parentX + 8} y={py - 6} className="fill-[var(--neecap-ink)] text-[10px] font-mono font-semibold">
                     {trunc(p.name, 15)} ({p.value})
                   </text>
                   {renderedChildren}
@@ -881,7 +935,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     d={arcPath(pStart, pEnd, r1, r2)}
                     fill={col}
                     fillOpacity={encoding.opacity}
-                    stroke="#FFFFFF"
+                    stroke={palette.bg}
                     strokeWidth={1.5}
                     className="cursor-pointer"
                     onMouseEnter={() =>
@@ -900,7 +954,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                         d={path}
                         fill={col}
                         fillOpacity={0.55}
-                        stroke="#FFFFFF"
+                        stroke={palette.bg}
                         strokeWidth={1}
                         className="cursor-pointer"
                         onMouseEnter={() =>
@@ -914,7 +968,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                 </g>
               );
             })}
-            <text x={cx} y={cy + 4} textAnchor="middle" className="fill-[#111111] text-[11px] font-mono font-semibold">
+            <text x={cx} y={cy + 4} textAnchor="middle" className="fill-[var(--neecap-ink)] text-[11px] font-mono font-semibold">
               Hierarchy
             </text>
           </g>
@@ -964,7 +1018,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               return (
                 <g key={n}>
                   <rect x={leftX} y={y - 10} width={10} height={20} fill={palette.colors[i % palette.colors.length]} />
-                  <text x={leftX - 8} y={y + 3} textAnchor="end" className="fill-[#111111] text-[10px] font-mono">
+                  <text x={leftX - 8} y={y + 3} textAnchor="end" className="fill-[var(--neecap-ink)] text-[10px] font-mono">
                     {trunc(n, 16)}
                   </text>
                 </g>
@@ -975,7 +1029,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               return (
                 <g key={n}>
                   <rect x={rightX} y={y - 10} width={10} height={20} fill={palette.ink} />
-                  <text x={rightX + 16} y={y + 3} className="fill-[#111111] text-[10px] font-mono">
+                  <text x={rightX + 16} y={y + 3} className="fill-[var(--neecap-ink)] text-[10px] font-mono">
                     {trunc(n, 18)}
                   </text>
                 </g>
@@ -1034,7 +1088,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                       x={lx}
                       y={ly + 3}
                       textAnchor={Math.cos(p.a) >= 0 ? 'start' : 'end'}
-                      className="fill-[#111111] text-[9px] font-mono"
+                      className="fill-[var(--neecap-ink)] text-[9px] font-mono"
                     >
                       {trunc(n, 13)}
                     </text>
@@ -1081,7 +1135,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
                     x={lx}
                     y={ly + 3}
                     textAnchor={Math.abs(Math.cos(a)) < 0.2 ? 'middle' : Math.cos(a) > 0 ? 'start' : 'end'}
-                    className="fill-[#5C5C58] text-[10px] font-mono"
+                    className="fill-[var(--neecap-muted)] text-[10px] font-mono"
                   >
                     {ax}
                   </text>
@@ -1121,7 +1175,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               series.map((s, i) => (
                 <g key={s.label} transform={`translate(${W * 0.72}, ${56 + i * 24})`}>
                   <rect width={10} height={10} fill={palette.colors[i % palette.colors.length]} />
-                  <text x={16} y={9} className="fill-[#111111] text-[10px] font-mono">
+                  <text x={16} y={9} className="fill-[var(--neecap-ink)] text-[10px] font-mono">
                     {trunc(s.label, 16)}
                   </text>
                 </g>
@@ -1142,7 +1196,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               return (
                 <g key={ax}>
                   <line x1={x} x2={x} y1={pad.top} y2={pad.top + plotH} stroke={palette.ink} strokeWidth={1.2} />
-                  <text x={x} y={pad.top - 10} textAnchor="middle" className="fill-[#111111] text-[10px] font-mono">
+                  <text x={x} y={pad.top - 10} textAnchor="middle" className="fill-[var(--neecap-ink)] text-[10px] font-mono">
                     {ax}
                   </text>
                 </g>
@@ -1181,7 +1235,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
               series.map((s, i) => (
                 <g key={s.label} transform={`translate(${pad.left + i * 110}, ${H - 22})`}>
                   <rect width={8} height={8} fill={palette.colors[i % palette.colors.length]} />
-                  <text x={12} y={8} className="fill-[#111111] text-[9px] font-mono">
+                  <text x={12} y={8} className="fill-[var(--neecap-ink)] text-[9px] font-mono">
                     {trunc(s.label, 12)}
                   </text>
                 </g>
@@ -1206,14 +1260,14 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
       </svg>
 
       {tooltip && (
-        <div className="mt-2 px-3 py-1.5 bg-[#FFE8A3] border border-[#DDDCD5] flex items-center justify-between text-xs font-mono text-[#111111]">
+        <div className="mt-2 px-3 py-1.5 bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#DDDCD5] dark:border-[#FFE8A3] flex items-center justify-between text-xs font-mono text-[#111111] dark:text-[#FFE8A3]">
           <span className="font-semibold">{tooltip.label}</span>
           <span>{tooltip.detail}</span>
         </div>
       )}
 
       {allWarnings.length > 0 && (
-        <div className="mt-2 px-3 py-2 bg-[#FFE8A3]/60 border border-[#DDDCD5] text-xs text-[#5C5C58] space-y-1">
+        <div className="mt-2 px-3 py-2 bg-[#FFE8A3]/60 dark:bg-[#3D3519]/50 border border-[#DDDCD5] dark:border-[#333330] text-xs text-[#5C5C58] dark:text-[#A1A19A] space-y-1">
           {allWarnings.map((w, i) => (
             <div key={i}>Note: {w}</div>
           ))}

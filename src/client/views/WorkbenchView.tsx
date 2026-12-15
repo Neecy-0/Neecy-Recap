@@ -23,7 +23,13 @@ import type {
   WorkspaceBlock,
   WorkspaceConfig,
 } from '../../shared/types.ts';
+import type { User } from 'firebase/auth';
 import { api } from '../lib/api.ts';
+import {
+  deleteCloudWorkspace,
+  listCloudWorkspaces,
+  saveCloudWorkspace,
+} from '../lib/firebaseSync.ts';
 import { clearWorkspaceDraft, getWorkspaceDraft, saveWorkspaceDraft } from '../lib/idb.ts';
 import { DEFAULT_ENCODING_CONFIG, DEFAULT_QUERY_CONFIG } from '../viz/catalog.ts';
 import { VisualizationRenderer } from '../viz/VisualizationRenderer.tsx';
@@ -32,6 +38,8 @@ import { WorkbenchInspector } from '../components/WorkbenchInspector.tsx';
 interface WorkbenchViewProps {
   workspaceIdFromUrl: string | null;
   refreshToken: number;
+  user: User | null;
+  authReady: boolean;
   onNavigateWorkspace: (id: string | null) => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
@@ -72,8 +80,8 @@ const VizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: numbe
   return (
     <div className="w-full h-full flex flex-col p-3 overflow-hidden">
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
-        <div className="font-display text-xs font-bold text-[#111111] truncate">{block.title}</div>
-        <div className="font-mono text-[10px] text-[#5C5C58] shrink-0">
+        <div className="font-display text-xs font-bold text-[#111111] dark:text-[#E1DCC9] truncate">{block.title}</div>
+        <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] shrink-0">
           {block.config.model}
         </div>
       </div>
@@ -95,6 +103,8 @@ const VizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: numbe
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   workspaceIdFromUrl,
   refreshToken,
+  user,
+  authReady,
   onNavigateWorkspace,
   onNotify,
 }) => {
@@ -197,6 +207,56 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [activeWs, saveState]);
 
+  const cloudSyncedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      cloudSyncedUidRef.current = null;
+      return;
+    }
+    if (cloudSyncedUidRef.current === user.uid) return;
+    cloudSyncedUidRef.current = user.uid;
+
+    let active = true;
+    (async () => {
+      try {
+        const [cloudList, localRes] = await Promise.all([
+          listCloudWorkspaces(user.uid),
+          api.listWorkspaces(),
+        ]);
+        if (!active) return;
+
+        const localIds = new Set(localRes.workspaces.map((w) => w.id));
+        let added = 0;
+        for (const cws of cloudList) {
+          if (!localIds.has(cws.id)) {
+            await api.createWorkspace({
+              id: cws.id,
+              name: cws.name,
+              canvas: cws.canvas,
+              blocks: cws.blocks,
+            });
+            added++;
+          }
+        }
+        if (added > 0 && active) {
+          await loadWorkspaceList();
+        }
+      } catch (err) {
+        if (active) {
+          onNotify(
+            err instanceof Error ? err.message : 'Failed to load cloud workspaces',
+            'error'
+          );
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, loadWorkspaceList, onNotify]);
+
   const mutateWorkspace = useCallback((mutator: (ws: WorkspaceConfig) => WorkspaceConfig, recordHistory = true) => {
     setActiveWs((prev) => {
       if (!prev) return prev;
@@ -213,6 +273,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const name = `Workspace ${workspaces.length + 1}`;
     try {
       const { workspace } = await api.createWorkspace({ name, blocks: [] });
+      if (authReady && user && user.emailVerified) {
+        await saveCloudWorkspace(user, workspace);
+      }
       await loadWorkspaceList();
       setActiveWs(workspace);
       setSaveState('saved');
@@ -234,6 +297,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         canvas: activeWs.canvas,
         blocks: JSON.parse(JSON.stringify(activeWs.blocks)),
       });
+      if (authReady && user && user.emailVerified) {
+        await saveCloudWorkspace(user, workspace);
+      }
       await loadWorkspaceList();
       setActiveWs(workspace);
       setSaveState('saved');
@@ -247,8 +313,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const handleDeleteWorkspace = async () => {
     if (!activeWs) return;
     try {
-      await api.deleteWorkspace(activeWs.id);
-      await clearWorkspaceDraft(activeWs.id);
+      const deletedId = activeWs.id;
+      await api.deleteWorkspace(deletedId);
+      await clearWorkspaceDraft(deletedId);
+      if (authReady && user && user.emailVerified) {
+        await deleteCloudWorkspace(user.uid, deletedId);
+      }
       const remaining = await loadWorkspaceList();
       if (remaining.length > 0) {
         openWorkspace(remaining[0].id);
@@ -272,6 +342,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         canvas: activeWs.canvas,
         blocks: activeWs.blocks,
       });
+      if (authReady && user && user.emailVerified) {
+        await saveCloudWorkspace(user, workspace);
+      }
       await clearWorkspaceDraft(workspace.id);
       setActiveWs(workspace);
       setSaveState('saved');
@@ -599,15 +672,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   return (
     <div className="flex flex-col h-screen overflow-hidden">
       {/* Workbench Permanent Top Toolbar */}
-      <div className="sticky top-0 z-30 bg-[#FFFFFF] border-b border-[#DDDCD5] px-4 md:px-6 pt-11 pb-2 md:py-2 md:pr-[356px] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="sticky top-0 z-30 bg-[#FFFFFF] dark:bg-[#1A1A18] border-b border-[#DDDCD5] dark:border-[#333330] px-4 md:px-6 pt-11 pb-2 md:py-2 md:pr-[356px] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5">
-            <FolderOpen className="w-3.5 h-3.5 text-[#5C5C58]" aria-hidden="true" />
+            <FolderOpen className="w-3.5 h-3.5 text-[#5C5C58] dark:text-[#A1A19A]" aria-hidden="true" />
             <select
               aria-label="Active Workspace"
               value={activeWs?.id || ''}
               onChange={(e) => e.target.value && openWorkspace(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-medium bg-[#F5F4EF] border border-[#DDDCD5] text-[#111111]"
+              className="px-2.5 py-1.5 text-xs font-medium bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
             >
               {workspaces.length === 0 && <option value="">No workspaces yet</option>}
               {workspaces.map((w) => (
@@ -621,7 +694,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           <button
             type="button"
             onClick={handleCreateBlankWorkspace}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] hover:bg-[#FFE8A3] cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>New Blank</span>
@@ -634,13 +707,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 aria-label="Workspace Name"
                 value={activeWs.name}
                 onChange={(e) => mutateWorkspace((ws) => ({ ...ws, name: e.target.value }), false)}
-                className="px-2.5 py-1.5 text-xs font-semibold bg-[#F5F4EF] border border-[#DDDCD5] w-40"
+                className="px-2.5 py-1.5 text-xs font-semibold bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] w-40"
               />
               <button
                 type="button"
                 title="Duplicate Workspace"
                 onClick={handleDuplicateWorkspace}
-                className="p-1.5 border border-[#DDDCD5] hover:bg-[#FFE8A3] cursor-pointer"
+                className="p-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
               </button>
@@ -648,7 +721,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 type="button"
                 title="Delete Workspace"
                 onClick={handleDeleteWorkspace}
-                className="p-1.5 border border-[#DDDCD5] text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer"
+                className="p-1.5 border border-[#DDDCD5] dark:border-[#333330] text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/10 dark:hover:bg-[#F87171]/15 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -662,7 +735,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button
               type="button"
               onClick={addVisualizationBlock}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[#FFE8A3] border border-[#111111] text-[#111111] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] transition-colors cursor-pointer whitespace-nowrap"
             >
               <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>+ Visualization</span>
@@ -670,7 +743,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button
               type="button"
               onClick={() => addEditorialBlock('title')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] bg-[#FFFFFF] hover:bg-[#F5F4EF] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" aria-hidden="true" />
               <span>+ Editorial</span>
@@ -678,19 +751,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button
               type="button"
               onClick={() => addEditorialBlock('annotation')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] bg-[#FFFFFF] hover:bg-[#F5F4EF] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
             >
               <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
               <span>+ Annotation</span>
             </button>
 
-            <div className="flex items-center border border-[#DDDCD5]">
+            <div className="flex items-center border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9]">
               <button
                 type="button"
                 onClick={handleUndo}
                 disabled={undoStack.length === 0}
                 title="Undo"
-                className="p-1.5 hover:bg-[#F5F4EF] disabled:opacity-40 cursor-pointer"
+                className="p-1.5 hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
               >
                 <Undo2 className="w-3.5 h-3.5" />
               </button>
@@ -699,19 +772,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onClick={handleRedo}
                 disabled={redoStack.length === 0}
                 title="Redo"
-                className="p-1.5 border-l border-[#DDDCD5] hover:bg-[#F5F4EF] disabled:opacity-40 cursor-pointer"
+                className="p-1.5 border-l border-[#DDDCD5] dark:border-[#333330] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
               >
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="flex items-center border border-[#DDDCD5]">
+            <div className="flex items-center border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9]">
               <button
                 type="button"
                 disabled={Boolean(activeWs.canvas.locked)}
                 onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.1).toFixed(2))))}
                 title="Zoom Out"
-                className="p-1.5 hover:bg-[#F5F4EF] disabled:opacity-40 cursor-pointer"
+                className="p-1.5 hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
@@ -723,7 +796,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   setPan({ x: 0, y: 0 });
                 }}
                 title="Reset Zoom & Pan"
-                className="px-2 text-[11px] font-mono text-[#5C5C58] hover:text-[#111111] disabled:opacity-40 cursor-pointer"
+                className="px-2 text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] disabled:opacity-40 cursor-pointer"
               >
                 {Math.round(zoom * 100)}%
               </button>
@@ -732,7 +805,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 disabled={Boolean(activeWs.canvas.locked)}
                 onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.1).toFixed(2))))}
                 title="Zoom In"
-                className="p-1.5 border-l border-[#DDDCD5] hover:bg-[#F5F4EF] disabled:opacity-40 cursor-pointer"
+                className="p-1.5 border-l border-[#DDDCD5] dark:border-[#333330] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
@@ -753,8 +826,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               }
               className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border cursor-pointer whitespace-nowrap ${
                 activeWs.canvas.locked
-                  ? 'bg-[#FFE8A3] border-[#111111] text-[#111111] font-semibold'
-                  : 'border-[#DDDCD5] bg-[#FFFFFF] text-[#5C5C58] hover:text-[#111111]'
+                  ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] font-semibold'
+                  : 'border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9]'
               }`}
             >
               {activeWs.canvas.locked ? (
@@ -769,12 +842,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               type="button"
               onClick={exportCompositionJson}
               title="Export Workspace Configuration"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[#DDDCD5] hover:bg-[#F5F4EF] cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
 
-            <span className="text-[11px] font-mono text-[#5C5C58] px-1">
+            <span className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] px-1">
               {saveState === 'saving'
                 ? 'Saving...'
                 : saveState === 'unsaved'
@@ -786,7 +859,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               type="button"
               onClick={handleExplicitSave}
               disabled={saveState === 'saving'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#111111] text-[#FFFFFF] hover:bg-[#2F2F2D] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Save</span>
@@ -797,12 +870,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
       {/* Mobile View Switch */}
       {activeWs && (
-        <div className="lg:hidden bg-[#FFFFFF] border-b border-[#DDDCD5] px-4 py-2 flex gap-2">
+        <div className="lg:hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-b border-[#DDDCD5] dark:border-[#333330] px-4 py-2 flex gap-2">
           <button
             type="button"
             onClick={() => setMobileView('canvas')}
             className={`flex-1 py-1.5 text-xs font-semibold border ${
-              mobileView === 'canvas' ? 'bg-[#FFE8A3] border-[#111111]' : 'border-[#DDDCD5]'
+              mobileView === 'canvas'
+                ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3]'
+                : 'border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
             }`}
           >
             Canvas View
@@ -811,7 +886,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             type="button"
             onClick={() => setMobileView('inspector')}
             className={`flex-1 py-1.5 text-xs font-semibold border ${
-              mobileView === 'inspector' ? 'bg-[#FFE8A3] border-[#111111]' : 'border-[#DDDCD5]'
+              mobileView === 'inspector'
+                ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3]'
+                : 'border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
             }`}
           >
             Inspector View
@@ -821,16 +898,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
       {/* Main Workbench Area: Blank Empty Prompt or Canvas + Fixed Right Inspector */}
       {!activeWs ? (
-        <div className="flex-1 flex items-center justify-center p-8 bg-[#F5F4EF]">
-          <div className="max-w-md bg-[#FFFFFF] border border-[#DDDCD5] p-8 space-y-4">
-            <h1 className="font-display text-xl font-bold text-[#111111]">Workbench</h1>
-            <p className="text-sm text-[#5C5C58] leading-relaxed">
+        <div className="flex-1 flex items-center justify-center p-8 bg-[#FCF1D0] dark:bg-[#121212]">
+          <div className="max-w-md bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-8 space-y-4">
+            <h1 className="font-display text-xl font-bold text-[#111111] dark:text-[#E1DCC9]">Workbench</h1>
+            <p className="text-sm text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
               Workspaces start blank with zero starter blocks. Create a named workspace to compose visualizations, editorial text, and annotations freely, or transfer a chart directly from Data Explorer.
             </p>
             <button
               type="button"
               onClick={handleCreateBlankWorkspace}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#111111] text-[#FFFFFF] hover:bg-[#2F2F2D] cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Create Blank Workspace</span>
@@ -844,7 +921,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ref={viewportRef}
             className={`flex-1 ${
               activeWs.canvas.locked ? 'overflow-hidden' : 'overflow-auto'
-            } bg-[#EFEFEA] p-8 relative ${
+            } bg-[#EFEFEA] dark:bg-[#121212] p-8 relative ${
               mobileView === 'inspector' ? 'hidden lg:block' : 'block'
             }`}
             style={{ touchAction: 'none' }}
@@ -866,14 +943,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             }}
           >
             <div
-              className="mx-auto relative border border-[#D4D4CE] shadow-sm origin-top-left"
+              className="mx-auto relative border border-[#D4D4CE] dark:border-[#333330] shadow-sm origin-top-left"
               style={{
                 width: activeWs.canvas.width,
                 height: activeWs.canvas.height,
                 backgroundColor: activeWs.canvas.backgroundColor,
                 transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 backgroundImage: activeWs.canvas.showGrid
-                  ? `radial-gradient(#D8D8D2 1px, transparent 1px)`
+                  ? `radial-gradient(${activeWs.canvas.backgroundColor.toLowerCase() === '#111111' ? '#333330' : '#D8D8D2'} 1px, transparent 1px)`
                   : undefined,
                 backgroundSize: activeWs.canvas.showGrid
                   ? `${activeWs.canvas.gridSize}px ${activeWs.canvas.gridSize}px`
@@ -898,8 +975,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             >
               {activeWs.blocks.length === 0 && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="text-center space-y-1 text-[#5C5C58]">
-                    <div className="font-display text-sm font-semibold text-[#111111]">
+                  <div
+                    className={`text-center space-y-1 ${
+                      activeWs.canvas.backgroundColor.toLowerCase() === '#111111'
+                        ? 'text-[#A1A19A]'
+                        : 'text-[#5C5C58]'
+                    }`}
+                  >
+                    <div
+                      className={`font-display text-sm font-semibold ${
+                        activeWs.canvas.backgroundColor.toLowerCase() === '#111111'
+                          ? 'text-[#E1DCC9]'
+                          : 'text-[#111111]'
+                      }`}
+                    >
                       Blank Canvas ({activeWs.canvas.width} × {activeWs.canvas.height})
                     </div>
                     <div className="text-xs">
@@ -952,7 +1041,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         };
                       }}
                       className={`absolute select-none group cursor-grab active:cursor-grabbing ${
-                        isSelected ? 'ring-2 ring-[#111111]' : 'hover:ring-1 hover:ring-[#5C5C58]'
+                        isSelected
+                          ? 'ring-2 ring-[#111111] dark:ring-[#FFE8A3]'
+                          : 'hover:ring-1 hover:ring-[#5C5C58] dark:hover:ring-[#A1A19A]'
                       }`}
                       style={{
                         left: block.x,
@@ -964,7 +1055,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       }}
                     >
                       {block.kind === 'visualization' ? (
-                        <div className="w-full h-full bg-[#FFFFFF] border border-[#DDDCD5] pointer-events-none">
+                        <div className="w-full h-full bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] pointer-events-none">
                           <VizBlockContent block={block} refreshToken={refreshToken} />
                         </div>
                       ) : (
@@ -1016,7 +1107,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                               targetId: block.id,
                             };
                           }}
-                          className="absolute -right-1.5 -bottom-1.5 w-4 h-4 bg-[#FFE8A3] border border-[#111111] cursor-nwse-resize"
+                          className="absolute -right-1.5 -bottom-1.5 w-4 h-4 bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] cursor-nwse-resize"
                           style={{ touchAction: 'none' }}
                           title="Resize block"
                         />
@@ -1030,7 +1121,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {/* Permanent Fixed Right-Side Inspector Panel */}
           <aside
             aria-label="Contextual Inspector"
-            className={`w-full lg:w-[340px] bg-[#FFFFFF] border-l border-[#DDDCD5] overflow-y-auto shrink-0 ${
+            className={`w-full lg:w-[340px] bg-[#FFFFFF] dark:bg-[#1A1A18] border-l border-[#DDDCD5] dark:border-[#333330] overflow-y-auto shrink-0 ${
               mobileView === 'canvas' ? 'hidden lg:block' : 'block'
             }`}
           >

@@ -627,6 +627,80 @@ class PersistenceStore {
     this.flushToDisk();
   }
 
+  public updateArtistArtwork(
+    artistNameOrId: string,
+    patch: {
+      imageUrl?: string | null;
+      imageWideUrl?: string | null;
+      mbid?: string | null;
+      imageCheckedAt?: string;
+    }
+  ): boolean {
+    const key = artistNameOrId.trim().toLowerCase();
+    const targetById = this.state.artists.find((a) => a.id === artistNameOrId);
+    const matchNameKey = targetById ? targetById.name.trim().toLowerCase() : key;
+    const matches = this.state.artists.filter(
+      (a) => a.id === artistNameOrId || a.name.trim().toLowerCase() === matchNameKey
+    );
+    if (matches.length === 0) return false;
+
+    const checkedAt = patch.imageCheckedAt ?? new Date().toISOString();
+    for (const artist of matches) {
+      if (patch.imageUrl !== undefined) artist.imageUrl = patch.imageUrl;
+      if (patch.imageWideUrl !== undefined) artist.imageWideUrl = patch.imageWideUrl;
+      if (patch.mbid && !artist.mbid) artist.mbid = patch.mbid;
+      artist.imageCheckedAt = checkedAt;
+    }
+
+    this.flushToDisk();
+    return true;
+  }
+
+  public updateAlbumArtwork(
+    albumIdOrTitle: string,
+    artistName: string,
+    patch: {
+      coverArtUrl?: string | null;
+      coverArtCheckedAt?: string;
+    }
+  ): boolean {
+    const normTitle = albumIdOrTitle.trim().toLowerCase();
+    const normArtist = artistName.trim().toLowerCase();
+    const matchingArtistIds = new Set(
+      this.state.artists
+        .filter((a) => a.name.trim().toLowerCase() === normArtist)
+        .map((a) => a.id)
+    );
+    const targetById = this.state.albums.find((a) => a.id === albumIdOrTitle);
+    const titleKey = targetById ? targetById.title.trim().toLowerCase() : normTitle;
+
+    const matches = this.state.albums.filter(
+      (a) =>
+        a.id === albumIdOrTitle ||
+        (a.title.trim().toLowerCase() === titleKey &&
+          (matchingArtistIds.size === 0 || (a.artistId !== null && matchingArtistIds.has(a.artistId))))
+    );
+    if (matches.length === 0) return false;
+
+    const checkedAt = patch.coverArtCheckedAt ?? new Date().toISOString();
+    const matchAlbumIds = new Set(matches.map((m) => m.id));
+    for (const album of matches) {
+      if (patch.coverArtUrl) album.coverArtUrl = patch.coverArtUrl;
+      album.coverArtCheckedAt = checkedAt;
+    }
+
+    if (patch.coverArtUrl) {
+      for (const s of this.state.normalizedScrobbles) {
+        if (!s.coverArtUrl && s.albumId && matchAlbumIds.has(s.albumId)) {
+          s.coverArtUrl = patch.coverArtUrl;
+        }
+      }
+    }
+
+    this.flushToDisk();
+    return true;
+  }
+
   public clearListeningData(): void {
     this.state.rawScrobbles = [];
     this.state.normalizedScrobbles = [];

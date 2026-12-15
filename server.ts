@@ -23,6 +23,10 @@ import {
   generateSampleArchive,
 } from './src/server/integrations/listenbrainz.ts';
 import { lookupMusicBrainzRecording } from './src/server/integrations/musicbrainz.ts';
+import {
+  lookupTheAudioDbAlbumCover,
+  lookupTheAudioDbArtistImage,
+} from './src/server/integrations/theaudiodb.ts';
 import { getNeonStatus } from './src/server/persistence/neonSync.ts';
 
 const app = express();
@@ -37,12 +41,63 @@ app.get('/api/v1/neon-status', (_req, res) => {
   res.json(getNeonStatus());
 });
 
-// Dashboard summary
-app.get('/api/v1/dashboard', (req, res) => {
+// Dashboard summary (with one-time lazy TheAudioDB artwork caching for active top entities)
+app.get('/api/v1/dashboard', async (req, res) => {
   const preset = (req.query.preset as TimePreset) || '7d';
   const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
   const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
-  const summary = computeDashboardSummary(preset, startDate, endDate);
+  let summary = computeDashboardSummary(preset, startDate, endDate);
+  let refreshedArtwork = false;
+
+  if (summary.topArtist) {
+    const artistKey = summary.topArtist.name.trim().toLowerCase();
+    const matchingArtists = store
+      .getArtists()
+      .filter((a) => a.name.trim().toLowerCase() === artistKey);
+    const hasImage = matchingArtists.some((a) => Boolean(a.imageWideUrl || a.imageUrl));
+    const anyChecked = matchingArtists.some((a) => Boolean(a.imageCheckedAt));
+    const targetArtist = matchingArtists.find((a) => Boolean(a.mbid)) ?? matchingArtists[0];
+    if (targetArtist && !hasImage && !anyChecked) {
+      const art = await lookupTheAudioDbArtistImage(targetArtist.name, targetArtist.mbid, {
+        skipRateLimitWait: true,
+      });
+      store.updateArtistArtwork(targetArtist.name, {
+        imageUrl: art.imageUrl,
+        imageWideUrl: art.imageWideUrl,
+        mbid: art.artistMbid,
+      });
+      refreshedArtwork = true;
+    }
+  }
+
+  if (summary.topAlbum && !summary.topAlbum.coverArtUrl) {
+    const albumKey = summary.topAlbum.name.trim().toLowerCase();
+    const artistKey = summary.topAlbum.artistName.trim().toLowerCase();
+    const artistsById = new Map(store.getArtists().map((a) => [a.id, a]));
+    const matchingAlbums = store.getAlbums().filter((al) => {
+      const arName = al.artistId ? artistsById.get(al.artistId)?.name.trim().toLowerCase() : '';
+      return al.title.trim().toLowerCase() === albumKey && arName === artistKey;
+    });
+    const hasCover = matchingAlbums.some((al) => Boolean(al.coverArtUrl));
+    const anyChecked = matchingAlbums.some((al) => Boolean(al.coverArtCheckedAt));
+    const targetAlbum = matchingAlbums[0];
+    if (targetAlbum && !hasCover && !anyChecked) {
+      const albumArt = await lookupTheAudioDbAlbumCover(
+        summary.topAlbum.artistName,
+        summary.topAlbum.name,
+        { skipRateLimitWait: true }
+      );
+      store.updateAlbumArtwork(targetAlbum.title, summary.topAlbum.artistName, {
+        coverArtUrl: albumArt.coverArtUrl,
+      });
+      refreshedArtwork = true;
+    }
+  }
+
+  if (refreshedArtwork) {
+    summary = computeDashboardSummary(preset, startDate, endDate);
+  }
+
   res.json(summary);
 });
 
@@ -273,11 +328,36 @@ app.post('/api/v1/scrobbles/sync', async (req, res) => {
       );
       if (mbidsToEnrich.length > 0) {
         store.updateJob(job.id, {
-          progress: 96,
+          progress: 92,
           message: `Enriching release year, genre & area for ${mbidsToEnrich.length} recordings...`,
         });
         const metaMap = await fetchListenBrainzMetadataBatch(mbidsToEnrich);
         store.applyBulkRecordingMetadata(metaMap);
+      }
+
+      // 4. Fetch artist artwork from TheAudioDB for top un-checked artists
+      const artistPlayCounts = new Map<string, number>();
+      for (const s of store.getNormalizedScrobbles()) {
+        if (s.artistId) artistPlayCounts.set(s.artistId, (artistPlayCounts.get(s.artistId) ?? 0) + 1);
+      }
+      const artistsForArtwork = store
+        .getArtists()
+        .filter((a) => !a.imageCheckedAt && !a.imageWideUrl && !a.imageUrl)
+        .sort((a, b) => (artistPlayCounts.get(b.id) ?? 0) - (artistPlayCounts.get(a.id) ?? 0))
+        .slice(0, 5);
+      if (artistsForArtwork.length > 0) {
+        store.updateJob(job.id, {
+          progress: 97,
+          message: `Fetching artist cover art via TheAudioDB (${artistsForArtwork.length} artists)...`,
+        });
+        for (const artist of artistsForArtwork) {
+          const art = await lookupTheAudioDbArtistImage(artist.name, artist.mbid);
+          store.updateArtistArtwork(artist.id, {
+            imageUrl: art.imageUrl,
+            imageWideUrl: art.imageWideUrl,
+            mbid: art.artistMbid,
+          });
+        }
       }
 
       const now = new Date().toISOString();
@@ -415,7 +495,7 @@ app.post('/api/v1/scrobbles/import', (req, res) => {
   });
 });
 
-// Bulk ListenBrainz + MusicBrainz metadata & dimension enrichment (Release Year, Genre Main/Sub, Area)
+// Bulk ListenBrainz + MusicBrainz + TheAudioDB metadata, dimension & artwork enrichment
 app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
   const allNorm = store.getNormalizedScrobbles();
   const bulkMbids = Array.from(
@@ -434,12 +514,36 @@ app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
     )
     .slice(0, 8);
 
-  const totalWork = bulkMbids.length + pendingFallback.length;
+  const artistPlayCounts = new Map<string, number>();
+  const albumPlayCounts = new Map<string, number>();
+  for (const s of allNorm) {
+    if (s.artistId) artistPlayCounts.set(s.artistId, (artistPlayCounts.get(s.artistId) ?? 0) + 1);
+    if (s.albumId) albumPlayCounts.set(s.albumId, (albumPlayCounts.get(s.albumId) ?? 0) + 1);
+  }
+  const artistsMap = new Map(store.getArtists().map((a) => [a.id, a]));
+
+  const artistsForArtwork = store
+    .getArtists()
+    .filter((a) => !a.imageCheckedAt && !a.imageWideUrl && !a.imageUrl)
+    .sort((a, b) => (artistPlayCounts.get(b.id) ?? 0) - (artistPlayCounts.get(a.id) ?? 0))
+    .slice(0, 10);
+
+  const albumsForArtwork = store
+    .getAlbums()
+    .filter((al) => !al.coverArtUrl && !al.coverArtCheckedAt && !al.mbid)
+    .sort((a, b) => (albumPlayCounts.get(b.id) ?? 0) - (albumPlayCounts.get(a.id) ?? 0))
+    .slice(0, 5);
+
+  const totalWork =
+    bulkMbids.length +
+    pendingFallback.length +
+    artistsForArtwork.length +
+    albumsForArtwork.length;
   const job = store.createJob(
     'metadata_enrichment',
     totalWork === 0
-      ? 'All scrobbles already have metadata and dimensions populated.'
-      : `Enriching ${bulkMbids.length} mapped recordings & ${pendingFallback.length} MusicBrainz fallback tracks...`
+      ? 'All scrobbles already have metadata, dimensions, and artwork populated.'
+      : `Enriching ${bulkMbids.length} mapped recordings, ${pendingFallback.length} MusicBrainz fallbacks, and ${artistsForArtwork.length + albumsForArtwork.length} TheAudioDB artworks...`
   );
 
   if (totalWork === 0) {
@@ -450,6 +554,8 @@ app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
   (async () => {
     let enriched = 0;
     let errors = 0;
+    const hasArtworkWork = artistsForArtwork.length + albumsForArtwork.length > 0;
+    const maxNonArtPct = hasArtworkWork ? 75 : 99;
 
     try {
       // Phase 1: Fast bulk ListenBrainz lookup (50 MBIDs/request)
@@ -458,7 +564,7 @@ app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
         const applied = store.applyBulkRecordingMetadata(metaMap);
         enriched += applied;
         store.updateJob(job.id, {
-          progress: pendingFallback.length > 0 ? 55 : 95,
+          progress: pendingFallback.length > 0 ? Math.round(maxNonArtPct * 0.5) : maxNonArtPct,
           processedCount: bulkMbids.length,
           insertedCount: enriched,
           message: `Resolved dimensions for ${metaMap.size} recordings across ${applied} scrobbles...`,
@@ -472,10 +578,10 @@ app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
         store.updateScrobbleMetadata(s.id, result);
         if (result.metadataStatus === 'Error') errors++;
         else enriched++;
-        const base = bulkMbids.length > 0 ? 55 : 0;
-        const span = 100 - base;
+        const base = bulkMbids.length > 0 ? Math.round(maxNonArtPct * 0.5) : 0;
+        const span = maxNonArtPct - base;
         store.updateJob(job.id, {
-          progress: Math.min(99, Math.round(base + ((i + 1) / pendingFallback.length) * span)),
+          progress: Math.min(maxNonArtPct, Math.round(base + ((i + 1) / pendingFallback.length) * span)),
           processedCount: bulkMbids.length + i + 1,
           insertedCount: enriched,
           errorCount: errors,
@@ -485,10 +591,48 @@ app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
         }
       }
 
+      // Phase 3: TheAudioDB Artist & Album Cover Art enrichment
+      const artworkTotal = artistsForArtwork.length + albumsForArtwork.length;
+      if (artworkTotal > 0) {
+        let artDone = 0;
+        const basePct = bulkMbids.length + pendingFallback.length > 0 ? maxNonArtPct : 10;
+        for (const artist of artistsForArtwork) {
+          const art = await lookupTheAudioDbArtistImage(artist.name, artist.mbid);
+          store.updateArtistArtwork(artist.id, {
+            imageUrl: art.imageUrl,
+            imageWideUrl: art.imageWideUrl,
+            mbid: art.artistMbid,
+          });
+          if (art.found) enriched++;
+          artDone++;
+          store.updateJob(job.id, {
+            progress: Math.min(99, Math.round(basePct + (artDone / artworkTotal) * (99 - basePct))),
+            processedCount: bulkMbids.length + pendingFallback.length + artDone,
+            insertedCount: enriched,
+            message: `Fetched artist artwork via TheAudioDB (${artDone}/${artworkTotal})...`,
+          });
+        }
+        for (const album of albumsForArtwork) {
+          const artistName = (album.artistId ? artistsMap.get(album.artistId)?.name : '') || '';
+          if (artistName) {
+            const albumArt = await lookupTheAudioDbAlbumCover(artistName, album.title);
+            store.updateAlbumArtwork(album.id, artistName, { coverArtUrl: albumArt.coverArtUrl });
+            if (albumArt.found) enriched++;
+          }
+          artDone++;
+          store.updateJob(job.id, {
+            progress: Math.min(99, Math.round(basePct + (artDone / artworkTotal) * (99 - basePct))),
+            processedCount: bulkMbids.length + pendingFallback.length + artDone,
+            insertedCount: enriched,
+            message: `Fetched album cover fallback via TheAudioDB (${artDone}/${artworkTotal})...`,
+          });
+        }
+      }
+
       store.updateJob(job.id, {
         status: 'completed',
         progress: 100,
-        message: `Enrichment finished (${enriched} scrobble updates applied, ${errors} error).`,
+        message: `Enrichment finished (${enriched} updates applied, ${errors} error).`,
         completedAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -604,7 +748,7 @@ async function startServer() {
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

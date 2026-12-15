@@ -331,38 +331,74 @@ export function computeDashboardSummary(
     artists: new Map(store.getArtists().map((a) => [a.id, a])),
     albums: new Map(store.getAlbums().map((a) => [a.id, a])),
   };
-  const artistMap = new Map<string, { count: number; tracks: Set<string>; status: NormalizedScrobble['metadataStatus'] }>();
-  const trackMap = new Map<string, { name: string; artistName: string; count: number; status: NormalizedScrobble['metadataStatus'] }>();
-  const albumMap = new Map<string, { name: string; artistName: string; count: number; status: NormalizedScrobble['metadataStatus'] }>();
-  const genreMap = new Map<string, { name: string; count: number; artists: Set<string> }>();
+  const artistMap = new Map<string, { count: number; tracks: Set<string>; status: NormalizedScrobble['metadataStatus']; covers: Map<string, number> }>();
+  const trackMap = new Map<string, { name: string; artistName: string; count: number; status: NormalizedScrobble['metadataStatus']; covers: Map<string, number> }>();
+  const albumMap = new Map<string, { name: string; artistName: string; count: number; status: NormalizedScrobble['metadataStatus']; covers: Map<string, number> }>();
+  const genreMap = new Map<string, { name: string; count: number; artists: Set<string>; covers: Map<string, number> }>();
   const uniqueDays = new Set<string>();
+
+  const getScrobbleCoverArt = (s: NormalizedScrobble): string | null => {
+    if (s.coverArtUrl) return s.coverArtUrl;
+    const album = s.albumId ? lookups.albums.get(s.albumId) : undefined;
+    if (album?.coverArtUrl) return album.coverArtUrl;
+    const relMbid = s.releaseMbid || album?.mbid || null;
+    if (relMbid && /^[0-9a-f-]{36}$/i.test(relMbid)) {
+      return `https://coverartarchive.org/release/${encodeURIComponent(relMbid)}/front-250`;
+    }
+    return null;
+  };
+
+  const bumpCover = (covers: Map<string, number>, url: string | null) => {
+    if (!url) return;
+    covers.set(url, (covers.get(url) ?? 0) + 1);
+  };
+
+  const rankCovers = (covers: Map<string, number>, extras: string[] = []): string[] => {
+    const sorted = Array.from(covers.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([url]) => url);
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const url of [...sorted, ...extras]) {
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      out.push(url);
+      if (out.length >= 12) break;
+    }
+    return out;
+  };
 
   for (const s of scoped) {
     uniqueDays.add(s.listenedAtUtc.slice(0, 10));
+    const coverUrl = getScrobbleCoverArt(s);
 
-    const a = artistMap.get(s.artistName) ?? { count: 0, tracks: new Set(), status: s.metadataStatus };
+    const a = artistMap.get(s.artistName) ?? { count: 0, tracks: new Set(), status: s.metadataStatus, covers: new Map() };
     a.count++;
     a.tracks.add(s.trackName);
+    bumpCover(a.covers, coverUrl);
     artistMap.set(s.artistName, a);
 
     const tKey = `${s.trackName}::${s.artistName}`;
-    const t = trackMap.get(tKey) ?? { name: s.trackName, artistName: s.artistName, count: 0, status: s.metadataStatus };
+    const t = trackMap.get(tKey) ?? { name: s.trackName, artistName: s.artistName, count: 0, status: s.metadataStatus, covers: new Map() };
     t.count++;
+    bumpCover(t.covers, coverUrl);
     trackMap.set(tKey, t);
 
     if (s.albumName) {
       const alKey = `${s.albumName}::${s.artistName}`;
-      const al = albumMap.get(alKey) ?? { name: s.albumName, artistName: s.artistName, count: 0, status: s.metadataStatus };
+      const al = albumMap.get(alKey) ?? { name: s.albumName, artistName: s.artistName, count: 0, status: s.metadataStatus, covers: new Map() };
       al.count++;
+      bumpCover(al.covers, coverUrl);
       albumMap.set(alKey, al);
     }
 
     const dims = resolveScrobbleDimensions(s, lookups);
     const genreLabel = dims.subGenre || dims.mainGenre;
     if (genreLabel) {
-      const g = genreMap.get(genreLabel) ?? { name: genreLabel, count: 0, artists: new Set<string>() };
+      const g = genreMap.get(genreLabel) ?? { name: genreLabel, count: 0, artists: new Set<string>(), covers: new Map() };
       g.count++;
       g.artists.add(s.artistName);
+      bumpCover(g.covers, coverUrl);
       genreMap.set(genreLabel, g);
     }
   }
@@ -372,7 +408,76 @@ export function computeDashboardSummary(
   const sortedAlbums = Array.from(albumMap.values()).sort((a, b) => b.count - a.count);
   const sortedGenres = Array.from(genreMap.values()).sort((a, b) => b.count - a.count);
 
+  const collectFallbackCovers = (predicate: (s: NormalizedScrobble) => boolean): string[] => {
+    const counts = new Map<string, number>();
+    for (const s of all) {
+      if (!predicate(s)) continue;
+      bumpCover(counts, getScrobbleCoverArt(s));
+    }
+    return rankCovers(counts);
+  };
+
   const total = scoped.length;
+  const artistByName = new Map<string, ReturnType<typeof store.getArtists>[number]>();
+  for (const a of store.getArtists()) {
+    const k = a.name.trim().toLowerCase();
+    const prev = artistByName.get(k);
+    if (!prev) {
+      artistByName.set(k, a);
+    } else {
+      artistByName.set(k, {
+        ...prev,
+        ...a,
+        mbid: a.mbid || prev.mbid,
+        imageUrl: a.imageUrl || prev.imageUrl || null,
+        imageWideUrl: a.imageWideUrl || prev.imageWideUrl || null,
+        imageCheckedAt: a.imageCheckedAt || prev.imageCheckedAt || null,
+      });
+    }
+  }
+  const albumByTitleAndArtist = new Map<string, ReturnType<typeof store.getAlbums>[number]>();
+  for (const al of store.getAlbums()) {
+    const ar = al.artistId ? lookups.artists.get(al.artistId) : undefined;
+    const k = `${al.title.trim().toLowerCase()}::${(ar?.name ?? '').trim().toLowerCase()}`;
+    const prev = albumByTitleAndArtist.get(k);
+    if (!prev) {
+      albumByTitleAndArtist.set(k, al);
+    } else {
+      albumByTitleAndArtist.set(k, {
+        ...prev,
+        ...al,
+        mbid: al.mbid || prev.mbid,
+        coverArtUrl: al.coverArtUrl || prev.coverArtUrl || null,
+        coverArtCheckedAt: al.coverArtCheckedAt || prev.coverArtCheckedAt || null,
+      });
+    }
+  }
+
+  const dedupeUrls = (urls: (string | null | undefined)[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const u of urls) {
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      out.push(u);
+      if (out.length >= 12) break;
+    }
+    return out;
+  };
+
+  const topArtistEntity = sortedArtists[0]
+    ? artistByName.get(sortedArtists[0][0].trim().toLowerCase())
+    : undefined;
+  const topArtistCovers = sortedArtists[0]
+    ? dedupeUrls([
+        topArtistEntity?.imageWideUrl,
+        topArtistEntity?.imageUrl,
+        ...rankCovers(
+          sortedArtists[0][1].covers,
+          collectFallbackCovers((s) => s.artistName === sortedArtists[0][0])
+        ),
+      ])
+    : [];
   const topArtist = sortedArtists[0]
     ? {
         name: sortedArtists[0][0],
@@ -380,9 +485,30 @@ export function computeDashboardSummary(
         share: total > 0 ? Number(((sortedArtists[0][1].count / total) * 100).toFixed(1)) : 0,
         uniqueTracks: sortedArtists[0][1].tracks.size,
         metadataStatus: sortedArtists[0][1].status,
+        coverArtUrl: topArtistCovers[0] ?? null,
+        coverArtFallbacks: topArtistCovers.slice(1),
       }
     : null;
 
+  let topTrackCovers: string[] = [];
+  if (sortedTracks[0]) {
+    const tt = sortedTracks[0];
+    const matchingTrack = scoped.find(
+      (s) => s.trackName === tt.name && s.artistName === tt.artistName && s.albumName
+    );
+    const trackAlbumExtras = matchingTrack?.albumName
+      ? collectFallbackCovers(
+          (s) => s.albumName === matchingTrack.albumName && s.artistName === tt.artistName
+        )
+      : [];
+    const trackArtistExtras = collectFallbackCovers((s) => s.artistName === tt.artistName);
+    const trackArtistEntity = artistByName.get(tt.artistName.trim().toLowerCase());
+    topTrackCovers = dedupeUrls([
+      ...rankCovers(tt.covers, [...trackAlbumExtras, ...trackArtistExtras]),
+      trackArtistEntity?.imageWideUrl,
+      trackArtistEntity?.imageUrl,
+    ]);
+  }
   const topTrack = sortedTracks[0]
     ? {
         name: sortedTracks[0].name,
@@ -390,9 +516,27 @@ export function computeDashboardSummary(
         count: sortedTracks[0].count,
         share: total > 0 ? Number(((sortedTracks[0].count / total) * 100).toFixed(1)) : 0,
         metadataStatus: sortedTracks[0].status,
+        coverArtUrl: topTrackCovers[0] ?? null,
+        coverArtFallbacks: topTrackCovers.slice(1),
       }
     : null;
 
+  const topAlbumEntity = sortedAlbums[0]
+    ? albumByTitleAndArtist.get(
+        `${sortedAlbums[0].name.trim().toLowerCase()}::${sortedAlbums[0].artistName.trim().toLowerCase()}`
+      )
+    : undefined;
+  const topAlbumCovers = sortedAlbums[0]
+    ? dedupeUrls([
+        topAlbumEntity?.coverArtUrl,
+        ...rankCovers(
+          sortedAlbums[0].covers,
+          collectFallbackCovers(
+            (s) => s.albumName === sortedAlbums[0].name && s.artistName === sortedAlbums[0].artistName
+          )
+        ),
+      ])
+    : [];
   const topAlbum = sortedAlbums[0]
     ? {
         name: sortedAlbums[0].name,
@@ -400,15 +544,33 @@ export function computeDashboardSummary(
         count: sortedAlbums[0].count,
         share: total > 0 ? Number(((sortedAlbums[0].count / total) * 100).toFixed(1)) : 0,
         metadataStatus: sortedAlbums[0].status,
+        coverArtUrl: topAlbumCovers[0] ?? null,
+        coverArtFallbacks: topAlbumCovers.slice(1),
       }
     : null;
 
+  const topGenreCovers = sortedGenres[0]
+    ? dedupeUrls([
+        ...rankCovers(
+          sortedGenres[0].covers,
+          collectFallbackCovers((s) => {
+            const dims = resolveScrobbleDimensions(s, lookups);
+            return (dims.subGenre || dims.mainGenre) === sortedGenres[0].name;
+          })
+        ),
+        ...Array.from(sortedGenres[0].artists)
+          .map((name) => artistByName.get(name.trim().toLowerCase()))
+          .flatMap((a) => [a?.imageWideUrl, a?.imageUrl]),
+      ])
+    : [];
   const topGenre = sortedGenres[0]
     ? {
         name: sortedGenres[0].name,
         count: sortedGenres[0].count,
         share: total > 0 ? Number(((sortedGenres[0].count / total) * 100).toFixed(1)) : 0,
         uniqueArtists: sortedGenres[0].artists.size,
+        coverArtUrl: topGenreCovers[0] ?? null,
+        coverArtFallbacks: topGenreCovers.slice(1),
       }
     : null;
 

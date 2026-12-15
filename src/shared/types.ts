@@ -20,6 +20,9 @@ export interface ArtistEntity {
   mainGenre?: string | null;
   subGenre?: string | null;
   tags?: string[];
+  imageUrl?: string | null;
+  imageWideUrl?: string | null;
+  imageCheckedAt?: string | null;
 }
 
 export interface AlbumEntity {
@@ -32,6 +35,7 @@ export interface AlbumEntity {
   mainGenre?: string | null;
   subGenre?: string | null;
   coverArtUrl?: string | null;
+  coverArtCheckedAt?: string | null;
 }
 
 export interface TrackEntity {
@@ -294,6 +298,8 @@ export interface DashboardSummary {
     share: number;
     uniqueTracks: number;
     metadataStatus: MetadataStatus;
+    coverArtUrl?: string | null;
+    coverArtFallbacks?: string[];
   } | null;
   topTrack: {
     name: string;
@@ -301,6 +307,8 @@ export interface DashboardSummary {
     count: number;
     share: number;
     metadataStatus: MetadataStatus;
+    coverArtUrl?: string | null;
+    coverArtFallbacks?: string[];
   } | null;
   topAlbum: {
     name: string;
@@ -308,12 +316,16 @@ export interface DashboardSummary {
     count: number;
     share: number;
     metadataStatus: MetadataStatus;
+    coverArtUrl?: string | null;
+    coverArtFallbacks?: string[];
   } | null;
   topGenre: {
     name: string;
     count: number;
     share: number;
     uniqueArtists: number;
+    coverArtUrl?: string | null;
+    coverArtFallbacks?: string[];
   } | null;
   recentListening: NormalizedScrobble[];
   dataStatus: DataStatusSummary;

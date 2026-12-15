@@ -119,6 +119,7 @@ export const api = {
   },
 
   createWorkspace(input: {
+    id?: string;
     name: string;
     canvas?: Partial<WorkspaceConfig['canvas']>;
     blocks?: WorkspaceConfig['blocks'];
