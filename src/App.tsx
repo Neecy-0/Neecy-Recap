@@ -4,6 +4,7 @@ import { AppRoute, TopBar } from './client/components/TopBar.tsx';
 import { DashboardView } from './client/views/DashboardView.tsx';
 import { ExplorerView } from './client/views/ExplorerView.tsx';
 import { WorkbenchView } from './client/views/WorkbenchView.tsx';
+import { BookletView } from './client/views/BookletView.tsx';
 import { SettingsView } from './client/views/SettingsView.tsx';
 import { api } from './client/lib/api.ts';
 import { auth, signInWithGoogle, signOutUser } from './client/lib/firebase.ts';
@@ -16,6 +17,7 @@ import {
 function parseLocation(): { route: AppRoute; workspaceId: string | null } {
   const p = window.location.pathname;
   if (p.startsWith('/explorer')) return { route: 'explorer', workspaceId: null };
+  if (p.startsWith('/booklet')) return { route: 'booklet', workspaceId: null };
   if (p.startsWith('/settings')) return { route: 'settings', workspaceId: null };
   if (p.startsWith('/workbench')) {
     const parts = p.split('/').filter(Boolean);
@@ -274,6 +276,14 @@ export function App() {
             }
             setWorkspaceId(id);
           }}
+          onNotify={notify}
+        />
+      )}
+
+      {activeRoute === 'booklet' && (
+        <BookletView
+          refreshToken={refreshToken}
+          onNavigate={navigate}
           onNotify={notify}
         />
       )}

@@ -32,8 +32,14 @@ import {
 } from '../lib/firebaseSync.ts';
 import { clearWorkspaceDraft, getWorkspaceDraft, saveWorkspaceDraft } from '../lib/idb.ts';
 import { DEFAULT_ENCODING_CONFIG, DEFAULT_QUERY_CONFIG } from '../viz/catalog.ts';
+import {
+  clampBlockDimensionsToCanvas,
+  EDITORIAL_MIN_DIMENSIONS,
+  getVisualizationConstraints,
+} from '../viz/shared/responsive.ts';
 import { VisualizationRenderer } from '../viz/VisualizationRenderer.tsx';
 import { WorkbenchInspector } from '../components/WorkbenchInspector.tsx';
+import { exportWorkbenchAsPng, exportWorkbenchAsSvg } from '../lib/exportWorkbench.ts';
 
 interface WorkbenchViewProps {
   workspaceIdFromUrl: string | null;
@@ -115,12 +121,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [zoom, setZoom] = useState(0.85);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [mobileView, setMobileView] = useState<'canvas' | 'inspector'>('canvas');
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [isExportingCanvas, setIsExportingCanvas] = useState(false);
 
   // Undo / Redo stacks (canvas & block config only)
   const [undoStack, setUndoStack] = useState<WorkspaceConfig[]>([]);
   const [redoStack, setRedoStack] = useState<WorkspaceConfig[]>([]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const activeWsRef = useRef<WorkspaceConfig | null>(activeWs);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
@@ -378,14 +388,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (!activeWs) return;
     const maxZ = activeWs.blocks.reduce((m, b) => Math.max(m, b.zIndex), 0);
     const offset = (activeWs.blocks.length % 6) * 28;
+    const x = Math.min(Math.max(0, activeWs.canvas.width - 240), 60 + offset);
+    const y = Math.min(Math.max(0, activeWs.canvas.height - 180), 60 + offset);
+    const mins = getVisualizationConstraints('bar');
+    const sized = clampBlockDimensionsToCanvas(
+      520,
+      360,
+      x,
+      y,
+      activeWs.canvas.width,
+      activeWs.canvas.height,
+      mins.minWidth,
+      mins.minHeight
+    );
     const newBlock: VisualizationBlock = {
       id: `viz-${Date.now()}`,
       kind: 'visualization',
       title: 'New Visualization',
-      x: 60 + offset,
-      y: 60 + offset,
-      width: 520,
-      height: 360,
+      x,
+      y,
+      width: sized.width,
+      height: sized.height,
       zIndex: maxZ + 1,
       groupId: null,
       config: {
@@ -546,15 +569,28 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           if (!prev) return prev;
           return {
             ...prev,
-            blocks: prev.blocks.map((b) =>
-              b.id === drag.targetId
-                ? {
-                    ...b,
-                    width: Math.max(80, Math.min(prev.canvas.width - b.x, snap(init.w + dx))),
-                    height: Math.max(40, Math.min(prev.canvas.height - b.y, snap(init.h + dy))),
-                  }
-                : b
-            ),
+            blocks: prev.blocks.map((b) => {
+              if (b.id !== drag.targetId) return b;
+              const mins =
+                b.kind === 'visualization'
+                  ? getVisualizationConstraints(b.config.model)
+                  : EDITORIAL_MIN_DIMENSIONS;
+              const clamped = clampBlockDimensionsToCanvas(
+                snap(init.w + dx),
+                snap(init.h + dy),
+                b.x,
+                b.y,
+                prev.canvas.width,
+                prev.canvas.height,
+                mins.minWidth,
+                mins.minHeight
+              );
+              return {
+                ...b,
+                width: clamped.width,
+                height: clamped.height,
+              };
+            }),
           };
         });
         setSaveState('unsaved');
@@ -658,6 +694,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     };
   }, [activeWs?.id, mobileView]);
 
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [exportMenuOpen]);
+
   const exportCompositionJson = () => {
     if (!activeWs) return;
     const blob = new Blob([JSON.stringify(activeWs, null, 2)], { type: 'application/json' });
@@ -667,6 +721,32 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     a.download = `${activeWs.name.toLowerCase().replace(/\s+/g, '-')}.neecap.json`;
     a.click();
     URL.revokeObjectURL(url);
+    setExportMenuOpen(false);
+  };
+
+  const handleExportSvg = () => {
+    if (!activeWs || !canvasRef.current) return;
+    try {
+      exportWorkbenchAsSvg(canvasRef.current, activeWs);
+      setExportMenuOpen(false);
+      onNotify(`Exported "${activeWs.name}" as SVG.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'SVG export failed', 'error');
+    }
+  };
+
+  const handleExportPng = async () => {
+    if (!activeWs || !canvasRef.current || isExportingCanvas) return;
+    setIsExportingCanvas(true);
+    try {
+      await exportWorkbenchAsPng(canvasRef.current, activeWs, 2);
+      setExportMenuOpen(false);
+      onNotify(`Exported "${activeWs.name}" as PNG.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'PNG export failed', 'error');
+    } finally {
+      setIsExportingCanvas(false);
+    }
   };
 
   return (
@@ -838,14 +918,57 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               <span>{activeWs.canvas.locked ? 'Canvas Locked' : 'Lock Canvas'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={exportCompositionJson}
-              title="Export Workspace Configuration"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
+            <div ref={exportMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((v) => !v)}
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
+                title="Export Workbench (SVG, PNG, JSON)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isExportingCanvas ? 'Exporting...' : 'Export'}</span>
+              </button>
+
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Workbench Export Options"
+                  className="absolute right-0 mt-1 w-48 z-50 bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#111111] dark:border-[#E1DCC9] shadow-md py-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportSvg}
+                    className="w-full px-3 py-2 text-left text-xs font-mono text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Export SVG</span>
+                    <span className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">.svg</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isExportingCanvas}
+                    onClick={handleExportPng}
+                    className="w-full px-3 py-2 text-left text-xs font-mono text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-50 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Export PNG (2×)</span>
+                    <span className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">.png</span>
+                  </button>
+                  <div className="my-1 border-t border-[#ECEBE4] dark:border-[#2A2A27]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={exportCompositionJson}
+                    className="w-full px-3 py-2 text-left text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] hover:text-[#111111] dark:hover:text-[#E1DCC9] flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Export Config</span>
+                    <span className="text-[10px]">.json</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <span className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] px-1">
               {saveState === 'saving'
@@ -943,6 +1066,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             }}
           >
             <div
+              ref={canvasRef}
               className="mx-auto relative border border-[#D4D4CE] dark:border-[#333330] shadow-sm origin-top-left"
               style={{
                 width: activeWs.canvas.width,
@@ -1006,6 +1130,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   return (
                     <div
                       key={block.id}
+                      data-block-id={block.id}
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         let nextSelection = selectedIds;

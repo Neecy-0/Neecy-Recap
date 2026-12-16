@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import { Cloud, Database, Download, LogIn, LogOut, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react';
 import type { DataStatusSummary, ListenBrainzSyncMode, SyncCheckpoint, SyncJob } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
+import { formatLocalDate, formatLocalDateTime } from '../lib/time.ts';
 import { clearAllLocalCache } from '../lib/idb.ts';
 import {
   fetchCloudSettings,
@@ -413,8 +414,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
               {checkpoint.oldestTs && checkpoint.newestTs ? (
                 <>
-                  Window: {new Date(checkpoint.oldestTs * 1000).toISOString().slice(0, 10)} →{' '}
-                  {new Date(checkpoint.newestTs * 1000).toISOString().slice(0, 10)} ·{' '}
+                  Window: {formatLocalDate(checkpoint.oldestTs)} →{' '}
+                  {formatLocalDate(checkpoint.newestTs)} ·{' '}
                   {checkpoint.historyExhausted ? 'History complete' : 'Older history available'}
                 </>
               ) : (
@@ -584,7 +585,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="space-y-0.5">
                   <div className="font-medium text-[#111111] dark:text-[#E1DCC9]">{j.message}</div>
                   <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
-                    {j.type} · {j.startedAt.slice(0, 19).replace('T', ' ')} UTC
+                    {j.type} · {formatLocalDateTime(j.startedAt)}
                   </div>
                 </div>
                 <div className="font-mono text-xs text-[#111111] dark:text-[#E1DCC9] shrink-0">

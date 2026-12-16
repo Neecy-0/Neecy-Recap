@@ -1,5 +1,8 @@
 import type {
   AppSettings,
+  BookletAvailablePeriodsResponse,
+  BookletDocument,
+  BookletGenerateRequest,
   DashboardSummary,
   DataQueryConfig,
   DataQueryResult,
@@ -13,6 +16,7 @@ import type {
   TimePreset,
   WorkspaceConfig,
 } from '../../shared/types.ts';
+import { getBrowserTimeZone } from './time.ts';
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -32,10 +36,21 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getDashboard(preset: TimePreset, startDate?: string, endDate?: string): Promise<DashboardSummary> {
-    const params = new URLSearchParams({ preset });
+    const params = new URLSearchParams({ preset, tz: getBrowserTimeZone() });
     if (startDate) params.set('startDate', startDate);
     if (endDate) params.set('endDate', endDate);
     return requestJson<DashboardSummary>(`/api/v1/dashboard?${params.toString()}`);
+  },
+
+  getBookletPeriods(): Promise<BookletAvailablePeriodsResponse> {
+    return requestJson<BookletAvailablePeriodsResponse>('/api/v1/booklet/periods');
+  },
+
+  generateBooklet(payload: BookletGenerateRequest): Promise<BookletDocument> {
+    return requestJson<BookletDocument>('/api/v1/booklet/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   getScrobbles(params: {
@@ -56,7 +71,7 @@ export const api = {
   runQuery(config: DataQueryConfig): Promise<DataQueryResult> {
     return requestJson<DataQueryResult>('/api/v1/query', {
       method: 'POST',
-      body: JSON.stringify(config),
+      body: JSON.stringify({ ...config, timeZone: config.timeZone || getBrowserTimeZone() }),
     });
   },
 

@@ -28,6 +28,11 @@ import type {
   WorkspaceConfig,
 } from '../../shared/types.ts';
 import { VIZ_CATALOG, VIZ_PALETTES } from '../viz/catalog.ts';
+import {
+  clampBlockDimensionsToCanvas,
+  EDITORIAL_MIN_DIMENSIONS,
+  getVisualizationConstraints,
+} from '../viz/shared/responsive.ts';
 
 interface FreeNumberInputProps {
   value: number;
@@ -373,50 +378,103 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
   }
 
   // Geometry & Layer controls shared by single block
-  const renderGeometryHeader = (block: WorkspaceBlock) => (
-    <div className="space-y-3 pb-4 border-b border-[#DDDCD5] dark:border-[#333330]">
-      <div className="grid grid-cols-4 gap-1.5 font-mono">
-        <div>
-          <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">X</label>
-          <FreeNumberInput
-            min={0}
-            max={workspace.canvas.width}
-            value={Math.round(block.x)}
-            onCommit={(x) => onUpdateBlock(block.id, (b) => ({ ...b, x }))}
-            className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-          />
+  const renderGeometryHeader = (block: WorkspaceBlock) => {
+    const mins =
+      block.kind === 'visualization'
+        ? getVisualizationConstraints(block.config.model)
+        : EDITORIAL_MIN_DIMENSIONS;
+    const availW = Math.max(1, workspace.canvas.width - block.x);
+    const availH = Math.max(1, workspace.canvas.height - block.y);
+    const effectiveMinW = Math.min(mins.minWidth, availW);
+    const effectiveMinH = Math.min(mins.minHeight, availH);
+
+    return (
+      <div className="space-y-3 pb-4 border-b border-[#DDDCD5] dark:border-[#333330]">
+        <div className="grid grid-cols-4 gap-1.5 font-mono">
+          <div>
+            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">X</label>
+            <FreeNumberInput
+              min={0}
+              max={Math.max(0, workspace.canvas.width - block.width)}
+              value={Math.round(block.x)}
+              onCommit={(x) =>
+                onUpdateBlock(block.id, (b) => ({
+                  ...b,
+                  x: Math.max(0, Math.min(workspace.canvas.width - b.width, x)),
+                }))
+              }
+              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">Y</label>
+            <FreeNumberInput
+              min={0}
+              max={Math.max(0, workspace.canvas.height - block.height)}
+              value={Math.round(block.y)}
+              onCommit={(y) =>
+                onUpdateBlock(block.id, (b) => ({
+                  ...b,
+                  y: Math.max(0, Math.min(workspace.canvas.height - b.height, y)),
+                }))
+              }
+              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">W</label>
+            <FreeNumberInput
+              min={effectiveMinW}
+              max={availW}
+              value={Math.round(block.width)}
+              onCommit={(width) =>
+                onUpdateBlock(block.id, (b) => {
+                  const next = clampBlockDimensionsToCanvas(
+                    width,
+                    b.height,
+                    b.x,
+                    b.y,
+                    workspace.canvas.width,
+                    workspace.canvas.height,
+                    mins.minWidth,
+                    mins.minHeight
+                  );
+                  return { ...b, width: next.width };
+                })
+              }
+              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">H</label>
+            <FreeNumberInput
+              min={effectiveMinH}
+              max={availH}
+              value={Math.round(block.height)}
+              onCommit={(height) =>
+                onUpdateBlock(block.id, (b) => {
+                  const next = clampBlockDimensionsToCanvas(
+                    b.width,
+                    height,
+                    b.x,
+                    b.y,
+                    workspace.canvas.width,
+                    workspace.canvas.height,
+                    mins.minWidth,
+                    mins.minHeight
+                  );
+                  return { ...b, height: next.height };
+                })
+              }
+              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+            />
+          </div>
         </div>
-        <div>
-          <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">Y</label>
-          <FreeNumberInput
-            min={0}
-            max={workspace.canvas.height}
-            value={Math.round(block.y)}
-            onCommit={(y) => onUpdateBlock(block.id, (b) => ({ ...b, y }))}
-            className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">W</label>
-          <FreeNumberInput
-            min={60}
-            max={workspace.canvas.width}
-            value={Math.round(block.width)}
-            onCommit={(width) => onUpdateBlock(block.id, (b) => ({ ...b, width }))}
-            className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">H</label>
-          <FreeNumberInput
-            min={36}
-            max={workspace.canvas.height}
-            value={Math.round(block.height)}
-            onCommit={(height) => onUpdateBlock(block.id, (b) => ({ ...b, height }))}
-            className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-          />
-        </div>
-      </div>
+        {block.kind === 'visualization' && (
+          <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">
+            Min size for {block.config.model}: {mins.minWidth} × {mins.minHeight} px
+          </div>
+        )}
 
       <div className="flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-1">
@@ -456,8 +514,9 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           </button>
         </div>
       </div>
-    </div>
-  );
+      </div>
+    );
+  };
 
   // Context 3: Visualization Block (6 Inspector groups per Stage 4 & Stage 8)
   if (singleBlock && singleBlock.kind === 'visualization') {
@@ -563,7 +622,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                           <option value="genre_sub">Genre (Sub)</option>
                           <option value="area">Area</option>
                           <option value="time_day">Time (Day)</option>
-                          <option value="time_hour">Time (Hour UTC)</option>
+                          <option value="time_hour">Time (Hour)</option>
                           <option value="time_week">Time (Week)</option>
                           <option value="time_month">Time (Month)</option>
                           <option value="time_year">Time (Year)</option>
@@ -676,15 +735,41 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                         <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Model</label>
                         <select
                           value={vb.config.model}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextModel = e.target.value as VizModelId;
+                            const mins = getVisualizationConstraints(nextModel);
                             onUpdateBlock(vb.id, (prev) => {
                               const cur = prev as VisualizationBlock;
+                              const nextX =
+                                cur.width < mins.minWidth &&
+                                cur.x + mins.minWidth > workspace.canvas.width
+                                  ? Math.max(0, workspace.canvas.width - mins.minWidth)
+                                  : cur.x;
+                              const nextY =
+                                cur.height < mins.minHeight &&
+                                cur.y + mins.minHeight > workspace.canvas.height
+                                  ? Math.max(0, workspace.canvas.height - mins.minHeight)
+                                  : cur.y;
+                              const nextSize = clampBlockDimensionsToCanvas(
+                                Math.max(cur.width, mins.minWidth),
+                                Math.max(cur.height, mins.minHeight),
+                                nextX,
+                                nextY,
+                                workspace.canvas.width,
+                                workspace.canvas.height,
+                                mins.minWidth,
+                                mins.minHeight
+                              );
                               return {
                                 ...cur,
-                                config: { ...cur.config, model: e.target.value as VizModelId },
+                                x: nextX,
+                                y: nextY,
+                                width: nextSize.width,
+                                height: nextSize.height,
+                                config: { ...cur.config, model: nextModel },
                               };
-                            })
-                          }
+                            });
+                          }}
                           className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                         >
                           {VIZ_CATALOG.map((m) => (

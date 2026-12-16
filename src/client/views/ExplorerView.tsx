@@ -26,6 +26,7 @@ import {
 } from '../viz/catalog.ts';
 import { VisualizationRenderer } from '../viz/VisualizationRenderer.tsx';
 import { exportSvgAsPng, exportSvgElement } from '../viz/exportViz.ts';
+import { getVisualizationConstraints } from '../viz/shared/responsive.ts';
 import type { AppRoute } from '../components/TopBar.tsx';
 
 interface ExplorerViewProps {
@@ -110,14 +111,15 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
         encoding: JSON.parse(JSON.stringify(encoding)),
       };
 
+      const mins = getVisualizationConstraints(model);
       const newBlock = {
         id: crypto.randomUUID ? crypto.randomUUID() : `blk-${Date.now()}`,
         kind: 'visualization' as const,
         title: encoding.title || 'Explorer Visualization',
         x: 40,
         y: 40,
-        width: 560,
-        height: 380,
+        width: Math.max(560, mins.minWidth),
+        height: Math.max(380, mins.minHeight),
         zIndex: 1,
         groupId: null,
         config: vizConfig,
@@ -266,7 +268,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 <option value="genre_sub">Genre (Sub)</option>
                 <option value="area">Area</option>
                 <option value="time_day">Time (Day)</option>
-                <option value="time_hour">Time (Hour UTC)</option>
+                <option value="time_hour">Time (Hour)</option>
                 <option value="time_week">Time (Week)</option>
                 <option value="time_month">Time (Month)</option>
                 <option value="time_year">Time (Year)</option>
@@ -296,7 +298,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 <option value="area">Area</option>
                 <option value="release_year">Release Year</option>
                 <option value="release_decade">Release Decade</option>
-                <option value="time_hour">Time (Hour UTC)</option>
+                <option value="time_hour">Time (Hour)</option>
                 <option value="time_year">Time (Year)</option>
                 <option value="time_decade">Time (Decade)</option>
                 <option value="source">Source</option>

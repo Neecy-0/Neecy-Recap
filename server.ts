@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import type {
+  BookletGenerateRequest,
   DataQueryConfig,
   ListenBrainzSyncMode,
   ScrobbleSortColumn,
@@ -10,6 +11,10 @@ import type {
   TimePreset,
   WorkspaceConfig,
 } from './src/shared/types.ts';
+import {
+  generateBookletReport,
+  getBookletAvailablePeriods,
+} from './src/server/domain/booklet/bookletService.ts';
 import { store } from './src/server/persistence/store.ts';
 import {
   computeDashboardSummary,
@@ -46,7 +51,8 @@ app.get('/api/v1/dashboard', async (req, res) => {
   const preset = (req.query.preset as TimePreset) || '7d';
   const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
   const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
-  let summary = computeDashboardSummary(preset, startDate, endDate);
+  const tz = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+  let summary = computeDashboardSummary(preset, startDate, endDate, tz);
   let refreshedArtwork = false;
 
   if (summary.topArtist) {
@@ -95,7 +101,7 @@ app.get('/api/v1/dashboard', async (req, res) => {
   }
 
   if (refreshedArtwork) {
-    summary = computeDashboardSummary(preset, startDate, endDate);
+    summary = computeDashboardSummary(preset, startDate, endDate, tz);
   }
 
   res.json(summary);
@@ -735,6 +741,102 @@ app.delete('/api/v1/workspaces/:id', (req, res) => {
   const deleted = store.deleteWorkspace(req.params.id);
   if (!deleted) return res.status(404).json({ error: 'Workspace not found' });
   res.json({ ok: true });
+});
+
+// Booklet editorial report endpoints (on-demand generation, Asia/Makassar reporting authority)
+app.get('/api/v1/booklet/periods', (_req, res) => {
+  res.json(getBookletAvailablePeriods());
+});
+
+app.post('/api/v1/booklet/generate', (req, res) => {
+  try {
+    const body = (req.body || {}) as Partial<BookletGenerateRequest>;
+    if (!body.reportType || typeof body.year !== 'number') {
+      return res.status(400).json({ error: 'reportType and numeric year are required.' });
+    }
+    const report = generateBookletReport({
+      reportType: body.reportType,
+      year: body.year,
+      week: typeof body.week === 'number' ? body.week : undefined,
+      month: typeof body.month === 'number' ? body.month : undefined,
+    });
+    res.json(report);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to generate Booklet report.',
+    });
+  }
+});
+
+// SSRF-safe artwork proxy for Booklet client-side PNG/PDF rendering without canvas CORS taint
+const ALLOWED_ARTWORK_HOSTS = new Set([
+  'coverartarchive.org',
+  'archive.org',
+  'www.theaudiodb.com',
+  'r2.theaudiodb.com',
+]);
+
+app.get('/api/v1/booklet/image-proxy', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl) return res.status(400).json({ error: 'Missing url parameter' });
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({ error: 'Invalid URL' });
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return res.status(400).json({ error: 'Only HTTPS URLs are permitted' });
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const allowed =
+    ALLOWED_ARTWORK_HOSTS.has(host) ||
+    host.endsWith('.archive.org') ||
+    host.endsWith('.coverartarchive.org');
+  if (!allowed) {
+    return res.status(403).json({ error: 'Artwork host not allowlisted' });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const upstream = await fetch(parsed.toString(), {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: { 'User-Agent': 'NeecapMusic/2.0 (Booklet Export)' },
+    });
+    if (!upstream.ok) {
+      return res.status(502).json({ error: `Upstream returned ${upstream.status}` });
+    }
+    const finalHost = new URL(upstream.url).hostname.toLowerCase();
+    const finalAllowed =
+      ALLOWED_ARTWORK_HOSTS.has(finalHost) ||
+      finalHost.endsWith('.archive.org') ||
+      finalHost.endsWith('.coverartarchive.org');
+    if (!finalAllowed) {
+      return res.status(403).json({ error: 'Redirect target not allowlisted' });
+    }
+
+    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+    if (!contentType.startsWith('image/')) {
+      return res.status(415).json({ error: 'Upstream response is not an image' });
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.byteLength > 2 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Artwork exceeds 2MB limit' });
+    }
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  } catch {
+    res.status(502).json({ error: 'Failed to fetch artwork' });
+  } finally {
+    clearTimeout(timer);
+  }
 });
 
 // API 404 JSON catch-all (Stage 10.2.2)

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { LogIn, LogOut, RefreshCw } from 'lucide-react';
 import type { User } from 'firebase/auth';
 
-export type AppRoute = 'dashboard' | 'explorer' | 'workbench' | 'settings';
+export type AppRoute = 'dashboard' | 'explorer' | 'workbench' | 'booklet' | 'settings';
 
 interface TopBarProps {
   activeRoute: AppRoute;
@@ -31,6 +31,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'dashboard', label: 'Dashboard', href: '/dashboard' },
     { id: 'explorer', label: 'Data Explorer', href: '/explorer' },
     { id: 'workbench', label: 'Workbench', href: '/workbench' },
+    { id: 'booklet', label: 'Booklet', href: '/booklet' },
     { id: 'settings', label: 'Settings', href: '/settings' },
   ];
 

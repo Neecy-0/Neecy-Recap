@@ -208,7 +208,7 @@ service cloud.firestore {
         allow get: if isOwner(userId)
           && isValidId(userId)
           && settingId == 'preferences'
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if false;
 
         allow create: if isVerifiedUser()
@@ -243,7 +243,7 @@ service cloud.firestore {
         allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(workspaceId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
 
         // Pillar 8: Query Enforcer — resource.data explicitly checked, no unnecessary get() inside list
         allow list: if isOwner(userId)

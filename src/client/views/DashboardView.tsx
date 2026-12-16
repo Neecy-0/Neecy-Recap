@@ -16,6 +16,12 @@ import type {
   TimePreset,
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
+import {
+  formatListenBrainzTimestamp,
+  formatListenBrainzTooltip,
+  formatLocalDateTime,
+  getBrowserTimeZone,
+} from '../lib/time.ts';
 import { ListeningActivityBarChart, MostActiveHourCircularChart } from '../components/DashboardCharts.tsx';
 import type { AppRoute } from '../components/TopBar.tsx';
 
@@ -52,13 +58,20 @@ function computeAvgPerDay(summary: DashboardSummary): number {
   return Math.round(summary.totals.scrobbles / Math.max(1, scopeDays));
 }
 
+function formatLocalCalDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function getDefaultCustomDates(): { start: string; end: string } {
   const now = new Date();
-  const endUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const startUtc = new Date(endUtc.getTime() - 6 * 86400_000);
+  const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startLocal = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 6);
   return {
-    start: startUtc.toISOString().slice(0, 10),
-    end: endUtc.toISOString().slice(0, 10),
+    start: formatLocalCalDate(startLocal),
+    end: formatLocalCalDate(endLocal),
   };
 }
 
@@ -580,7 +593,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span>
                   Last sync:{' '}
                   {summary.dataStatus.lastSyncAt
-                    ? summary.dataStatus.lastSyncAt.slice(0, 19).replace('T', ' ') + ' UTC'
+                    ? formatLocalDateTime(summary.dataStatus.lastSyncAt)
                     : 'Not synced yet'}
                 </span>
                 <span>
@@ -636,7 +649,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <tr className="bg-[#F5F4EF] dark:bg-[#181816] border-b-[1.5px] border-[#DDDCD5] dark:border-[#333330] font-mono text-[9.5px] font-semibold text-[#5C5C58] dark:text-[#A1A19A]">
                           {(
                             [
-                              { id: 'timestamp', label: 'Timestamp (UTC)', className: 'w-[155px]', align: 'left' },
+                              { id: 'timestamp', label: 'Timestamp', className: 'w-[165px]', align: 'left' },
                               { id: 'track', label: 'Track', className: '', align: 'left' },
                               { id: 'artist', label: 'Artist', className: '', align: 'left' },
                               { id: 'album', label: 'Album', className: '', align: 'left' },
@@ -679,8 +692,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             key={row.id}
                             className="border-b border-[#ECEBE4] dark:border-[#2A2A27] hover:bg-[#FFE8A3]/35 dark:hover:bg-[#3D3519]/45 transition-colors"
                           >
-                            <td className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] dark:text-[#A1A19A] whitespace-nowrap tabular-nums">
-                              {row.listenedAtUtc.slice(0, 16).replace('T', ' ')}
+                            <td
+                              className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] dark:text-[#A1A19A] whitespace-nowrap tabular-nums"
+                              title={formatListenBrainzTooltip(row.listenedAtUtc, row.originalTimestamp)}
+                            >
+                              {formatListenBrainzTimestamp(row.listenedAtUtc)}
                             </td>
                             <td className="py-[4px] px-2 font-semibold text-[#111111] dark:text-[#E1DCC9] max-w-[260px]">
                               <div className="flex items-center gap-2">
@@ -790,8 +806,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </span>
         <span className="whitespace-nowrap shrink-0">
           {summary
-            ? `INDEX SCOPE: UTC-NORMALIZED · TOTAL ${summary.dataStatus.normalizedCount} ENTRIES`
-            : 'INDEX SCOPE: UTC-NORMALIZED'}
+            ? `TIMEZONE: ${getBrowserTimeZone().toUpperCase()} · TOTAL ${summary.dataStatus.normalizedCount} ENTRIES`
+            : `TIMEZONE: ${getBrowserTimeZone().toUpperCase()}`}
         </span>
       </footer>
     </div>

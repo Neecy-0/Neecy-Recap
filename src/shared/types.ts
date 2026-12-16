@@ -197,6 +197,7 @@ export interface DataQueryConfig {
     startDate?: string;
     endDate?: string;
   };
+  timeZone?: string;
   filters: QueryFilter[];
 }
 
@@ -477,4 +478,239 @@ export interface AppSettings {
   lastSyncAt: string | null;
   autoEnrichOnSync: boolean;
   syncCheckpoints?: Record<string, SyncCheckpoint>;
+}
+
+// ---------------------------------------------------------------------------
+// NEECAP MUSIC BOOKLET TYPES
+// ---------------------------------------------------------------------------
+
+export type BookletReportType = 'weekly' | 'monthly' | 'yearly';
+
+export type BookletPeriodStatus =
+  | 'WEEK IN PROGRESS'
+  | 'MONTH TO DATE'
+  | 'YEAR TO DATE'
+  | 'COMPLETE PERIOD';
+
+export interface BookletAvailablePeriodsResponse {
+  timezone: 'Asia/Makassar';
+  years: number[];
+  defaultYear: number;
+  currentCalendarYear: number;
+  currentMonth: number;
+  currentIsoYear: number;
+  currentIsoWeek: number;
+  weeksInYear: Record<number, 52 | 53>;
+  earliestScrobbleAtUtc: string | null;
+  latestScrobbleAtUtc: string | null;
+  totalNormalizedScrobbles: number;
+}
+
+export interface BookletGenerateRequest {
+  reportType: BookletReportType;
+  year: number;
+  week?: number;
+  month?: number;
+}
+
+export interface BookletPeriodMetadata {
+  reportType: BookletReportType;
+  year: number;
+  week?: number;
+  month?: number;
+  timezone: 'Asia/Makassar';
+  timezoneLabel: string;
+  periodLabel: string;
+  periodSubtitle: string;
+  rangeDisplay: string;
+  startLocalIso: string;
+  endLocalInclusiveIso: string;
+  startUtc: string;
+  endUtcExclusive: string;
+  status: BookletPeriodStatus;
+  isPartial: boolean;
+  isFuture: boolean;
+  totalCalendarDays: number;
+  elapsedCalendarDays: number;
+}
+
+export interface BookletTimelinePoint {
+  key: string;
+  label: string;
+  shortLabel: string;
+  count: number;
+  uniqueArtists: number;
+  uniqueTracks: number;
+  topGenre: string | null;
+  isZero: boolean;
+  isElapsed: boolean;
+}
+
+export interface BookletSubPeriodGenrePoint {
+  key: string;
+  label: string;
+  total: number;
+  segments: { genre: string; count: number; share: number }[];
+}
+
+export interface BookletArtistStat {
+  name: string;
+  count: number;
+  share: number;
+  uniqueTracks: number;
+  isNewDiscovery: boolean;
+  coverArtUrl: string | null;
+  coverArtFallbacks: string[];
+  area: string | null;
+  mainGenre: string | null;
+  rank: number;
+  previousRank: number | null;
+  rankDelta: number | null;
+  subPeriodRanks: (number | null)[];
+}
+
+export interface BookletAlbumStat {
+  name: string;
+  artistName: string;
+  count: number;
+  share: number;
+  releaseYear: number | null;
+  coverArtUrl: string | null;
+  coverArtFallbacks: string[];
+}
+
+export interface BookletTrackStat {
+  name: string;
+  artistName: string;
+  albumName: string | null;
+  count: number;
+  share: number;
+  coverArtUrl: string | null;
+}
+
+export interface BookletGenreStat {
+  name: string;
+  count: number;
+  share: number;
+  uniqueArtists: number;
+  subGenres: { name: string; count: number }[];
+}
+
+export interface BookletAreaStat {
+  name: string;
+  count: number;
+  share: number;
+  uniqueArtists: number;
+}
+
+export interface BookletDaypartCell {
+  weekdayIndex: number; // 0 = Mon .. 6 = Sun
+  weekdayLabel: string;
+  daypartKey: 'night' | 'morning' | 'afternoon' | 'evening';
+  daypartLabel: string;
+  count: number;
+}
+
+export interface BookletHourBucket {
+  hour: number;
+  label: string;
+  count: number;
+  share: number;
+}
+
+export interface BookletAnnotation {
+  id: string;
+  label: string;
+  detail: string;
+  targetKey?: string;
+}
+
+export interface BookletComparisonSummary {
+  hasPriorPeriodData: boolean;
+  priorPeriodLabel: string;
+  priorScrobbles: number;
+  scrobbleDelta: number;
+  scrobbleDeltaPct: number | null;
+  priorUniqueArtists: number;
+  uniqueArtistsDelta: number;
+}
+
+export interface BookletAggregatedData {
+  isEmpty: boolean;
+  totals: {
+    scrobbles: number;
+    uniqueArtists: number;
+    uniqueAlbums: number;
+    uniqueTracks: number;
+    activeDays: number;
+    totalDaysInPeriod: number;
+    elapsedDaysInPeriod: number;
+    avgPerActiveDay: number;
+    avgPerTrack: number;
+    longestStreakDays: number;
+    durationAvailable: false;
+  };
+  discovery: {
+    newArtistsCount: number;
+    returningArtistsCount: number;
+    newArtistScrobbles: number;
+    returningArtistScrobbles: number;
+    newArtistSharePct: number;
+    artistDiversityPct: number;
+    trackRepeatPct: number;
+  };
+  comparison: BookletComparisonSummary;
+  dailyTimeline: BookletTimelinePoint[];
+  progressionTimeline: BookletTimelinePoint[];
+  progressionAxisLabel: string;
+  subPeriodSlices: { key: string; label: string }[];
+  genreProgression: BookletSubPeriodGenrePoint[];
+  topArtists: BookletArtistStat[];
+  topAlbums: BookletAlbumStat[];
+  topTracks: BookletTrackStat[];
+  genres: {
+    items: BookletGenreStat[];
+    coveredScrobbles: number;
+    missingScrobbles: number;
+    coveragePct: number;
+  };
+  artistOrigins: {
+    items: BookletAreaStat[];
+    coveredScrobbles: number;
+    missingScrobbles: number;
+    coveragePct: number;
+  };
+  rhythm: {
+    weekdays: { weekdayIndex: number; label: string; count: number; share: number }[];
+    hours: BookletHourBucket[];
+    daypartMatrix: BookletDaypartCell[];
+    peakHour: BookletHourBucket | null;
+    peakWeekday: { label: string; count: number; share: number } | null;
+    dominantDaypartLabel: string | null;
+  };
+  highlights: {
+    peakTimelinePoint: BookletTimelinePoint | null;
+    quietestActivePoint: BookletTimelinePoint | null;
+    zeroDaysCount: number;
+  };
+}
+
+export interface BookletPageCopy {
+  pageNumber: 1 | 2 | 3 | 4;
+  folio: '01/04' | '02/04' | '03/04' | '04/04';
+  sectionKicker: string;
+  headline: string;
+  deck: string;
+  leadNarrative: string;
+  annotations: BookletAnnotation[];
+  closingNote?: string;
+}
+
+export interface BookletDocument {
+  id: string;
+  generatedAtUtc: string;
+  period: BookletPeriodMetadata;
+  data: BookletAggregatedData;
+  pages: [BookletPageCopy, BookletPageCopy, BookletPageCopy, BookletPageCopy];
+  limitations: string[];
 }

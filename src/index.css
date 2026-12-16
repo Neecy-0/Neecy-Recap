@@ -6,6 +6,7 @@
     color-scheme: light;
     --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
     --neecap-accent: #FFE8A3;
     --neecap-accent-ink: #111111;
@@ -65,6 +66,10 @@
 
   .font-mono {
     font-family: var(--font-mono);
+  }
+
+  .font-serif {
+    font-family: var(--font-serif);
   }
 }
 

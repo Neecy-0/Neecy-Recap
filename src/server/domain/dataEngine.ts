@@ -20,29 +20,139 @@ import type {
 import { store } from '../persistence/store.ts';
 import { deriveMainAndSubGenre } from './genreClassifier.ts';
 
+function safeTimeZone(tz?: string): string {
+  if (!tz) return 'UTC';
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch {
+    return 'UTC';
+  }
+}
+
+function getZonedParts(date: Date, timeZone: string): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  dayIso: string;
+  monthIso: string;
+} {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const map: Record<string, string> = {};
+  for (const p of fmt.formatToParts(date)) {
+    map[p.type] = p.value;
+  }
+  const year = Number(map.year);
+  const month = Number(map.month);
+  const day = Number(map.day);
+  const hour = Number(map.hour) % 24;
+  const minute = Number(map.minute);
+  const second = Number(map.second);
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    dayIso: `${map.year}-${map.month}-${map.day}`,
+    monthIso: `${map.year}-${map.month}`,
+  };
+}
+
+function zonedDateTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number,
+  timeZone: string
+): Date {
+  const guess = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  if (timeZone === 'UTC') return new Date(guess);
+  const zoned = getZonedParts(new Date(guess), timeZone);
+  const zonedAsUtc = Date.UTC(
+    zoned.year,
+    zoned.month - 1,
+    zoned.day,
+    zoned.hour,
+    zoned.minute,
+    zoned.second,
+    ms
+  );
+  return new Date(guess - (zonedAsUtc - guess));
+}
+
+function shiftCalendarDayIso(dayIso: string, deltaDays: number): string {
+  const [y, m, d] = dayIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function enumerateCalendarDays(startDayIso: string, endDayIso: string, maxDays = 366): string[] {
+  const out: string[] = [];
+  let cur = startDayIso;
+  for (let i = 0; i < maxDays; i++) {
+    if (cur > endDayIso) break;
+    out.push(cur);
+    cur = shiftCalendarDayIso(cur, 1);
+  }
+  return out;
+}
+
+function dayIsoToStartUtc(dayIso: string, timeZone: string): Date {
+  const [y, m, d] = dayIso.split('-').map(Number);
+  return zonedDateTimeToUtc(y, m, d, 0, 0, 0, 0, timeZone);
+}
+
+function dayIsoToEndUtc(dayIso: string, timeZone: string): Date {
+  const [y, m, d] = dayIso.split('-').map(Number);
+  return zonedDateTimeToUtc(y, m, d, 23, 59, 59, 999, timeZone);
+}
+
 function resolveTimeBounds(
   preset: TimePreset,
   customStart?: string,
-  customEnd?: string
-): { start: Date; end: Date } {
-  const now = new Date();
-  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999));
+  customEnd?: string,
+  rawTimeZone?: string
+): { start: Date; end: Date; startDayIso: string; endDayIso: string; timeZone: string } {
+  const timeZone = safeTimeZone(rawTimeZone);
+  const todayIso = getZonedParts(new Date(), timeZone).dayIso;
+  const endToday = dayIsoToEndUtc(todayIso, timeZone);
 
   if (preset === 'custom' && (customStart || customEnd)) {
-    const start = customStart
-      ? new Date(`${customStart}T00:00:00.000Z`)
-      : new Date(end.getTime() - 6 * 86400_000);
-    start.setUTCHours(0, 0, 0, 0);
-    const resolvedEnd = customEnd
-      ? new Date(`${customEnd}T23:59:59.999Z`)
-      : end;
-    if (start.getTime() > resolvedEnd.getTime()) {
+    const startIso = customStart || shiftCalendarDayIso(todayIso, -6);
+    const endIso = customEnd || todayIso;
+    if (startIso > endIso) {
       return {
-        start: new Date(Date.UTC(resolvedEnd.getUTCFullYear(), resolvedEnd.getUTCMonth(), resolvedEnd.getUTCDate(), 0, 0, 0, 0)),
-        end: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate(), 23, 59, 59, 999)),
+        start: dayIsoToStartUtc(endIso, timeZone),
+        end: dayIsoToEndUtc(startIso, timeZone),
+        startDayIso: endIso,
+        endDayIso: startIso,
+        timeZone,
       };
     }
-    return { start, end: resolvedEnd };
+    return {
+      start: dayIsoToStartUtc(startIso, timeZone),
+      end: dayIsoToEndUtc(endIso, timeZone),
+      startDayIso: startIso,
+      endDayIso: endIso,
+      timeZone,
+    };
   }
 
   const daysMap: Record<string, number> = {
@@ -58,23 +168,35 @@ function resolveTimeBounds(
   if (preset === 'all') {
     const all = store.getNormalizedScrobbles();
     if (all.length === 0) {
-      const start = new Date(end.getTime() - 6 * 86400_000);
-      return { start, end };
+      const startIso = shiftCalendarDayIso(todayIso, -6);
+      return {
+        start: dayIsoToStartUtc(startIso, timeZone),
+        end: endToday,
+        startDayIso: startIso,
+        endDayIso: todayIso,
+        timeZone,
+      };
     }
     const minTs = Math.min(...all.map((s) => new Date(s.listenedAtUtc).getTime()));
-    const minDate = new Date(minTs);
-    minDate.setUTCHours(0, 0, 0, 0);
-    return { start: minDate, end };
+    const minIso = getZonedParts(new Date(minTs), timeZone).dayIso;
+    return {
+      start: dayIsoToStartUtc(minIso, timeZone),
+      end: endToday,
+      startDayIso: minIso,
+      endDayIso: todayIso,
+      timeZone,
+    };
   }
 
   const days = daysMap[preset] ?? 7;
-  const start = new Date(end.getTime() - (days - 1) * 86400_000);
-  start.setUTCHours(0, 0, 0, 0);
-  return { start, end };
-}
-
-function formatDayIso(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  const startIso = shiftCalendarDayIso(todayIso, -(days - 1));
+  return {
+    start: dayIsoToStartUtc(startIso, timeZone),
+    end: endToday,
+    startDayIso: startIso,
+    endDayIso: todayIso,
+    timeZone,
+  };
 }
 
 interface EntityLookups {
@@ -111,21 +233,21 @@ function resolveScrobbleDimensions(
 function getBucketKey(
   s: NormalizedScrobble,
   dim: DataQueryConfig['dimension'],
-  lookups: EntityLookups
+  lookups: EntityLookups,
+  timeZone: string
 ): { key: string; label: string } {
   const dt = new Date(s.listenedAtUtc);
+  const zoned = getZonedParts(dt, timeZone);
   switch (dim) {
     case 'time_day': {
-      const iso = dt.toISOString().slice(0, 10);
-      return { key: iso, label: iso };
+      return { key: zoned.dayIso, label: zoned.dayIso };
     }
     case 'time_hour': {
-      const hr = dt.getUTCHours();
-      const label = `${String(hr).padStart(2, '0')}:00`;
-      return { key: String(hr).padStart(2, '0'), label };
+      const hr = String(zoned.hour).padStart(2, '0');
+      return { key: hr, label: `${hr}:00` };
     }
     case 'time_week': {
-      const d = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+      const d = new Date(Date.UTC(zoned.year, zoned.month - 1, zoned.day));
       const dayNum = d.getUTCDay() || 7;
       d.setUTCDate(d.getUTCDate() + 4 - dayNum);
       const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
@@ -134,15 +256,14 @@ function getBucketKey(
       return { key: wk, label: wk };
     }
     case 'time_month': {
-      const mo = dt.toISOString().slice(0, 7);
-      return { key: mo, label: mo };
+      return { key: zoned.monthIso, label: zoned.monthIso };
     }
     case 'time_year': {
-      const yr = String(dt.getUTCFullYear());
+      const yr = String(zoned.year);
       return { key: yr, label: yr };
     }
     case 'time_decade': {
-      const dec = `${Math.floor(dt.getUTCFullYear() / 10) * 10}s`;
+      const dec = `${Math.floor(zoned.year / 10) * 10}s`;
       return { key: dec, label: dec };
     }
     case 'artist':
@@ -266,9 +387,15 @@ export function computeDataStatus(scrobblesInScope?: NormalizedScrobble[], zeroD
 export function computeDashboardSummary(
   preset: TimePreset = '7d',
   startDate?: string,
-  endDate?: string
+  endDate?: string,
+  rawTimeZone?: string
 ): DashboardSummary {
-  const { start, end } = resolveTimeBounds(preset, startDate, endDate);
+  const { start, end, startDayIso, endDayIso, timeZone } = resolveTimeBounds(
+    preset,
+    startDate,
+    endDate,
+    rawTimeZone
+  );
   const all = store.getNormalizedScrobbles();
 
   const earliestAllTs =
@@ -279,26 +406,23 @@ export function computeDashboardSummary(
     return t >= start.getTime() && t <= end.getTime();
   });
 
-  // Daily Listening Activity (explicit Zero vs Missing distinction)
+  // Daily Listening Activity (explicit Zero vs Missing distinction, in user timezone)
   const dayCounts = new Map<string, number>();
   for (const s of scoped) {
-    const day = s.listenedAtUtc.slice(0, 10);
+    const day = getZonedParts(new Date(s.listenedAtUtc), timeZone).dayIso;
     dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1);
   }
 
   const listeningActivity: DashboardSummary['listeningActivity'] = [];
   let zeroDays = 0;
   let missingDays = 0;
-  const cursor = new Date(start);
-  const totalDays = Math.min(366, Math.max(1, Math.ceil((end.getTime() - start.getTime()) / 86400_000)));
 
-  for (let i = 0; i < totalDays; i++) {
-    const d = new Date(cursor.getTime() + i * 86400_000);
-    if (d.getTime() > end.getTime()) break;
-    const iso = formatDayIso(d);
+  for (const iso of enumerateCalendarDays(startDayIso, endDayIso, 366)) {
+    const [y, m, d] = iso.split('-').map(Number);
+    const noonUtc = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    const dayEndMs = dayIsoToEndUtc(iso, timeZone).getTime();
     const count = dayCounts.get(iso) ?? 0;
-    const isBeforeEarliest =
-      earliestAllTs === null || d.getTime() + 86400_000 < earliestAllTs;
+    const isBeforeEarliest = earliestAllTs === null || dayEndMs < earliestAllTs;
     const isMissing = count === 0 && isBeforeEarliest;
     const isZero = count === 0 && !isBeforeEarliest;
     if (isZero) zeroDays++;
@@ -306,17 +430,17 @@ export function computeDashboardSummary(
 
     listeningActivity.push({
       date: iso,
-      label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+      label: noonUtc.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
       count,
       isZero,
       isMissing,
     });
   }
 
-  // 24-hour distribution
+  // 24-hour distribution in user timezone
   const hourBuckets = new Array<number>(24).fill(0);
   for (const s of scoped) {
-    const hr = new Date(s.listenedAtUtc).getUTCHours();
+    const hr = getZonedParts(new Date(s.listenedAtUtc), timeZone).hour;
     hourBuckets[hr]++;
   }
   const activeHours = hourBuckets.map((count, hour) => ({
@@ -369,7 +493,7 @@ export function computeDashboardSummary(
   };
 
   for (const s of scoped) {
-    uniqueDays.add(s.listenedAtUtc.slice(0, 10));
+    uniqueDays.add(getZonedParts(new Date(s.listenedAtUtc), timeZone).dayIso);
     const coverUrl = getScrobbleCoverArt(s);
 
     const a = artistMap.get(s.artistName) ?? { count: 0, tracks: new Set(), status: s.metadataStatus, covers: new Map() };
@@ -577,8 +701,8 @@ export function computeDashboardSummary(
   return {
     timeScope: {
       preset,
-      startDate: formatDayIso(start),
-      endDate: formatDayIso(end),
+      startDate: startDayIso,
+      endDate: endDayIso,
     },
     totals: {
       scrobbles: total,
@@ -599,10 +723,11 @@ export function computeDashboardSummary(
 }
 
 export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
-  const { start, end } = resolveTimeBounds(
+  const { start, end, startDayIso, endDayIso, timeZone } = resolveTimeBounds(
     config.timeScope.preset,
     config.timeScope.startDate,
-    config.timeScope.endDate
+    config.timeScope.endDate,
+    config.timeZone
   );
 
   const all = store.getNormalizedScrobbles();
@@ -686,17 +811,13 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       ensureBucket(k, `${k}:00`);
     }
   } else if (config.dimension === 'time_day') {
-    const days = Math.min(366, Math.max(1, Math.ceil((end.getTime() - start.getTime()) / 86400_000)));
-    for (let i = 0; i < days; i++) {
-      const d = new Date(start.getTime() + i * 86400_000);
-      if (d.getTime() > end.getTime()) break;
-      const iso = formatDayIso(d);
+    for (const iso of enumerateCalendarDays(startDayIso, endDayIso, 366)) {
       ensureBucket(iso, iso);
     }
   }
 
   for (const s of scoped) {
-    const { key, label } = getBucketKey(s, config.dimension, lookups);
+    const { key, label } = getBucketKey(s, config.dimension, lookups, timeZone);
     const b = ensureBucket(key, label);
     b.scrobbles.push(s);
     b.artists.add(s.artistName);
@@ -708,7 +829,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     if (dims.area) b.areas.add(dims.area);
     if (dims.releaseYear) b.releaseYears.push(dims.releaseYear);
 
-    const day = s.listenedAtUtc.slice(0, 10);
+    const day = getZonedParts(new Date(s.listenedAtUtc), timeZone).dayIso;
     b.days.add(day);
     b.dailyCounts.set(day, (b.dailyCounts.get(day) ?? 0) + 1);
   }
@@ -877,8 +998,8 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   const secDim = config.secondaryDimension || (config.dimension === 'artist' ? 'album' : 'artist');
   const linkCounts = new Map<string, number>();
   for (const s of scoped) {
-    const src = getBucketKey(s, config.dimension, lookups).label;
-    const tgt = getBucketKey(s, secDim, lookups).label;
+    const src = getBucketKey(s, config.dimension, lookups, timeZone).label;
+    const tgt = getBucketKey(s, secDim, lookups, timeZone).label;
     if (src === tgt) continue;
     const lk = `${src}|||${tgt}`;
     linkCounts.set(lk, (linkCounts.get(lk) ?? 0) + 1);
@@ -894,8 +1015,8 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   // Hierarchy (Primary -> Secondary)
   const treeMap = new Map<string, Map<string, number>>();
   for (const s of scoped) {
-    const parent = getBucketKey(s, config.dimension, lookups).label;
-    const child = getBucketKey(s, secDim, lookups).label;
+    const parent = getBucketKey(s, config.dimension, lookups, timeZone).label;
+    const child = getBucketKey(s, secDim, lookups, timeZone).label;
     if (!treeMap.has(parent)) treeMap.set(parent, new Map());
     const cm = treeMap.get(parent)!;
     cm.set(child, (cm.get(child) ?? 0) + 1);
@@ -995,7 +1116,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       unavailableCount: scoped.filter((s) => s.metadataStatus === 'Unavailable').length,
       unprocessedCount: scoped.filter((s) => s.processingStatus === 'Unprocessed').length,
       errorCount: scoped.filter((s) => s.processingStatus === 'Error' || s.metadataStatus === 'Error').length,
-      dateRange: { start: formatDayIso(start), end: formatDayIso(end) },
+      dateRange: { start: startDayIso, end: endDayIso },
       metricLabel: config.metric.replace(/_/g, ' '),
       dimensionLabel: config.dimension.replace(/_/g, ' '),
       integrityNote: 'Scrobble counts reflect discrete playback events, not listening duration.',
