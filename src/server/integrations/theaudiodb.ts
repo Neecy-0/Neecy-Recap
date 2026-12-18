@@ -1,3 +1,10 @@
+import {
+  providerErrorForHttpStatus,
+  providerTimeoutSignal,
+  ProviderPermanentError,
+  ProviderTransientError,
+} from './providerErrors.ts';
+
 export interface TheAudioDbArtistArtwork {
   found: boolean;
   artistName: string | null;
@@ -62,7 +69,7 @@ function norm(str?: string | null): string {
 export async function lookupTheAudioDbArtistImage(
   artistName: string,
   artistMbid?: string | null,
-  options?: { skipRateLimitWait?: boolean }
+  options?: { skipRateLimitWait?: boolean; throwOnTransient?: boolean }
 ): Promise<TheAudioDbArtistArtwork> {
   const key = `${norm(artistName)}::${(artistMbid ?? '').trim().toLowerCase()}`;
   const cached = artistCache.get(key);
@@ -83,8 +90,6 @@ export async function lookupTheAudioDbArtistImage(
       await paceFreeTier();
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     const url = `${TADB_BASE}/search.php?s=${encodeURIComponent(artistName.trim())}`;
 
     const res = await fetch(url, {
@@ -92,10 +97,16 @@ export async function lookupTheAudioDbArtistImage(
         Accept: 'application/json',
         'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
       },
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
+      signal: providerTimeoutSignal(4500),
+    });
 
     if (!res.ok) {
+      // 404 = artist not present in TheAudioDB (definitive "no data" -> Unavailable).
+      // 401/403/400 = permanent configuration/authorization/request errors.
+      // 429/5xx/408/network/timeout = retryable transient errors.
+      const classified = providerErrorForHttpStatus('TheAudioDB', res.status);
+      if (!classified) return empty;
+      if (options?.throwOnTransient) throw classified;
       return empty;
     }
 
@@ -137,7 +148,12 @@ export async function lookupTheAudioDbArtistImage(
 
     artistCache.set(key, result);
     return result;
-  } catch {
+  } catch (err) {
+    if (options?.throwOnTransient) {
+      throw err instanceof ProviderTransientError || err instanceof ProviderPermanentError
+        ? err
+        : new ProviderTransientError(err instanceof Error ? err.message : 'TheAudioDB request failed');
+    }
     return empty;
   }
 }
@@ -145,7 +161,7 @@ export async function lookupTheAudioDbArtistImage(
 export async function lookupTheAudioDbAlbumCover(
   artistName: string,
   albumName: string,
-  options?: { skipRateLimitWait?: boolean }
+  options?: { skipRateLimitWait?: boolean; throwOnTransient?: boolean }
 ): Promise<TheAudioDbAlbumArtwork> {
   const key = `${norm(artistName)}::${norm(albumName)}`;
   const cached = albumCache.get(key);
@@ -164,8 +180,6 @@ export async function lookupTheAudioDbAlbumCover(
       await paceFreeTier();
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     const url = `${TADB_BASE}/searchalbum.php?s=${encodeURIComponent(
       artistName.trim()
     )}&a=${encodeURIComponent(albumName.trim())}`;
@@ -175,10 +189,13 @@ export async function lookupTheAudioDbAlbumCover(
         Accept: 'application/json',
         'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
       },
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
+      signal: providerTimeoutSignal(4500),
+    });
 
     if (!res.ok) {
+      const classified = providerErrorForHttpStatus('TheAudioDB', res.status);
+      if (!classified) return empty;
+      if (options?.throwOnTransient) throw classified;
       return empty;
     }
 
@@ -201,7 +218,12 @@ export async function lookupTheAudioDbAlbumCover(
 
     albumCache.set(key, result);
     return result;
-  } catch {
+  } catch (err) {
+    if (options?.throwOnTransient) {
+      throw err instanceof ProviderTransientError || err instanceof ProviderPermanentError
+        ? err
+        : new ProviderTransientError(err instanceof Error ? err.message : 'TheAudioDB request failed');
+    }
     return empty;
   }
 }

@@ -212,8 +212,9 @@ export class SyncRepository {
 
   /**
    * Claims eligible enrichment jobs fairly using FOR UPDATE SKIP LOCKED.
-   * Expired leases are eligible for recovery, and failed jobs are deferred via next_run_at
-   * and ordered by attempts ASC so problematic items never starve healthy ones.
+   * Expired leases (and claimed rows without a lease) are eligible for recovery, and failed jobs
+   * are deferred via next_run_at and ordered by attempts ASC so problematic items never starve
+   * healthy ones. Recovered jobs keep their existing enrichment_attempts history untouched.
    */
   public async claimEnrichmentBatch(
     db: DbQueryable,
@@ -227,7 +228,10 @@ export class SyncRepository {
          FROM enrichment_jobs
          WHERE (
            (status IN ('queued', 'failed') AND next_run_at <= NOW())
-           OR (status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW())
+           OR (
+             status = 'claimed'
+             AND (lease_expires_at IS NULL OR lease_expires_at < NOW())
+           )
          )
          AND attempts < max_attempts
          ORDER BY attempts ASC, next_run_at ASC, priority ASC, created_at ASC
@@ -248,31 +252,104 @@ export class SyncRepository {
     return res.rows;
   }
 
+  /**
+   * Extends the lease of a job ONLY while the caller still owns the active claim.
+   * Atomic ownership + status + lease validation: the row is updated only when
+   * status = 'claimed', claimed_by = workerId, and the current lease is still valid.
+   * Returns false when ownership was lost (e.g. the lease expired and another worker
+   * reclaimed the job); the caller must then stop processing that job.
+   */
+  public async renewEnrichmentLease(
+    db: DbQueryable,
+    jobId: string,
+    workerId: string,
+    leaseSeconds = 120
+  ): Promise<boolean> {
+    const res = await db.query<{ id: string }>(
+      `UPDATE enrichment_jobs
+       SET lease_expires_at = NOW() + make_interval(secs => $3),
+           updated_at = NOW()
+       WHERE id = $1
+         AND claimed_by = $2
+         AND status = 'claimed'
+         AND lease_expires_at IS NOT NULL
+         AND lease_expires_at > NOW()
+       RETURNING id;`,
+      [jobId, workerId, leaseSeconds]
+    );
+    return (res.rows?.length ?? 0) > 0;
+  }
+
+  /**
+   * Completes a claimed job ONLY if the caller still owns the claim AND the lease is still valid.
+   * Returns false when the claim was lost (lease expired/reclaimed by another worker or wrong
+   * worker id), in which case nothing is changed and no attempt row is recorded.
+   */
+  private async completeClaimedEnrichmentJob(
+    db: DbQueryable,
+    jobId: string,
+    workerId: string,
+    attemptNumber: number
+  ): Promise<boolean> {
+    const res = await db.query<{ id: string }>(
+      `UPDATE enrichment_jobs
+       SET status = 'completed',
+           attempts = $3,
+           claimed_by = NULL,
+           lease_expires_at = NULL,
+           last_error = NULL,
+           updated_at = NOW()
+       WHERE id = $1
+         AND claimed_by = $2
+         AND status = 'claimed'
+         AND lease_expires_at IS NOT NULL
+         AND lease_expires_at > NOW()
+       RETURNING id;`,
+      [jobId, workerId, attemptNumber]
+    );
+    return (res.rows?.length ?? 0) > 0;
+  }
+
   public async recordEnrichmentSuccess(
     db: DbQueryable,
     jobId: string,
     workerId: string,
     attemptNumber: number,
     providerResponse?: Record<string, unknown> | null
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const owned = await this.completeClaimedEnrichmentJob(db, jobId, workerId, attemptNumber);
+    if (!owned) return false;
+
     await db.query<EnrichmentAttemptRow>(
       `INSERT INTO enrichment_attempts (
          id, enrichment_job_id, attempt_number, worker_id, status, provider_response, started_at, finished_at
        ) VALUES ($1, $2, $3, $4, 'succeeded', $5::jsonb, NOW(), NOW());`,
       [uuidv4(), jobId, attemptNumber, workerId, providerResponse ? JSON.stringify(providerResponse) : null]
     );
+    return true;
+  }
 
-    await db.query(
-      `UPDATE enrichment_jobs
-       SET status = 'completed',
-           attempts = $2,
-           claimed_by = NULL,
-           lease_expires_at = NULL,
-           last_error = NULL,
-           updated_at = NOW()
-       WHERE id = $1;`,
-      [jobId, attemptNumber]
+  /**
+   * Provider responded definitively that no metadata/artwork exists (Available is FALSE,
+   * the request itself did not fail). Completes the job and records an 'unavailable' attempt.
+   */
+  public async recordEnrichmentUnavailable(
+    db: DbQueryable,
+    jobId: string,
+    workerId: string,
+    attemptNumber: number,
+    providerResponse?: Record<string, unknown> | null
+  ): Promise<boolean> {
+    const owned = await this.completeClaimedEnrichmentJob(db, jobId, workerId, attemptNumber);
+    if (!owned) return false;
+
+    await db.query<EnrichmentAttemptRow>(
+      `INSERT INTO enrichment_attempts (
+         id, enrichment_job_id, attempt_number, worker_id, status, provider_response, started_at, finished_at
+       ) VALUES ($1, $2, $3, $4, 'unavailable', $5::jsonb, NOW(), NOW());`,
+      [uuidv4(), jobId, attemptNumber, workerId, providerResponse ? JSON.stringify(providerResponse) : null]
     );
+    return true;
   }
 
   public async recordEnrichmentFailure(
@@ -281,29 +358,103 @@ export class SyncRepository {
     workerId: string,
     attemptNumber: number,
     maxAttempts: number,
-    errorDetails: Record<string, unknown>
-  ): Promise<void> {
-    await db.query<EnrichmentAttemptRow>(
-      `INSERT INTO enrichment_attempts (
-         id, enrichment_job_id, attempt_number, worker_id, status, error_details, started_at, finished_at
-       ) VALUES ($1, $2, $3, $4, 'failed', $5::jsonb, NOW(), NOW());`,
-      [uuidv4(), jobId, attemptNumber, workerId, JSON.stringify(errorDetails)]
-    );
-
-    const nextStatus = attemptNumber >= maxAttempts ? 'dead_letter' : 'failed';
+    errorDetails: Record<string, unknown>,
+    options: { permanent?: boolean } = {}
+  ): Promise<boolean> {
+    const permanent = options.permanent === true;
+    const exhausted = attemptNumber >= maxAttempts;
+    const nextStatus: EnrichmentJobRow['status'] =
+      permanent || exhausted ? 'dead_letter' : 'failed';
     const backoffSeconds = Math.min(3600, Math.pow(2, attemptNumber) * 30);
 
-    await db.query(
+    const res = await db.query<{ id: string }>(
       `UPDATE enrichment_jobs
        SET status = $2,
            attempts = $3,
            next_run_at = NOW() + make_interval(secs => $4),
+           claimed_at = NULL,
            claimed_by = NULL,
            lease_expires_at = NULL,
            last_error = $5::jsonb,
            updated_at = NOW()
-       WHERE id = $1;`,
-      [jobId, nextStatus, attemptNumber, backoffSeconds, JSON.stringify(errorDetails)]
+       WHERE id = $1
+         AND claimed_by = $6
+         AND status = 'claimed'
+         AND lease_expires_at IS NOT NULL
+         AND lease_expires_at > NOW()
+       RETURNING id;`,
+      [jobId, nextStatus, attemptNumber, backoffSeconds, JSON.stringify(errorDetails), workerId]
     );
+    if ((res.rows?.length ?? 0) === 0) return false;
+
+    await db.query<EnrichmentAttemptRow>(
+      `INSERT INTO enrichment_attempts (
+         id, enrichment_job_id, attempt_number, worker_id, status, error_details, started_at, finished_at
+       ) VALUES ($1, $2, $3, $4, 'failed', $5::jsonb, NOW(), NOW());`,
+      [uuidv4(), jobId, attemptNumber, workerId, JSON.stringify({ ...errorDetails, permanent, exhausted })]
+    );
+    return true;
+  }
+
+  /**
+   * Explicit requeue for a dead-lettered, failed, or completed job (attempts reset to 0).
+   * Never called implicitly by cron/backlog seeding so dead-letter state is not silently reset.
+   */
+  public async requeueEnrichmentJob(
+    db: DbQueryable,
+    jobId: string
+  ): Promise<EnrichmentJobRow | null> {
+    const res = await db.query<EnrichmentJobRow>(
+      `UPDATE enrichment_jobs
+       SET status = 'queued',
+           attempts = 0,
+           next_run_at = NOW(),
+           claimed_by = NULL,
+           claimed_at = NULL,
+           lease_expires_at = NULL,
+           last_error = NULL,
+           updated_at = NOW()
+       WHERE id = $1
+         AND status IN ('dead_letter', 'failed', 'completed')
+       RETURNING *;`,
+      [jobId]
+    );
+    return res.rows[0] ?? null;
+  }
+
+  /**
+   * Explicit bulk requeue of dead-lettered jobs (bounded by limit, optional filters).
+   */
+  public async requeueDeadLetterJobs(
+    db: DbQueryable,
+    filter: {
+      limit?: number;
+      entityType?: EnrichmentJobRow['entity_type'];
+      targetProvider?: string;
+    } = {}
+  ): Promise<string[]> {
+    const limit = Math.min(Math.max(filter.limit ?? 100, 1), 1000);
+    const res = await db.query<{ id: string }>(
+      `UPDATE enrichment_jobs
+       SET status = 'queued',
+           attempts = 0,
+           next_run_at = NOW(),
+           claimed_by = NULL,
+           claimed_at = NULL,
+           lease_expires_at = NULL,
+           last_error = NULL,
+           updated_at = NOW()
+       WHERE id IN (
+         SELECT id FROM enrichment_jobs
+         WHERE status = 'dead_letter'
+           AND ($2::text IS NULL OR entity_type = $2)
+           AND ($3::text IS NULL OR target_provider = $3)
+         ORDER BY updated_at ASC
+         LIMIT $1
+       )
+       RETURNING id;`,
+      [limit, filter.entityType ?? null, filter.targetProvider ?? null]
+    );
+    return res.rows.map((r) => r.id);
   }
 }

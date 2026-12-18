@@ -22,16 +22,8 @@ import {
   executeDataQuery,
   getPaginatedScrobbles,
 } from './src/server/domain/dataEngine.ts';
-import {
-  fetchListenBrainzListens,
-  fetchListenBrainzMetadataBatch,
-  generateSampleArchive,
-} from './src/server/integrations/listenbrainz.ts';
-import { lookupMusicBrainzRecording } from './src/server/integrations/musicbrainz.ts';
-import {
-  lookupTheAudioDbAlbumCover,
-  lookupTheAudioDbArtistImage,
-} from './src/server/integrations/theaudiodb.ts';
+import { generateSampleArchive } from './src/server/integrations/listenbrainz.ts';
+import { runScrobbleSync } from './src/server/domain/scrobbleSyncService.ts';
 import { getNeonStatus } from './src/server/persistence/neonSync.ts';
 
 const app = express();
@@ -54,65 +46,16 @@ app.get('/api/v1/neon-status', async (_req, res) => {
   res.json(getNeonStatus());
 });
 
-// Dashboard summary (with one-time lazy TheAudioDB artwork caching for active top entities)
+// Dashboard summary. Read-only: it serves stored metadata/artwork only and never calls
+// metadata providers or changes enrichment state (all external metadata lookups flow through
+// the persistent enrichment_jobs queue).
 app.get('/api/v1/dashboard', async (req, res) => {
   await store.ensureInitialized();
   const preset = (req.query.preset as TimePreset) || '7d';
   const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
   const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
   const tz = typeof req.query.tz === 'string' ? req.query.tz : undefined;
-  let summary = computeDashboardSummary(preset, startDate, endDate, tz);
-  let refreshedArtwork = false;
-
-  if (summary.topArtist) {
-    const artistKey = summary.topArtist.name.trim().toLowerCase();
-    const matchingArtists = store
-      .getArtists()
-      .filter((a) => a.name.trim().toLowerCase() === artistKey);
-    const hasImage = matchingArtists.some((a) => Boolean(a.imageWideUrl || a.imageUrl));
-    const anyChecked = matchingArtists.some((a) => Boolean(a.imageCheckedAt));
-    const targetArtist = matchingArtists.find((a) => Boolean(a.mbid)) ?? matchingArtists[0];
-    if (targetArtist && !hasImage && !anyChecked) {
-      const art = await lookupTheAudioDbArtistImage(targetArtist.name, targetArtist.mbid, {
-        skipRateLimitWait: true,
-      });
-      await store.updateArtistArtworkAsync(targetArtist.id, {
-        imageUrl: art.imageUrl,
-        imageWideUrl: art.imageWideUrl,
-        mbid: art.artistMbid,
-      });
-      refreshedArtwork = true;
-    }
-  }
-
-  if (summary.topAlbum && !summary.topAlbum.coverArtUrl) {
-    const albumKey = summary.topAlbum.name.trim().toLowerCase();
-    const artistKey = summary.topAlbum.artistName.trim().toLowerCase();
-    const artistsById = new Map(store.getArtists().map((a) => [a.id, a]));
-    const matchingAlbums = store.getAlbums().filter((al) => {
-      const arName = al.artistId ? artistsById.get(al.artistId)?.name.trim().toLowerCase() : '';
-      return al.title.trim().toLowerCase() === albumKey && arName === artistKey;
-    });
-    const hasCover = matchingAlbums.some((al) => Boolean(al.coverArtUrl));
-    const anyChecked = matchingAlbums.some((al) => Boolean(al.coverArtCheckedAt));
-    const targetAlbum = matchingAlbums[0];
-    if (targetAlbum && !hasCover && !anyChecked) {
-      const albumArt = await lookupTheAudioDbAlbumCover(
-        summary.topAlbum.artistName,
-        summary.topAlbum.name,
-        { skipRateLimitWait: true }
-      );
-      await store.updateAlbumArtworkAsync(targetAlbum.id, summary.topAlbum.artistName, {
-        coverArtUrl: albumArt.coverArtUrl,
-      });
-      refreshedArtwork = true;
-    }
-  }
-
-  if (refreshedArtwork) {
-    summary = computeDashboardSummary(preset, startDate, endDate, tz);
-  }
-
+  const summary = computeDashboardSummary(preset, startDate, endDate, tz);
   res.json(summary);
 });
 
@@ -191,235 +134,46 @@ app.post('/api/v1/scrobbles/sync', async (req, res) => {
       `Starting ${mode.replace('_', ' ')} sync for ${username}...`
     );
 
-    const paceRateLimit = async (remaining: number | null, resetIn: number | null) => {
-      if (remaining !== null && remaining <= 1 && resetIn !== null && resetIn > 0) {
-        await new Promise((r) => setTimeout(r, Math.min(8000, (resetIn + 1) * 1000)));
-      } else {
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    };
+    // Sync only fetches Raw listens, normalizes them and advances checkpoints.
+    // Metadata enrichment is decoupled and runs via the persistent enrichment queue.
+    let latest = { processed: 0, inserted: 0, duplicates: 0, errors: 0 };
 
     (async () => {
-      let totalProcessed = 0;
-      let totalInserted = 0;
-      let totalDuplicates = 0;
-      let totalErrors = 0;
-
       try {
-        let checkpoint = store.getSyncCheckpoint(username);
-
-        // 1. Forward incremental pass: fetch strictly newer listens (> newestTs)
-        if (checkpoint.newestTs !== null && mode !== 'older_batch') {
-          const minTs = checkpoint.newestTs;
-          let forwardMaxTs: number | undefined = undefined;
-          let forwardPages = 0;
-
-          while (forwardPages < 10) {
-            forwardPages++;
-            if (forwardMaxTs !== undefined && forwardMaxTs <= minTs) break;
-
-            const page = await fetchListenBrainzListens(username, {
-              count: 500,
-              minTs,
-              maxTs: forwardMaxTs,
-            });
-
-            if (page.rawCount === 0) break;
-
-            const updatedNewest =
-              page.newestTs !== null
-                ? Math.max(checkpoint.newestTs ?? 0, page.newestTs)
-                : checkpoint.newestTs;
-
-            const resBatch = await store.ingestScrobbleBatchAsync(
-              page.listens,
-              {
-                provider: 'listenbrainz',
-                accountKey: username,
-                newestTs: updatedNewest,
-              },
-              'listenbrainz_forward_sync'
-            );
-
-            totalProcessed += page.listens.length;
-            totalInserted += resBatch.inserted;
-            totalDuplicates += resBatch.duplicates;
-            totalErrors += resBatch.errors;
-            checkpoint = store.getSyncCheckpoint(username);
-
-            await store.updateJobAsync(job.id, {
-              progress: 15,
-              processedCount: totalProcessed,
-              insertedCount: totalInserted,
-              duplicateCount: totalDuplicates,
-              errorCount: totalErrors,
-              message: `Checking new listens... (${totalInserted} new)`,
-            });
-
-            if (page.rawCount < 500 || page.oldestTs === null || page.oldestTs <= minTs) {
-              break;
-            }
-            forwardMaxTs = page.oldestTs;
-            await paceRateLimit(page.rateLimitRemaining, page.rateLimitResetIn);
-          }
-        }
-
-        // 2. Initial fetch OR backward pagination pass (< oldestTs)
-        const shouldPaginateBackward =
-          checkpoint.newestTs === null ||
-          ((mode === 'smart' || mode === 'older_batch' || mode === 'full_history') &&
-            !checkpoint.historyExhausted);
-
-        if (shouldPaginateBackward) {
-          let cursorMaxTs: number | undefined = checkpoint.oldestTs ?? undefined;
-          let pagesFetched = 0;
-
-          while (pagesFetched < maxPages) {
-            pagesFetched++;
-            const page = await fetchListenBrainzListens(username, {
-              count: pageSize,
-              maxTs: cursorMaxTs,
-            });
-
-            if (page.rawCount === 0) {
-              checkpoint = store.updateSyncCheckpoint(username, {
-                historyExhausted: true,
-              });
-              break;
-            }
-
-            const nextNewest =
-              checkpoint.newestTs === null
-                ? page.newestTs
-                : page.newestTs !== null
-                ? Math.max(checkpoint.newestTs, page.newestTs)
-                : checkpoint.newestTs;
-
-            const nextOldest =
-              checkpoint.oldestTs === null
-                ? page.oldestTs
-                : page.oldestTs !== null
-                ? Math.min(checkpoint.oldestTs, page.oldestTs)
-                : checkpoint.oldestTs;
-
-            const reachedEnd = page.rawCount < pageSize || page.oldestTs === null;
-
-            const resBatch = await store.ingestScrobbleBatchAsync(
-              page.listens,
-              {
-                provider: 'listenbrainz',
-                accountKey: username,
-                newestTs: nextNewest,
-                oldestTs: nextOldest,
-                historyExhausted: reachedEnd,
-              },
-              'listenbrainz_backward_sync'
-            );
-
-            totalProcessed += page.listens.length;
-            totalInserted += resBatch.inserted;
-            totalDuplicates += resBatch.duplicates;
-            totalErrors += resBatch.errors;
-            checkpoint = store.getSyncCheckpoint(username);
-
-            const progressPct = reachedEnd
-              ? 95
-              : Math.min(95, Math.round(15 + (pagesFetched / maxPages) * 80));
-
-            await store.updateJobAsync(job.id, {
-              progress: progressPct,
-              processedCount: totalProcessed,
-              insertedCount: totalInserted,
-              duplicateCount: totalDuplicates,
-              errorCount: totalErrors,
-              message: `Page ${pagesFetched}/${maxPages}: ${totalInserted} new scrobbles ingested...`,
-            });
-
-            if (reachedEnd || page.oldestTs === null || (cursorMaxTs !== undefined && page.oldestTs >= cursorMaxTs)) {
-              break;
-            }
-
-            cursorMaxTs = page.oldestTs;
-            await paceRateLimit(page.rateLimitRemaining, page.rateLimitResetIn);
-          }
-        }
-
-        // 3. Fast bulk dimension enrichment (Release Year, Genre, Area) for newly synced MBIDs
-        const mbidsToEnrich = Array.from(
-          new Set(
-            store
-              .getNormalizedScrobbles()
-              .filter(
-                (s) =>
-                  s.recordingMbid &&
-                  (!s.releaseYear || !s.mainGenre || !s.area)
-              )
-              .map((s) => s.recordingMbid!)
-              .slice(0, 250)
-          )
-        );
-        if (mbidsToEnrich.length > 0) {
-          await store.updateJobAsync(job.id, {
-            progress: 92,
-            message: `Enriching release year, genre & area for ${mbidsToEnrich.length} recordings...`,
-          });
-          const metaMap = await fetchListenBrainzMetadataBatch(mbidsToEnrich);
-          await store.applyBulkRecordingMetadataAsync(metaMap);
-        }
-
-        // 4. Fetch artist artwork from TheAudioDB for top un-checked artists
-        const artistPlayCounts = new Map<string, number>();
-        for (const s of store.getNormalizedScrobbles()) {
-          if (s.artistId) artistPlayCounts.set(s.artistId, (artistPlayCounts.get(s.artistId) ?? 0) + 1);
-        }
-        const artistsForArtwork = store
-          .getArtists()
-          .filter((a) => !a.imageCheckedAt && !a.imageWideUrl && !a.imageUrl)
-          .sort((a, b) => (artistPlayCounts.get(b.id) ?? 0) - (artistPlayCounts.get(a.id) ?? 0))
-          .slice(0, 5);
-        if (artistsForArtwork.length > 0) {
-          await store.updateJobAsync(job.id, {
-            progress: 97,
-            message: `Fetching artist cover art via TheAudioDB (${artistsForArtwork.length} artists)...`,
-          });
-          for (const artist of artistsForArtwork) {
-            const art = await lookupTheAudioDbArtistImage(artist.name, artist.mbid);
-            await store.updateArtistArtworkAsync(artist.id, {
-              imageUrl: art.imageUrl,
-              imageWideUrl: art.imageWideUrl,
-              mbid: art.artistMbid,
-            });
-          }
-        }
-
-        const now = new Date().toISOString();
-        await store.updateSettingsAsync({ lastSyncAt: now });
-
-        const historyNote = checkpoint.historyExhausted
-          ? 'History complete.'
-          : 'More older history available.';
+        const result = await runScrobbleSync(store, {
+          username,
+          mode,
+          pageSize,
+          maxPages,
+          jobId: job.id,
+          onPage: (p) => {
+            latest = {
+              processed: p.processed,
+              inserted: p.inserted,
+              duplicates: p.duplicates,
+              errors: p.errors,
+            };
+          },
+        });
 
         await store.updateJobAsync(job.id, {
           status: 'completed',
           progress: 100,
-          processedCount: totalProcessed,
-          insertedCount: totalInserted,
-          duplicateCount: totalDuplicates,
-          errorCount: totalErrors,
-          message:
-            totalProcessed === 0
-              ? `Up to date for ${username} (0 new listens). ${historyNote}`
-              : `Synced ${totalProcessed} listens (${totalInserted} new, ${totalDuplicates} duplicates skipped). ${historyNote}`,
-          completedAt: now,
+          processedCount: result.totalProcessed,
+          insertedCount: result.totalInserted,
+          duplicateCount: result.totalDuplicates,
+          errorCount: result.totalErrors,
+          message: result.message,
+          completedAt: result.completedAt,
         });
       } catch (err) {
         await store.updateJobAsync(job.id, {
           status: 'failed',
           progress: 100,
-          processedCount: totalProcessed,
-          insertedCount: totalInserted,
-          duplicateCount: totalDuplicates,
-          errorCount: totalErrors + 1,
+          processedCount: latest.processed,
+          insertedCount: latest.inserted,
+          duplicateCount: latest.duplicates,
+          errorCount: latest.errors + 1,
           message: err instanceof Error ? err.message : 'ListenBrainz sync failed.',
           completedAt: new Date().toISOString(),
         });
@@ -572,147 +326,74 @@ app.post('/api/v1/scrobbles/import', async (req, res) => {
   }
 });
 
-// Bulk ListenBrainz + MusicBrainz + TheAudioDB metadata, dimension & artwork enrichment
+// Metadata enrichment endpoint: shares the persistent enrichment_jobs queue and bounded worker
+// with the independent metadata-enrichment automation (no second enrichment implementation).
 app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
   try {
     await store.ensureInitialized();
-    const allNorm = store.getNormalizedScrobbles();
-    const bulkMbids = Array.from(
-      new Set(
-        allNorm
-          .filter((s) => s.recordingMbid && (!s.releaseYear || !s.mainGenre || !s.area))
-          .map((s) => s.recordingMbid!)
-      )
-    ).slice(0, 500);
-
-    const pendingFallback = allNorm
-      .filter(
-        (s) =>
-          s.metadataStatus === 'Pending' ||
-          (!s.recordingMbid && (!s.releaseYear || !s.mainGenre || !s.area))
-      )
-      .slice(0, 8);
-
-    const artistPlayCounts = new Map<string, number>();
-    const albumPlayCounts = new Map<string, number>();
-    for (const s of allNorm) {
-      if (s.artistId) artistPlayCounts.set(s.artistId, (artistPlayCounts.get(s.artistId) ?? 0) + 1);
-      if (s.albumId) albumPlayCounts.set(s.albumId, (albumPlayCounts.get(s.albumId) ?? 0) + 1);
+    if (!store.isEnrichmentQueueReady()) {
+      return res.status(503).json({
+        error:
+          'Metadata enrichment requires an initialized Neon PostgreSQL connection with the persistent enrichment queue.',
+      });
     }
-    const artistsMap = new Map(store.getArtists().map((a) => [a.id, a]));
 
-    const artistsForArtwork = store
-      .getArtists()
-      .filter((a) => !a.imageCheckedAt && !a.imageWideUrl && !a.imageUrl)
-      .sort((a, b) => (artistPlayCounts.get(b.id) ?? 0) - (artistPlayCounts.get(a.id) ?? 0))
-      .slice(0, 10);
-
-    const albumsForArtwork = store
-      .getAlbums()
-      .filter((al) => !al.coverArtUrl && !al.coverArtCheckedAt && !al.mbid)
-      .sort((a, b) => (albumPlayCounts.get(b.id) ?? 0) - (albumPlayCounts.get(a.id) ?? 0))
-      .slice(0, 5);
-
-    const totalWork =
-      bulkMbids.length +
-      pendingFallback.length +
-      artistsForArtwork.length +
-      albumsForArtwork.length;
     const job = await store.createJobAsync(
       'metadata_enrichment',
-      totalWork === 0
-        ? 'All scrobbles already have metadata, dimensions, and artwork populated.'
-        : `Enriching ${bulkMbids.length} mapped recordings, ${pendingFallback.length} MusicBrainz fallbacks, and ${artistsForArtwork.length + albumsForArtwork.length} TheAudioDB artworks...`
+      'Seeding enrichment backlog and processing queued metadata & artwork jobs...'
     );
 
-    if (totalWork === 0) {
-      await store.updateJobAsync(job.id, {
-        status: 'completed',
-        progress: 100,
-        completedAt: new Date().toISOString(),
-      });
-      return res.json({ job: store.getJob(job.id) });
-    }
-
     (async () => {
-      let enriched = 0;
-      let errors = 0;
-      const hasArtworkWork = artistsForArtwork.length + albumsForArtwork.length > 0;
-      const maxNonArtPct = hasArtworkWork ? 75 : 99;
-
+      let settled = false;
       try {
-        if (bulkMbids.length > 0) {
-          const metaMap = await fetchListenBrainzMetadataBatch(bulkMbids);
-          const applied = await store.applyBulkRecordingMetadataAsync(metaMap);
-          enriched += applied;
+        const cycle = await store.runEnrichmentCycle({
+          worker: {
+            onProgress: (summary) => {
+              if (settled) return;
+              const applied = summary.completed + summary.unavailable;
+              const errors = summary.deadLettered + summary.lostClaims;
+              return store.updateJobAsync(job.id, {
+                progress: Math.min(95, summary.claimed * 3),
+                processedCount: summary.claimed,
+                insertedCount: applied,
+                errorCount: errors,
+                message: `Processing enrichment queue (${summary.claimed} claimed, ${applied} applied, ${summary.deadLettered} dead-lettered)...`,
+              }).then(() => undefined);
+            },
+          },
+        });
+
+        if (!cycle) {
           await store.updateJobAsync(job.id, {
-            progress: pendingFallback.length > 0 ? Math.round(maxNonArtPct * 0.5) : maxNonArtPct,
-            processedCount: bulkMbids.length,
-            insertedCount: enriched,
-            message: `Resolved dimensions for ${metaMap.size} recordings across ${applied} scrobbles...`,
+            status: 'failed',
+            progress: 100,
+            message: 'Persistent enrichment queue is unavailable.',
+            completedAt: new Date().toISOString(),
           });
+          return;
         }
 
-        for (let i = 0; i < pendingFallback.length; i++) {
-          const s = pendingFallback[i];
-          const result = await lookupMusicBrainzRecording(s);
-          await store.updateScrobbleMetadataAsync(s.id, result);
-          if (result.metadataStatus === 'Error') errors++;
-          else enriched++;
-          const base = bulkMbids.length > 0 ? Math.round(maxNonArtPct * 0.5) : 0;
-          const span = maxNonArtPct - base;
-          await store.updateJobAsync(job.id, {
-            progress: Math.min(maxNonArtPct, Math.round(base + ((i + 1) / pendingFallback.length) * span)),
-            processedCount: bulkMbids.length + i + 1,
-            insertedCount: enriched,
-            errorCount: errors,
-          });
-          if (i < pendingFallback.length - 1) {
-            await new Promise((r) => setTimeout(r, 1100));
-          }
-        }
-
-        const artworkTotal = artistsForArtwork.length + albumsForArtwork.length;
-        if (artworkTotal > 0) {
-          let artDone = 0;
-          const basePct = bulkMbids.length + pendingFallback.length > 0 ? maxNonArtPct : 10;
-          for (const artist of artistsForArtwork) {
-            const art = await lookupTheAudioDbArtistImage(artist.name, artist.mbid);
-            await store.updateArtistArtworkAsync(artist.id, {
-              imageUrl: art.imageUrl,
-              imageWideUrl: art.imageWideUrl,
-              mbid: art.artistMbid,
-            });
-            if (art.found) enriched++;
-            artDone++;
-            await store.updateJobAsync(job.id, {
-              progress: Math.min(99, Math.round(basePct + (artDone / artworkTotal) * (99 - basePct))),
-              processedCount: bulkMbids.length + pendingFallback.length + artDone,
-              insertedCount: enriched,
-              message: `Fetched artist artwork via TheAudioDB (${artDone}/${artworkTotal})...`,
-            });
-          }
-          for (const album of albumsForArtwork) {
-            const artistName = (album.artistId ? artistsMap.get(album.artistId)?.name : '') || '';
-            if (artistName) {
-              const albumArt = await lookupTheAudioDbAlbumCover(artistName, album.title);
-              await store.updateAlbumArtworkAsync(album.id, artistName, { coverArtUrl: albumArt.coverArtUrl });
-              if (albumArt.found) enriched++;
-            }
-            artDone++;
-            await store.updateJobAsync(job.id, {
-              progress: Math.min(99, Math.round(basePct + (artDone / artworkTotal) * (99 - basePct))),
-              processedCount: bulkMbids.length + pendingFallback.length + artDone,
-              insertedCount: enriched,
-              message: `Fetched album cover fallback via TheAudioDB (${artDone}/${artworkTotal})...`,
-            });
-          }
-        }
+        settled = true;
+        const { seed, worker } = cycle;
+        const applied = worker.completed + worker.unavailable;
+        const errors =
+          worker.deadLettered +
+          worker.lostClaims +
+          worker.errors.filter((e) => e.code === 'state_update_failed').length;
+        const seedNote = seed
+          ? ` Backlog scan seeded ${seed.jobsEnqueued} job(s) across ${seed.batchesScanned} batch(es) (${seed.stoppedReason}).`
+          : '';
 
         await store.updateJobAsync(job.id, {
           status: 'completed',
           progress: 100,
-          message: `Enrichment finished (${enriched} updates applied, ${errors} error).`,
+          processedCount: worker.claimed,
+          insertedCount: applied,
+          errorCount: errors,
+          message:
+            `Enrichment run finished: ${worker.completed} available, ${worker.unavailable} unavailable, ` +
+            `${worker.retried} retried, ${worker.deadLettered} dead-lettered, ${worker.deferred} deferred ` +
+            `(stopped: ${worker.stoppedReason}).${seedNote}`,
           completedAt: new Date().toISOString(),
         });
       } catch (err) {

@@ -28,9 +28,16 @@ import {
   EntityResolutionService,
   NormalizationService,
   RawIngestionService,
+  runEnrichmentWorker,
+  seedEnrichmentBacklog,
+  type EnrichmentBacklogSeedOptions,
+  type EnrichmentBacklogSeedSummary,
+  type EnrichmentProviderFetchers,
+  type EnrichmentWorkerSummary,
   type NormalizationOverrideHint,
   type NormalizationRunResult,
   type RawBatchCheckpointAdvance,
+  type RunEnrichmentWorkerOptions,
 } from '../db/services/index.ts';
 import { TransactionManager } from '../db/transaction.ts';
 import type {
@@ -589,6 +596,50 @@ export class NeonPersistenceGateway {
     return ok;
   }
 
+  /**
+   * Bounded, idempotent backlog seeding into the persistent enrichment_jobs queue.
+   * Never resets dead-lettered jobs and never ties work to the latest sync timestamp.
+   */
+  public async seedEnrichmentBacklog(
+    options: EnrichmentBacklogSeedOptions = {}
+  ): Promise<EnrichmentBacklogSeedSummary> {
+    const summary = await seedEnrichmentBacklog(this.connection, options);
+    if (summary.jobsEnqueued > 0) this.lastWriteAt = new Date().toISOString();
+    return summary;
+  }
+
+  /**
+   * Runs the bounded enrichment queue worker using the same service/queue logic as the
+   * scheduled automation. Jobs are claimed with FOR UPDATE SKIP LOCKED and lease recovery.
+   */
+  public async runEnrichmentWorker(
+    options: Omit<RunEnrichmentWorkerOptions, 'connection' | 'service'> = {}
+  ): Promise<EnrichmentWorkerSummary> {
+    const summary = await runEnrichmentWorker({
+      ...options,
+      connection: this.connection,
+      service: this.enrichmentService,
+    });
+    if (summary.claimed > 0) this.lastWriteAt = new Date().toISOString();
+    return summary;
+  }
+
+  /** Explicit requeue of one dead-lettered/failed/completed job (attempts reset to 0). */
+  public async requeueEnrichmentJob(jobId: string) {
+    const row = await this.enrichmentService.requeueJob(jobId);
+    if (row) this.lastWriteAt = new Date().toISOString();
+    return row;
+  }
+
+  /** Explicit, bounded requeue of dead-lettered jobs. Never invoked implicitly by cron. */
+  public async requeueDeadLetterEnrichmentJobs(
+    filter: { limit?: number; entityType?: 'track' | 'album' | 'artist'; targetProvider?: string } = {}
+  ): Promise<string[]> {
+    const ids = await this.enrichmentService.requeueDeadLetter(filter);
+    if (ids.length > 0) this.lastWriteAt = new Date().toISOString();
+    return ids;
+  }
+
   public async createSyncJob(type: SyncJob['type'], message: string): Promise<SyncJob> {
     const row = await this.syncRepo.createSyncJob(this.connection, { type, message });
     this.lastWriteAt = new Date().toISOString();
@@ -652,5 +703,9 @@ export class NeonPersistenceGateway {
       this.appRepo.saveBookletWithRevision(tx, doc)
     );
     this.lastWriteAt = new Date().toISOString();
+  }
+
+  public async close(): Promise<void> {
+    await this.connection.close();
   }
 }

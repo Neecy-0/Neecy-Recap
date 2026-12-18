@@ -25,6 +25,12 @@ import {
   type BatchIngestItem,
 } from './neonPersistenceGateway.ts';
 import type { RawBatchCheckpointAdvance } from '../db/services/rawIngestionService.ts';
+import type {
+  EnrichmentBacklogSeedOptions,
+  EnrichmentBacklogSeedSummary,
+  EnrichmentWorkerSummary,
+  RunEnrichmentWorkerOptions,
+} from '../db/services/index.ts';
 
 interface PersistedSnapshot {
   rawScrobbles: RawScrobble[];
@@ -1169,6 +1175,60 @@ export class PersistenceStore {
     if (this.neonGateway.isConnected()) {
       await this.neonGateway.saveBooklet(doc);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Independent metadata enrichment automation (persistent enrichment_jobs queue)
+  // -------------------------------------------------------------------------
+
+  /** True only when the persistent relational queue is initialized and connected. */
+  public isEnrichmentQueueReady(): boolean {
+    return this.neonGateway.isConnected();
+  }
+
+  /**
+   * Runs one bounded metadata enrichment cycle: idempotent backlog seeding followed by the
+   * bounded queue worker. Shared by the enrich endpoint and scripts/metadata-enrichment.ts.
+   * Returns null when no relational connection is available (local fallback mode).
+   */
+  public async runEnrichmentCycle(
+    options: {
+      skipSeed?: boolean;
+      seed?: EnrichmentBacklogSeedOptions;
+      worker?: Omit<RunEnrichmentWorkerOptions, 'connection' | 'service'>;
+    } = {}
+  ): Promise<{ seed: EnrichmentBacklogSeedSummary | null; worker: EnrichmentWorkerSummary } | null> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (!this.neonGateway.isConnected()) return null;
+    const seed = options.skipSeed
+      ? null
+      : await this.neonGateway.seedEnrichmentBacklog(options.seed ?? {});
+    const worker = await this.neonGateway.runEnrichmentWorker(options.worker ?? {});
+    return { seed, worker };
+  }
+
+  /** Explicit requeue of dead-lettered jobs; never invoked implicitly by scheduled runs. */
+  public async requeueDeadLetterEnrichment(
+    filter: { limit?: number; entityType?: 'track' | 'album' | 'artist'; targetProvider?: string } = {}
+  ): Promise<string[]> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (!this.neonGateway.isConnected()) return [];
+    return this.neonGateway.requeueDeadLetterEnrichmentJobs(filter);
+  }
+
+  /** Explicit requeue of a single dead-lettered/failed/completed job. */
+  public async requeueEnrichmentJob(jobId: string): Promise<boolean> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (!this.neonGateway.isConnected()) return false;
+    const row = await this.neonGateway.requeueEnrichmentJob(jobId);
+    return row !== null;
+  }
+
+  public async close(): Promise<void> {
+    await this.neonGateway.close();
   }
 }
 

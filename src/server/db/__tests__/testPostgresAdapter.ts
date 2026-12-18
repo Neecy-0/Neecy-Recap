@@ -803,6 +803,12 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     // External Entity IDs
+    if (clean.includes('FROM external_entity_ids') && clean.includes('ANY($1::uuid[])')) {
+      this.assertTableExists(state, 'external_entity_ids');
+      const ids = new Set((params[0] as string[]) ?? []);
+      const rows = state.externalEntityIds.filter((e) => ids.has(e.entity_uuid));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
     if (clean.includes('SELECT entity_uuid') && clean.includes('FROM external_entity_ids')) {
       this.assertTableExists(state, 'external_entity_ids');
       const [provider, entityType, externalId] = params as [string, string, string];
@@ -1119,6 +1125,24 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       this.assertTableExists(state, 'tracks');
       const rows = [...state.tracks].sort((a, b) => a.title.localeCompare(b.title));
       return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.startsWith('UPDATE tracks') && clean.includes('metadata_status')) {
+      this.assertTableExists(state, 'tracks');
+      const isAvailableLiteral = clean.includes(`metadata_status = 'Available'`);
+      const trackId = params[0] as string;
+      const t = state.tracks.find((x) => x.id === trackId);
+      if (!t) return { rows: [] as T[], rowCount: 0 };
+      if (isAvailableLiteral) {
+        t.metadata_status = 'Available';
+      } else {
+        // `SET metadata_status = $2 ... WHERE id = $1 AND metadata_status <> 'Available'`
+        const status = params[1] as TrackRow['metadata_status'];
+        if (t.metadata_status === 'Available') {
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        t.metadata_status = status;
+      }
+      return { rows: [] as T[], rowCount: 1 };
     }
     if (clean.includes('INSERT INTO tracks')) {
       this.assertTableExists(state, 'tracks');
@@ -1686,12 +1710,140 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       state.normalizedScrobbles.push(row);
       return { rows: [row] as unknown as T[], rowCount: 1 };
     }
+    if (
+      clean.includes('FROM normalized_scrobbles n') &&
+      clean.includes('LEFT JOIN artists a ON a.id = n.artist_id') &&
+      clean.includes('NOT EXISTS')
+    ) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      this.assertTableExists(state, 'enrichment_jobs');
+      const [cursor, limit] = params as [string, number];
+      const artistById = new Map(state.artists.map((a) => [a.id, a]));
+      const hasJob = (entityType: string, entityId: string, providers: string[]) =>
+        state.enrichmentJobs.some(
+          (j) =>
+            j.entity_type === entityType &&
+            j.entity_id === entityId &&
+            providers.includes(j.target_provider)
+        );
+      const rows = state.normalizedScrobbles
+        .filter((n) => String(n.id) > String(cursor))
+        .filter((n) => {
+          if (n.track_id) {
+            const needsTrack =
+              n.metadata_status === 'Pending' ||
+              n.release_year === null ||
+              n.main_genre_name === null ||
+              n.area_name === null;
+            if (needsTrack && !hasJob('track', n.track_id, ['listenbrainz', 'musicbrainz'])) return true;
+          }
+          if (n.album_id && n.cover_art_url === null) {
+            if (!hasJob('album', n.album_id, ['musicbrainz', 'theaudiodb'])) return true;
+          }
+          if (n.artist_id) {
+            const a = artistById.get(n.artist_id);
+            if (a && a.image_url === null && a.image_wide_url === null) {
+              if (!hasJob('artist', n.artist_id, ['theaudiodb'])) return true;
+            }
+          }
+          return false;
+        })
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+        .slice(0, limit)
+        .map((n) => ({
+          id: n.id,
+          artist_id: n.artist_id,
+          album_id: n.album_id,
+          track_id: n.track_id,
+          metadata_status: n.metadata_status,
+          release_year: n.release_year,
+          main_genre_name: n.main_genre_name,
+          area_name: n.area_name,
+          cover_art_url: n.cover_art_url,
+        }));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT * FROM normalized_scrobbles WHERE track_id = $1')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const rows = state.normalizedScrobbles
+        .filter((n) => n.track_id === params[0])
+        .sort((a, b) => new Date(b.listened_at_utc).getTime() - new Date(a.listened_at_utc).getTime())
+        .slice(0, 1);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
     if (clean.includes('SELECT * FROM normalized_scrobbles ORDER BY listened_at_utc DESC')) {
       this.assertTableExists(state, 'normalized_scrobbles');
       const rows = [...state.normalizedScrobbles].sort(
         (a, b) => new Date(b.listened_at_utc).getTime() - new Date(a.listened_at_utc).getTime()
       );
       return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (
+      clean.includes('UPDATE normalized_scrobbles') &&
+      clean.includes('WHERE track_id = $1') &&
+      clean.includes("metadata_status <> 'Available'")
+    ) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const [trackId, status] = params as [string, NormalizedScrobbleRow['metadata_status']];
+      let count = 0;
+      for (const n of state.normalizedScrobbles) {
+        if (n.track_id !== trackId) continue;
+        if (n.metadata_status === 'Available') continue;
+        n.metadata_status = status;
+        n.updated_at = new Date().toISOString();
+        count++;
+      }
+      return { rows: [] as T[], rowCount: count };
+    }
+    if (
+      clean.includes('UPDATE normalized_scrobbles') &&
+      clean.includes('WHERE track_id = $1') &&
+      clean.includes('jsonb_array_length($10::jsonb) > 0')
+    ) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const [
+        trackId,
+        status,
+        releaseYear,
+        areaId,
+        areaName,
+        mainGenreId,
+        mainGenreName,
+        subGenreId,
+        subGenreName,
+        tagsJson,
+        coverArtUrl,
+      ] = params as [
+        string,
+        NormalizedScrobbleRow['metadata_status'],
+        number | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string | null
+      ];
+      const tags = JSON.parse(tagsJson) as string[];
+      let count = 0;
+      for (const n of state.normalizedScrobbles) {
+        if (n.track_id !== trackId) continue;
+        n.metadata_status = status;
+        if (releaseYear !== null) n.release_year = releaseYear;
+        if (areaId !== null) n.area_id = areaId;
+        if (areaName !== null) n.area_name = areaName;
+        if (mainGenreId !== null) n.main_genre_id = mainGenreId;
+        if (mainGenreName !== null) n.main_genre_name = mainGenreName;
+        if (subGenreId !== null) n.sub_genre_id = subGenreId;
+        if (subGenreName !== null) n.sub_genre_name = subGenreName;
+        if (tags.length > 0) n.tags = tags;
+        if (coverArtUrl !== null) n.cover_art_url = coverArtUrl;
+        n.updated_at = new Date().toISOString();
+        count++;
+      }
+      return { rows: [] as T[], rowCount: count };
     }
     if (clean.includes('UPDATE normalized_scrobbles') && clean.includes('WHERE track_id = $1')) {
       this.assertTableExists(state, 'normalized_scrobbles');
@@ -1829,10 +1981,11 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
     if (clean.includes('FROM entity_metadata') && clean.includes('WHERE entity_type = $1')) {
       this.assertTableExists(state, 'entity_metadata');
+      // Returns ALL provider rows for the entity (priority/status protection needs the full set).
       const rows = state.entityMetadata
         .filter((e) => e.entity_type === params[0] && e.entity_id === params[1])
         .sort((a, b) => b.priority_score - a.priority_score);
-      return { rows: rows.slice(0, 1) as unknown as T[], rowCount: rows.length ? 1 : 0 };
+      return { rows: rows as unknown as T[], rowCount: rows.length };
     }
     if (clean.includes('INSERT INTO entity_metadata')) {
       this.assertTableExists(state, 'entity_metadata');
@@ -2130,6 +2283,22 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       state.enrichmentJobs.push(row);
       return { rows: [row] as unknown as T[], rowCount: 1 };
     }
+    if (
+      clean.includes('FROM enrichment_jobs') &&
+      clean.includes('WHERE entity_id = ANY($1::uuid[])')
+    ) {
+      this.assertTableExists(state, 'enrichment_jobs');
+      const ids = new Set((params[0] as string[]) ?? []);
+      const rows = state.enrichmentJobs
+        .filter((j) => ids.has(j.entity_id))
+        .map((j) => ({
+          entity_type: j.entity_type,
+          entity_id: j.entity_id,
+          target_provider: j.target_provider,
+          status: j.status,
+        }));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
     if (clean.includes('FROM enrichment_jobs') && clean.includes('FOR UPDATE SKIP LOCKED')) {
       this.assertTableExists(state, 'enrichment_jobs');
       if (this.beforeClaimHook) {
@@ -2145,8 +2314,7 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
           }
           if (
             j.status === 'claimed' &&
-            j.lease_expires_at &&
-            new Date(j.lease_expires_at).getTime() < nowMs
+            (!j.lease_expires_at || new Date(j.lease_expires_at).getTime() < nowMs)
           ) {
             return true;
           }
@@ -2181,23 +2349,65 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         string | null
       ];
       const isSucceeded = clean.includes(`'succeeded'`);
+      const isUnavailable = clean.includes(`'unavailable'`);
+      const attemptStatus = isSucceeded ? 'succeeded' : isUnavailable ? 'unavailable' : 'failed';
       const now = new Date().toISOString();
       state.enrichmentAttempts.push({
         id,
         enrichment_job_id: jobId,
         attempt_number: attemptNumber,
         worker_id: workerId,
-        status: isSucceeded ? 'succeeded' : 'failed',
-        provider_response: isSucceeded && payloadJson ? JSON.parse(payloadJson) : null,
-        error_details: !isSucceeded && payloadJson ? JSON.parse(payloadJson) : null,
+        status: attemptStatus,
+        provider_response: (isSucceeded || isUnavailable) && payloadJson ? JSON.parse(payloadJson) : null,
+        error_details: !isSucceeded && !isUnavailable && payloadJson ? JSON.parse(payloadJson) : null,
         started_at: now,
         finished_at: now,
       });
       return { rows: [] as T[], rowCount: 1 };
     }
-    if (clean.startsWith('UPDATE enrichment_jobs') && clean.includes(`status = 'completed'`)) {
-      const [jobId, attempts] = params as [string, number];
+    if (
+      clean.startsWith('UPDATE enrichment_jobs') &&
+      clean.includes('SET lease_expires_at = NOW() + make_interval(secs => $3)')
+    ) {
+      // Lease renewal: only while the caller owns an active (unexpired) claim.
+      const [jobId, workerId, leaseSeconds] = params as [string, string, number];
       const j = state.enrichmentJobs.find((x) => x.id === jobId);
+      const nowMs = Date.now();
+      if (
+        !j ||
+        j.status !== 'claimed' ||
+        j.claimed_by !== workerId ||
+        !j.lease_expires_at ||
+        new Date(j.lease_expires_at).getTime() <= nowMs
+      ) {
+        return { rows: [] as T[], rowCount: 0 };
+      }
+      j.lease_expires_at = new Date(nowMs + leaseSeconds * 1000).toISOString();
+      j.updated_at = new Date(nowMs).toISOString();
+      return { rows: [{ id: j.id }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE enrichment_jobs') && clean.includes(`status = 'completed'`)) {
+      const j = state.enrichmentJobs.find((x) => x.id === params[0]);
+      if (clean.includes('AND claimed_by = $2')) {
+        const [, workerId, attemptNumber] = params as [string, string, number];
+        if (
+          !j ||
+          j.status !== 'claimed' ||
+          j.claimed_by !== workerId ||
+          !j.lease_expires_at ||
+          new Date(j.lease_expires_at).getTime() <= Date.now()
+        ) {
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        j.status = 'completed';
+        j.attempts = attemptNumber;
+        j.claimed_by = null;
+        j.lease_expires_at = null;
+        j.last_error = null;
+        j.updated_at = new Date().toISOString();
+        return { rows: [{ id: j.id }] as unknown as T[], rowCount: 1 };
+      }
+      const [, attempts] = params as [string, number];
       if (j) {
         j.status = 'completed';
         j.attempts = attempts;
@@ -2208,25 +2418,90 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       }
       return { rows: [] as T[], rowCount: j ? 1 : 0 };
     }
+    if (
+      clean.startsWith('UPDATE enrichment_jobs') &&
+      clean.includes("status IN ('dead_letter', 'failed', 'completed')")
+    ) {
+      const j = state.enrichmentJobs.find((x) => x.id === params[0]);
+      if (!j || !['dead_letter', 'failed', 'completed'].includes(j.status)) {
+        return { rows: [] as T[], rowCount: 0 };
+      }
+      j.status = 'queued';
+      j.attempts = 0;
+      j.next_run_at = new Date().toISOString();
+      j.claimed_by = null;
+      j.claimed_at = null;
+      j.lease_expires_at = null;
+      j.last_error = null;
+      j.updated_at = new Date().toISOString();
+      return { rows: [j] as unknown as T[], rowCount: 1 };
+    }
+    if (
+      clean.startsWith('UPDATE enrichment_jobs') &&
+      clean.includes(`status = 'dead_letter'`) &&
+      clean.includes('WHERE id IN')
+    ) {
+      const [limit, entityType, targetProvider] = params as [number, string | null, string | null];
+      const candidates = state.enrichmentJobs
+        .filter(
+          (j) =>
+            j.status === 'dead_letter' &&
+            (entityType === null || j.entity_type === entityType) &&
+            (targetProvider === null || j.target_provider === targetProvider)
+        )
+        .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+        .slice(0, limit);
+      const now = new Date().toISOString();
+      for (const j of candidates) {
+        j.status = 'queued';
+        j.attempts = 0;
+        j.next_run_at = now;
+        j.claimed_by = null;
+        j.claimed_at = null;
+        j.lease_expires_at = null;
+        j.last_error = null;
+        j.updated_at = now;
+      }
+      return {
+        rows: candidates.map((j) => ({ id: j.id })) as unknown as T[],
+        rowCount: candidates.length,
+      };
+    }
     if (clean.startsWith('UPDATE enrichment_jobs') && clean.includes('next_run_at')) {
-      const [jobId, status, attempts, backoffSeconds, errorJson] = params as [
+      const j = state.enrichmentJobs.find((x) => x.id === params[0]);
+      const hasOwnerGuard = clean.includes('AND claimed_by = $6');
+      const [jobId, status, attempts, backoffSeconds, errorJson, workerId] = params as [
         string,
         EnrichmentJobRow['status'],
         number,
         number,
-        string
+        string,
+        string | undefined
       ];
-      const j = state.enrichmentJobs.find((x) => x.id === jobId);
+      if (
+        hasOwnerGuard &&
+        (!j ||
+          j.status !== 'claimed' ||
+          j.claimed_by !== workerId ||
+          !j.lease_expires_at ||
+          new Date(j.lease_expires_at).getTime() <= Date.now())
+      ) {
+        return { rows: [] as T[], rowCount: 0 };
+      }
       if (j) {
         j.status = status;
         j.attempts = attempts;
         j.next_run_at = new Date(Date.now() + backoffSeconds * 1000).toISOString();
         j.claimed_by = null;
+        j.claimed_at = null;
         j.lease_expires_at = null;
         j.last_error = JSON.parse(errorJson);
         j.updated_at = new Date().toISOString();
       }
-      return { rows: [] as T[], rowCount: j ? 1 : 0 };
+      return {
+        rows: (hasOwnerGuard ? (j ? [{ id: jobId }] : []) : []) as unknown as T[],
+        rowCount: j ? 1 : 0,
+      };
     }
 
     // App settings

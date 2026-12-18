@@ -1,6 +1,12 @@
 import type { MetadataStatus } from '../../shared/types.ts';
 import { deriveMainAndSubGenre, type RawGenreTag } from '../domain/genreClassifier.ts';
 import { lookupCoverArt } from './musicbrainz.ts';
+import {
+  providerErrorForHttpStatus,
+  providerTimeoutSignal,
+  ProviderPermanentError,
+  ProviderTransientError,
+} from './providerErrors.ts';
 
 interface ListenBrainzListen {
   listened_at: number;
@@ -81,6 +87,7 @@ export async function fetchListenBrainzListens(
         Accept: 'application/json',
         'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
       },
+      signal: providerTimeoutSignal(),
     });
 
     if (response.status === 429) {
@@ -98,7 +105,9 @@ export async function fetchListenBrainzListens(
     }
 
     if (!response.ok) {
-      lastErr = new Error(`ListenBrainz API error (${response.status})`);
+      lastErr =
+        providerErrorForHttpStatus('ListenBrainz', response.status) ??
+        new Error(`ListenBrainz API error (${response.status})`);
       break;
     }
 
@@ -200,8 +209,25 @@ interface ListenBrainzBulkMetadataEntry {
   };
 }
 
+/** Runs an async mapper over items with a fixed concurrency bound (order-independent results). */
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      await worker(items[index]);
+    }
+  });
+  await Promise.all(runners);
+}
+
 export async function fetchListenBrainzMetadataBatch(
-  recordingMbids: string[]
+  recordingMbids: string[],
+  options: { throwOnTransient?: boolean } = {}
 ): Promise<Map<string, RecordingDimensionMetadata>> {
   const result = new Map<string, RecordingDimensionMetadata>();
   const uniqueMbids = Array.from(
@@ -224,13 +250,26 @@ export async function fetchListenBrainzMetadataBatch(
           Accept: 'application/json',
           'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
         },
+        signal: providerTimeoutSignal(),
       });
 
       if (response.status === 429) {
+        if (options.throwOnTransient) {
+          throw new ProviderTransientError('ListenBrainz metadata rate limited (429)', 429);
+        }
         await new Promise((r) => setTimeout(r, 2000));
         continue;
       }
-      if (!response.ok) continue;
+      if (!response.ok) {
+        // 404 = no metadata for this chunk (definitive "no data"); 401/403/400 are permanent
+        // configuration/request errors; 429/5xx/408 are retryable.
+        const classified = providerErrorForHttpStatus('ListenBrainz metadata', response.status);
+        if (classified) {
+          if (options.throwOnTransient) throw classified;
+          continue;
+        }
+        continue;
+      }
 
       const payload = (await response.json()) as Record<string, ListenBrainzBulkMetadataEntry>;
       const releaseMbidsToFetch = Array.from(
@@ -240,11 +279,20 @@ export async function fetchListenBrainzMetadataBatch(
             .filter((m): m is string => Boolean(m && /^[0-9a-f-]{36}$/i.test(m)))
         )
       );
+      // Cover Art Archive lookups are isolated per release and bounded in concurrency:
+      // a failing artwork request must not discard the recording metadata of the whole chunk
+      // (partial result isolation) and must not fail the jobs of the other recordings.
       const coverArtMap = new Map<string, string | null>();
-      for (const rMbid of releaseMbidsToFetch) {
-        const art = await lookupCoverArt(rMbid);
-        coverArtMap.set(rMbid, art);
-      }
+      await mapWithConcurrency(releaseMbidsToFetch, 4, async (rMbid) => {
+        try {
+          const art = await lookupCoverArt(rMbid, {
+            throwOnTransient: options.throwOnTransient === true,
+          });
+          coverArtMap.set(rMbid, art);
+        } catch {
+          coverArtMap.set(rMbid, null);
+        }
+      });
 
       for (const [recMbid, entry] of Object.entries(payload)) {
         if (!entry || typeof entry !== 'object') continue;
@@ -287,7 +335,14 @@ export async function fetchListenBrainzMetadataBatch(
           coverArtUrl,
         });
       }
-    } catch {
+    } catch (err) {
+      if (options.throwOnTransient) {
+        throw err instanceof ProviderTransientError || err instanceof ProviderPermanentError
+          ? err
+          : new ProviderTransientError(
+              err instanceof Error ? err.message : 'ListenBrainz metadata request failed'
+            );
+      }
       // Ignore single-chunk transient errors; remaining chunks still proceed
     }
 

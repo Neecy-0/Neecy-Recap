@@ -1,11 +1,49 @@
-import type { MetadataStatus } from '../../../shared/types.ts';
+import type { MetadataStatus, NormalizedScrobble } from '../../../shared/types.ts';
 import type { RecordingDimensionMetadata } from '../../integrations/listenbrainz.ts';
 import type { DatabaseConnection } from '../connection.ts';
 import { MetadataRepository } from '../repositories/metadataRepository.ts';
 import { MusicEntityRepository } from '../repositories/musicEntityRepository.ts';
 import { SyncRepository } from '../repositories/syncRepository.ts';
 import { TransactionManager } from '../transaction.ts';
-import type { DbQueryable, EnrichmentJobRow } from '../types.ts';
+import type {
+  AlbumRow,
+  ArtistRow,
+  DbQueryable,
+  EnrichmentJobRow,
+  NormalizedScrobbleRow,
+  TrackRow,
+} from '../types.ts';
+
+const UUID_LIKE_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuidLike(value: string | null | undefined): value is string {
+  return typeof value === 'string' && UUID_LIKE_PATTERN.test(value.trim());
+}
+
+export type EnrichmentEntityKind = 'track' | 'album' | 'artist';
+
+export interface TrackEnrichmentContext {
+  track: TrackRow;
+  artist: ArtistRow | null;
+  album: AlbumRow | null;
+  recordingMbid: string | null;
+  artistMbid: string | null;
+  releaseMbid: string | null;
+  representative: NormalizedScrobble;
+}
+
+export interface AlbumEnrichmentContext {
+  album: AlbumRow;
+  artist: ArtistRow | null;
+  releaseMbid: string | null;
+  artistMbid: string | null;
+}
+
+export interface ArtistEnrichmentContext {
+  artist: ArtistRow;
+  artistMbid: string | null;
+}
 
 export class EnrichmentService {
   private readonly txManager: TransactionManager;
@@ -100,6 +138,10 @@ export class EnrichmentService {
               ]
             );
             updatedCount += updateNorm.rowCount ?? 0;
+            await tx.query(
+              `UPDATE tracks SET metadata_status = 'Available', updated_at = NOW() WHERE id = $1;`,
+              [trackId]
+            );
           }
         }
 
@@ -348,6 +390,457 @@ export class EnrichmentService {
     });
   }
 
+  /**
+   * Applies a MusicBrainz name-based fallback lookup to EVERY normalized scrobble of a track
+   * (entity-level update) and links discovered MBIDs / provenance for track, artist and album.
+   */
+  public async applyTrackFallbackMetadata(
+    trackId: string,
+    patch: {
+      provider?: string;
+      metadataStatus: MetadataStatus;
+      recordingMbid?: string | null;
+      artistMbid?: string | null;
+      releaseMbid?: string | null;
+      releaseYear?: number | null;
+      area?: string | null;
+      mainGenre?: string | null;
+      subGenre?: string | null;
+      tags?: string[];
+      coverArtUrl?: string | null;
+    }
+  ): Promise<void> {
+    const provider = patch.provider ?? 'musicbrainz';
+    await this.txManager.withTransaction(async (tx) => {
+      const track = await this.entityRepo.getTrackById(tx, trackId);
+      if (!track) return;
+      const artist = track.artist_id
+        ? await this.entityRepo.getArtistById(tx, track.artist_id)
+        : null;
+      const album = track.album_id ? await this.entityRepo.getAlbumById(tx, track.album_id) : null;
+
+      const areaId = patch.area ? (await this.entityRepo.upsertArea(tx, patch.area)).id : null;
+      const mainGenreId = patch.mainGenre
+        ? (await this.entityRepo.upsertGenre(tx, patch.mainGenre, true, null)).id
+        : null;
+      const subGenreId = patch.subGenre
+        ? (await this.entityRepo.upsertGenre(tx, patch.subGenre, false, mainGenreId)).id
+        : null;
+
+      await tx.query(
+        `UPDATE normalized_scrobbles
+         SET metadata_status = $2,
+             release_year = COALESCE($3, release_year),
+             area_id = COALESCE($4, area_id),
+             area_name = COALESCE($5, area_name),
+             main_genre_id = COALESCE($6, main_genre_id),
+             main_genre_name = COALESCE($7, main_genre_name),
+             sub_genre_id = COALESCE($8, sub_genre_id),
+             sub_genre_name = COALESCE($9, sub_genre_name),
+             tags = CASE WHEN $10::jsonb IS NOT NULL AND jsonb_array_length($10::jsonb) > 0 THEN $10::jsonb ELSE tags END,
+             cover_art_url = COALESCE($11, cover_art_url),
+             updated_at = NOW()
+         WHERE track_id = $1;`,
+        [
+          trackId,
+          patch.metadataStatus,
+          patch.releaseYear ?? null,
+          areaId,
+          patch.area ?? null,
+          mainGenreId,
+          patch.mainGenre ?? null,
+          subGenreId,
+          patch.subGenre ?? null,
+          JSON.stringify(patch.tags ?? []),
+          patch.coverArtUrl ?? null,
+        ]
+      );
+      await tx.query(
+        `UPDATE tracks
+         SET metadata_status = $2, updated_at = NOW()
+         WHERE id = $1 AND metadata_status <> 'Available';`,
+        [trackId, patch.metadataStatus]
+      );
+
+      if (isUuidLike(patch.recordingMbid)) {
+        await this.entityRepo.linkExternalId(tx, {
+          provider: 'musicbrainz',
+          entityType: 'recording',
+          externalId: patch.recordingMbid.trim(),
+          entityUuid: trackId,
+        });
+      }
+      await this.metadataRepo.recordWithProvenance(tx, {
+        entityType: 'track',
+        entityId: trackId,
+        provider,
+        externalId: patch.recordingMbid ?? null,
+        metadataVersion: `${provider}-fallback-v1`,
+        enrichmentStatus: patch.metadataStatus,
+        attributes: {
+          releaseYear: patch.releaseYear ?? null,
+          mainGenre: patch.mainGenre ?? null,
+          subGenre: patch.subGenre ?? null,
+          area: patch.area ?? null,
+          tags: patch.tags ?? [],
+          coverArtUrl: patch.coverArtUrl ?? null,
+        },
+      });
+
+      if (artist) {
+        if (isUuidLike(patch.artistMbid)) {
+          await this.entityRepo.linkExternalId(tx, {
+            provider: 'musicbrainz',
+            entityType: 'artist',
+            externalId: patch.artistMbid.trim(),
+            entityUuid: artist.id,
+          });
+        }
+        await this.entityRepo.updateArtistAttributes(tx, artist.id, {
+          metadataStatus: patch.metadataStatus,
+          areaId,
+          areaName: patch.area ?? null,
+          mainGenreId,
+          subGenreId,
+          mainGenreName: patch.mainGenre ?? null,
+          subGenreName: patch.subGenre ?? null,
+          tags: patch.tags,
+        });
+        await this.metadataRepo.recordWithProvenance(tx, {
+          entityType: 'artist',
+          entityId: artist.id,
+          provider,
+          externalId: patch.artistMbid ?? null,
+          metadataVersion: `${provider}-fallback-v1`,
+          enrichmentStatus: patch.metadataStatus,
+          attributes: {
+            area: patch.area ?? null,
+            mainGenre: patch.mainGenre ?? null,
+            subGenre: patch.subGenre ?? null,
+            tags: patch.tags ?? [],
+          },
+        });
+      }
+
+      if (album) {
+        if (isUuidLike(patch.releaseMbid)) {
+          await this.entityRepo.linkExternalId(tx, {
+            provider: 'musicbrainz',
+            entityType: 'release',
+            externalId: patch.releaseMbid.trim(),
+            entityUuid: album.id,
+          });
+        }
+        await this.entityRepo.updateAlbumAttributes(tx, album.id, {
+          metadataStatus: patch.metadataStatus,
+          releaseYear: patch.releaseYear ?? null,
+          mainGenreId,
+          subGenreId,
+          mainGenreName: patch.mainGenre ?? null,
+          subGenreName: patch.subGenre ?? null,
+          coverArtUrl: patch.coverArtUrl ?? null,
+        });
+        await this.metadataRepo.recordWithProvenance(tx, {
+          entityType: 'album',
+          entityId: album.id,
+          provider,
+          externalId: patch.releaseMbid ?? null,
+          metadataVersion: `${provider}-fallback-v1`,
+          enrichmentStatus: patch.metadataStatus,
+          attributes: {
+            releaseYear: patch.releaseYear ?? null,
+            mainGenre: patch.mainGenre ?? null,
+            subGenre: patch.subGenre ?? null,
+            coverArtUrl: patch.coverArtUrl ?? null,
+          },
+        });
+      }
+    });
+  }
+
+  /**
+   * Persists album cover art (or a definitive "Unavailable" result) for one album entity,
+   * propagates cover_art_url to its normalized scrobbles, and records provenance.
+   * When `existingDb` is provided the caller controls the transaction boundary.
+   */
+  public async applyAlbumCoverArt(
+    albumId: string,
+    patch: {
+      coverArtUrl?: string | null;
+      coverArtCheckedAt?: string;
+      provider?: string;
+      externalId?: string | null;
+      metadataVersion?: string;
+    },
+    existingDb?: DbQueryable
+  ): Promise<boolean> {
+    const run = async (tx: DbQueryable): Promise<boolean> => {
+      const album = await this.entityRepo.getAlbumById(tx, albumId);
+      if (!album) return false;
+      const provider = patch.provider ?? 'theaudiodb';
+      const coverArtUrl = patch.coverArtUrl ?? null;
+      const checkedAt = patch.coverArtCheckedAt ?? new Date().toISOString();
+      await this.entityRepo.updateAlbumAttributes(tx, albumId, {
+        coverArtUrl,
+        coverArtCheckedAt: checkedAt,
+        // Artwork found by a provider is Available metadata for the album (never downgrade).
+        ...(coverArtUrl && album.metadata_status !== 'Available'
+          ? { metadataStatus: 'Available' as const }
+          : {}),
+      });
+      if (coverArtUrl) {
+        await tx.query(
+          `UPDATE normalized_scrobbles
+           SET cover_art_url = COALESCE(cover_art_url, $2), updated_at = NOW()
+           WHERE album_id = $1;`,
+          [albumId, coverArtUrl]
+        );
+      }
+      await this.metadataRepo.recordWithProvenance(tx, {
+        entityType: 'album',
+        entityId: albumId,
+        provider,
+        externalId: patch.externalId ?? null,
+        metadataVersion: patch.metadataVersion ?? `${provider}-cover-v1`,
+        enrichmentStatus: coverArtUrl ? 'Available' : 'Unavailable',
+        attributes: { coverArtUrl },
+      });
+      return true;
+    };
+    if (existingDb) return run(existingDb);
+    return this.txManager.withTransaction((tx) => run(tx));
+  }
+
+  /**
+   * Persists artist artwork (or a definitive "Unavailable" result) for one artist entity
+   * and records provenance. When `existingDb` is provided the caller controls the transaction.
+   */
+  public async applyArtistArtwork(
+    artistId: string,
+    patch: {
+      imageUrl?: string | null;
+      imageWideUrl?: string | null;
+      imageCheckedAt?: string;
+      mbid?: string | null;
+      provider?: string;
+      externalId?: string | null;
+      metadataVersion?: string;
+    },
+    existingDb?: DbQueryable
+  ): Promise<boolean> {
+    const run = async (tx: DbQueryable): Promise<boolean> => {
+      const artist = await this.entityRepo.getArtistById(tx, artistId);
+      if (!artist) return false;
+      const provider = patch.provider ?? 'theaudiodb';
+      const checkedAt = patch.imageCheckedAt ?? new Date().toISOString();
+      const imageUrl = patch.imageUrl ?? null;
+      const imageWideUrl = patch.imageWideUrl ?? null;
+      await this.entityRepo.updateArtistAttributes(tx, artistId, {
+        imageUrl,
+        imageWideUrl,
+        imageCheckedAt: checkedAt,
+        // Artwork found by a provider is Available metadata for the artist (never downgrade).
+        ...(imageUrl || imageWideUrl
+          ? artist.metadata_status !== 'Available'
+            ? { metadataStatus: 'Available' as const }
+            : {}
+          : {}),
+      });
+      if (patch.mbid) {
+        await this.entityRepo.linkExternalId(tx, {
+          provider: 'musicbrainz',
+          entityType: 'artist',
+          externalId: patch.mbid,
+          entityUuid: artistId,
+        });
+      }
+      await this.metadataRepo.recordWithProvenance(tx, {
+        entityType: 'artist',
+        entityId: artistId,
+        provider,
+        externalId: patch.externalId ?? patch.mbid ?? null,
+        metadataVersion: patch.metadataVersion ?? `${provider}-artwork-v1`,
+        enrichmentStatus: imageUrl || imageWideUrl ? 'Available' : 'Unavailable',
+        attributes: { imageUrl, imageWideUrl },
+      });
+      return true;
+    };
+    if (existingDb) return run(existingDb);
+    return this.txManager.withTransaction((tx) => run(tx));
+  }
+
+  /**
+   * Persists a non-Available enrichment outcome consistently for artist, album and track:
+   *  - entity row (artists / albums / tracks) metadata_status is set to the outcome unless the
+   *    entity already has Available metadata (Available is never downgraded by an empty/error result)
+   *  - track outcomes also propagate to normalized_scrobbles rows that are not Available
+   *  - a definitive Unavailable result stamps the artwork check timestamp (the provider WAS
+   *    checked); a technical Error does NOT, so the entity remains eligible for later checks
+   *  - provenance + entity_metadata are written through recordWithProvenance, which protects
+   *    higher-priority Available metadata and never erases existing attributes
+   */
+  private async applyNonAvailableStatus(
+    entityType: EnrichmentEntityKind,
+    entityId: string,
+    provider: string,
+    status: 'Unavailable' | 'Error',
+    externalId: string | null = null,
+    details: Record<string, unknown> = {}
+  ): Promise<void> {
+    const checkedAt = new Date().toISOString();
+    await this.txManager.withTransaction(async (tx) => {
+      const result = await this.metadataRepo.recordWithProvenance(tx, {
+        entityType,
+        entityId,
+        provider,
+        externalId,
+        metadataVersion: `${provider}-${status.toLowerCase()}-v1`,
+        enrichmentStatus: status,
+        attributes: details,
+      });
+      // Higher-priority Available metadata already exists: this empty/error/lower-priority
+      // result must not downgrade the entity status either (only provenance is appended).
+      if (result.outcome === 'skipped_lower_priority') return;
+
+      if (entityType === 'track') {
+        await tx.query(
+          `UPDATE normalized_scrobbles
+           SET metadata_status = $2, updated_at = NOW()
+           WHERE track_id = $1 AND metadata_status <> 'Available';`,
+          [entityId, status]
+        );
+        await tx.query(
+          `UPDATE tracks
+           SET metadata_status = $2, updated_at = NOW()
+           WHERE id = $1 AND metadata_status <> 'Available';`,
+          [entityId, status]
+        );
+      } else if (entityType === 'album') {
+        const album = await this.entityRepo.getAlbumById(tx, entityId);
+        if (album && album.metadata_status !== 'Available') {
+          await this.entityRepo.updateAlbumAttributes(tx, entityId, {
+            metadataStatus: status,
+            ...(status === 'Unavailable' ? { coverArtCheckedAt: checkedAt } : {}),
+          });
+        }
+      } else {
+        const artist = await this.entityRepo.getArtistById(tx, entityId);
+        if (artist && artist.metadata_status !== 'Available') {
+          await this.entityRepo.updateArtistAttributes(tx, entityId, {
+            metadataStatus: status,
+            ...(status === 'Unavailable' ? { imageCheckedAt: checkedAt } : {}),
+          });
+        }
+      }
+    });
+  }
+
+  /** Provider has no data for this entity: metadata_status becomes 'Unavailable'. */
+  public async applyUnavailableState(
+    entityType: EnrichmentEntityKind,
+    entityId: string,
+    provider: string,
+    externalId: string | null = null,
+    details: Record<string, unknown> = {}
+  ): Promise<void> {
+    await this.applyNonAvailableStatus(entityType, entityId, provider, 'Unavailable', externalId, details);
+  }
+
+  /** Permanent failure or exhausted retries: metadata_status becomes 'Error'. */
+  public async applyErrorState(
+    entityType: EnrichmentEntityKind,
+    entityId: string,
+    provider: string,
+    externalId: string | null = null,
+    details: Record<string, unknown> = {}
+  ): Promise<void> {
+    await this.applyNonAvailableStatus(entityType, entityId, provider, 'Error', externalId, details);
+  }
+
+  public async loadTrackContext(trackId: string): Promise<TrackEnrichmentContext | null> {
+    const track = await this.entityRepo.getTrackById(this.connection, trackId);
+    if (!track) return null;
+
+    const [artist, album, recordingMbid, artistMbid, releaseMbid, normRes] = await Promise.all([
+      track.artist_id
+        ? this.entityRepo.getArtistById(this.connection, track.artist_id)
+        : Promise.resolve(null),
+      track.album_id ? this.entityRepo.getAlbumById(this.connection, track.album_id) : Promise.resolve(null),
+      this.entityRepo.findExternalIdForEntity(this.connection, 'musicbrainz', 'recording', trackId),
+      track.artist_id
+        ? this.entityRepo.findExternalIdForEntity(this.connection, 'musicbrainz', 'artist', track.artist_id)
+        : Promise.resolve(null),
+      track.album_id
+        ? this.entityRepo.findExternalIdForEntity(this.connection, 'musicbrainz', 'release', track.album_id)
+        : Promise.resolve(null),
+      this.connection.query<NormalizedScrobbleRow>(
+        `SELECT * FROM normalized_scrobbles WHERE track_id = $1 ORDER BY listened_at_utc DESC LIMIT 1;`,
+        [trackId]
+      ),
+    ]);
+
+    const row = normRes.rows[0] ?? null;
+    const nowIso = new Date().toISOString();
+    const representative: NormalizedScrobble = {
+      id: row?.id ?? trackId,
+      rawScrobbleId: row?.raw_scrobble_id ?? '',
+      sourceId: row?.source_id ?? 'listenbrainz',
+      trackId,
+      artistId: track.artist_id,
+      albumId: track.album_id,
+      trackName: row?.track_name ?? track.title,
+      artistName: row?.artist_name ?? artist?.canonical_name ?? '',
+      albumName: row?.album_name ?? album?.title ?? null,
+      listenedAtUtc: row ? new Date(row.listened_at_utc).toISOString() : nowIso,
+      originalTimestamp: row?.original_timestamp ?? '',
+      normalizedAt: row ? new Date(row.normalized_at).toISOString() : nowIso,
+      processingStatus: row?.processing_status ?? 'Normalized',
+      metadataStatus: row?.metadata_status ?? track.metadata_status,
+      recordingMbid,
+      artistMbid,
+      releaseMbid,
+      releaseYear: row?.release_year ?? album?.release_year ?? null,
+      mainGenre: row?.main_genre_name ?? artist?.main_genre_name ?? album?.main_genre_name ?? null,
+      subGenre: row?.sub_genre_name ?? artist?.sub_genre_name ?? album?.sub_genre_name ?? null,
+      area: row?.area_name ?? artist?.area_name ?? null,
+      tags: row?.tags ?? [],
+      coverArtUrl: row?.cover_art_url ?? album?.cover_art_url ?? null,
+    };
+
+    return { track, artist, album, recordingMbid, artistMbid, releaseMbid, representative };
+  }
+
+  public async loadAlbumContext(albumId: string): Promise<AlbumEnrichmentContext | null> {
+    const album = await this.entityRepo.getAlbumById(this.connection, albumId);
+    if (!album) return null;
+    const [artist, releaseMbid, artistMbid] = await Promise.all([
+      album.artist_id
+        ? this.entityRepo.getArtistById(this.connection, album.artist_id)
+        : Promise.resolve(null),
+      this.entityRepo.findExternalIdForEntity(this.connection, 'musicbrainz', 'release', albumId),
+      album.artist_id
+        ? this.entityRepo.findExternalIdForEntity(this.connection, 'musicbrainz', 'artist', album.artist_id)
+        : Promise.resolve(null),
+    ]);
+    return { album, artist, releaseMbid, artistMbid };
+  }
+
+  public async loadArtistContext(artistId: string): Promise<ArtistEnrichmentContext | null> {
+    const artist = await this.entityRepo.getArtistById(this.connection, artistId);
+    if (!artist) return null;
+    const artistMbid = await this.entityRepo.findExternalIdForEntity(
+      this.connection,
+      'musicbrainz',
+      'artist',
+      artistId
+    );
+    return { artist, artistMbid };
+  }
+
+  // -------------------------------------------------------------------------
+  // Persistent enrichment_jobs queue
+  // -------------------------------------------------------------------------
+
   public async enqueue(
     db: DbQueryable,
     input: {
@@ -368,30 +861,71 @@ export class EnrichmentService {
     );
   }
 
+  /**
+   * Atomically extends the lease of a claimed job while this worker still owns a valid lease.
+   * Returns false when ownership was lost (lease expired and possibly reclaimed by another worker).
+   */
+  public async renewLease(job: EnrichmentJobRow, workerId: string, leaseSeconds = 120): Promise<boolean> {
+    return this.txManager.withTransaction((tx) =>
+      this.syncRepo.renewEnrichmentLease(tx, job.id, workerId, leaseSeconds)
+    );
+  }
+
+  /** Returns false when the worker no longer owns the claim (nothing is recorded). */
   public async markSucceeded(
     job: EnrichmentJobRow,
     workerId: string,
     providerResponse?: Record<string, unknown> | null
-  ): Promise<void> {
-    await this.txManager.withTransaction((tx) =>
+  ): Promise<boolean> {
+    return this.txManager.withTransaction((tx) =>
       this.syncRepo.recordEnrichmentSuccess(tx, job.id, workerId, job.attempts + 1, providerResponse)
     );
   }
 
+  /** Returns false when the worker no longer owns the claim (nothing is recorded). */
+  public async markUnavailable(
+    job: EnrichmentJobRow,
+    workerId: string,
+    providerResponse?: Record<string, unknown> | null
+  ): Promise<boolean> {
+    return this.txManager.withTransaction((tx) =>
+      this.syncRepo.recordEnrichmentUnavailable(tx, job.id, workerId, job.attempts + 1, providerResponse)
+    );
+  }
+
+  /** Returns false when the worker no longer owns the claim (nothing is recorded). */
   public async markFailed(
     job: EnrichmentJobRow,
     workerId: string,
-    errorDetails: Record<string, unknown>
-  ): Promise<void> {
-    await this.txManager.withTransaction((tx) =>
+    errorDetails: Record<string, unknown>,
+    options: { permanent?: boolean } = {}
+  ): Promise<boolean> {
+    return this.txManager.withTransaction((tx) =>
       this.syncRepo.recordEnrichmentFailure(
         tx,
         job.id,
         workerId,
         job.attempts + 1,
         job.max_attempts,
-        errorDetails
+        errorDetails,
+        options
       )
     );
+  }
+
+  /** Explicit requeue of one dead-lettered/failed/completed job (attempts reset to 0). */
+  public async requeueJob(jobId: string): Promise<EnrichmentJobRow | null> {
+    return this.syncRepo.requeueEnrichmentJob(this.connection, jobId);
+  }
+
+  /** Explicit, bounded requeue of dead-lettered jobs. Never invoked implicitly by cron. */
+  public async requeueDeadLetter(
+    filter: {
+      limit?: number;
+      entityType?: EnrichmentJobRow['entity_type'];
+      targetProvider?: string;
+    } = {}
+  ): Promise<string[]> {
+    return this.syncRepo.requeueDeadLetterJobs(this.connection, filter);
   }
 }

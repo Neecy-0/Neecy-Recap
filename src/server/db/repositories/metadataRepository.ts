@@ -24,10 +24,34 @@ export interface RecordMetadataInput {
   rawPayloadRef?: string | null;
 }
 
+/**
+ * Drops null/undefined/empty-array values so a provider result can never erase metadata that
+ * was already stored (e.g. an empty result must not wipe an existing coverArtUrl).
+ */
+function compactAttributes(attributes: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 export class MetadataRepository {
   /**
-   * Records provenance unconditionally, and applies entity_metadata updates only if the
-   * incoming provider has priority >= existing active provider (no silent overwrites).
+   * Records provenance unconditionally (provider refresh outcome), and applies entity_metadata
+   * updates (stored entity metadata state) according to status:
+   *
+   *  - Available: applied only when the incoming provider priority is >= the highest priority of
+   *    any existing Available row, so a valid refresh still updates metadata per priority policy
+   *    while a lower-priority provider never overwrites higher-priority data.
+   *  - Unavailable / Error: these are provider refresh outcomes, NOT a downgrade of stored
+   *    metadata. They are always written to metadata_provenance + metadata_refresh_logs, but
+   *    entity_metadata is only updated when NO Available metadata exists for the entity at all
+   *    (any provider, any priority, including the same provider that previously succeeded).
+   *    Stored Available metadata and its attributes are therefore never downgraded or erased.
+   *  - Nothing is ever deleted, and an empty/lower-priority result cannot clear Available metadata.
    */
   public async recordWithProvenance(
     db: DbQueryable,
@@ -54,46 +78,81 @@ export class MetadataRepository {
       ]
     );
 
-    const existingTop = await db.query<EntityMetadataRow>(
+    const existingRes = await db.query<EntityMetadataRow>(
       `SELECT * FROM entity_metadata
        WHERE entity_type = $1 AND entity_id = $2
-       ORDER BY priority_score DESC, updated_at DESC
-       LIMIT 1;`,
+       ORDER BY priority_score DESC, updated_at DESC;`,
       [input.entityType, input.entityId]
     );
 
-    const highestExistingPriority = existingTop.rows[0]?.priority_score ?? -1;
-    const outcome: MetadataRefreshLogRow['outcome'] =
-      input.enrichmentStatus === 'Unavailable'
-        ? 'unavailable'
-        : input.enrichmentStatus === 'Error'
-        ? 'error'
-        : priority >= highestExistingPriority
-        ? 'updated'
-        : 'skipped_lower_priority';
+    const existingRows = existingRes.rows;
+    const highestExistingPriority = existingRows.reduce(
+      (max, row) => Math.max(max, row.priority_score),
+      -1
+    );
+    const highestAvailablePriority = existingRows
+      .filter((row) => row.metadata_status === 'Available')
+      .reduce((max, row) => Math.max(max, row.priority_score), -1);
 
-    if (outcome === 'updated') {
-      await db.query(
+    const incomingIsAvailable = input.enrichmentStatus === 'Available';
+    // Entity metadata state vs provider refresh outcome:
+    //  - a valid Available refresh still updates metadata per the priority policy
+    //  - ANY stored Available metadata protects the entity from Unavailable/Error outcomes,
+    //    regardless of the provider that produced them (same provider, lower or higher priority).
+    const protectsAvailable = highestAvailablePriority >= 0;
+    const apply = incomingIsAvailable
+      ? priority >= highestAvailablePriority
+      : !protectsAvailable;
+
+    let outcome: MetadataRefreshLogRow['outcome'];
+    let skipReason: string | null = null;
+    if (!apply) {
+      outcome = 'skipped_lower_priority';
+      skipReason = incomingIsAvailable ? 'lower_priority_provider' : 'available_metadata_protected';
+    } else if (input.enrichmentStatus === 'Unavailable') {
+      outcome = 'unavailable';
+    } else if (input.enrichmentStatus === 'Error') {
+      outcome = 'error';
+    } else {
+      outcome = 'updated';
+    }
+
+    let applied = apply;
+    if (apply) {
+      // The WHERE clause on the upsert is a second, row-level guard against concurrent writers:
+      // an Available row is never downgraded to Unavailable/Error even if another transaction
+      // stored Available metadata between the SELECT above and this write.
+      const upsert = await db.query<{ id: string }>(
         `INSERT INTO entity_metadata (
            id, entity_type, entity_id, active_provider, priority_score,
            attributes, metadata_status, version, updated_at
          ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 1, NOW())
          ON CONFLICT (entity_type, entity_id, active_provider) DO UPDATE
-           SET attributes = entity_metadata.attributes || EXCLUDED.attributes,
+           SET attributes = COALESCE(entity_metadata.attributes, '{}'::jsonb) || EXCLUDED.attributes,
                priority_score = EXCLUDED.priority_score,
                metadata_status = EXCLUDED.metadata_status,
                version = entity_metadata.version + 1,
-               updated_at = NOW();`,
+               updated_at = NOW()
+           WHERE NOT (
+             entity_metadata.metadata_status = 'Available'
+             AND EXCLUDED.metadata_status IN ('Unavailable', 'Error')
+           )
+         RETURNING id;`,
         [
           uuidv4(),
           input.entityType,
           input.entityId,
           input.provider,
           priority,
-          JSON.stringify(input.attributes),
+          JSON.stringify(compactAttributes(input.attributes)),
           input.enrichmentStatus,
         ]
       );
+      if (upsert.rowCount === 0) {
+        applied = false;
+        outcome = 'skipped_lower_priority';
+        skipReason = 'available_metadata_protected';
+      }
     }
 
     await db.query(
@@ -110,12 +169,17 @@ export class MetadataRepository {
         JSON.stringify({
           incomingPriority: priority,
           highestExistingPriority,
+          highestAvailablePriority,
+          incomingStatus: input.enrichmentStatus,
+          applied,
+          protectedAvailable: !applied && protectsAvailable && !incomingIsAvailable,
+          skipReason,
           metadataVersion: input.metadataVersion,
         }),
       ]
     );
 
-    return { applied: outcome === 'updated', outcome };
+    return { applied, outcome };
   }
 
   public async getProvenanceForEntity(
