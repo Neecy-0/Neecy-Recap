@@ -14,6 +14,7 @@ import { SyncRepository } from '../repositories/syncRepository.ts';
 import { TransactionManager } from '../transaction.ts';
 import type {
   DbQueryable,
+  LegacyConflictEntry,
   LegacyDeadLetterEntry,
   LegacyMigrationCounts,
   LegacyMigrationReport,
@@ -76,6 +77,7 @@ export class LegacyMigrator {
     };
 
     const deadLetters: LegacyDeadLetterEntry[] = [];
+    const conflicts: LegacyConflictEntry[] = [];
     let skippedDuplicates = 0;
 
     if (!dryRun) {
@@ -251,7 +253,19 @@ export class LegacyMigrator {
                 }
               }
             } else {
-              skippedDuplicates++;
+              const existingByUuid = await this.entityRepo.getArtistById(tx, canonicalId);
+              if (
+                existingByUuid &&
+                existingByUuid.normalized_name !== normalizeEntityName(artist.name)
+              ) {
+                conflicts.push({
+                  domain: 'artist',
+                  legacyId: legacyArtistId,
+                  reason: `MBID ${cleanMbid} maps to existing artist "${existingByUuid.canonical_name}" (${canonicalId}), differing from legacy "${artist.name}".`,
+                });
+              } else {
+                skippedDuplicates++;
+              }
             }
 
             if (cleanMbid && canonicalId) {
@@ -505,7 +519,16 @@ export class LegacyMigrator {
               migratedCounts.rawScrobbles++;
             } else if (insertRes.row) {
               rawIdMap.set(raw.id, insertRes.row.id);
-              skippedDuplicates++;
+              const incomingHash = computePayloadSha256(raw.rawPayload);
+              if (insertRes.row.payload_hash && insertRes.row.payload_hash !== incomingHash) {
+                conflicts.push({
+                  domain: 'raw_scrobble',
+                  legacyId: legacyRawId,
+                  reason: `Duplicate source_event_id="${raw.sourceScrobbleId}" matched existing row ${insertRes.row.id} with differing payload_hash.`,
+                });
+              } else {
+                skippedDuplicates++;
+              }
             } else {
               throw new Error(`Unable to insert or resolve raw scrobble payload hash=${computePayloadSha256(raw.rawPayload)}`);
             }
@@ -779,6 +802,8 @@ export class LegacyMigrator {
       sourceCounts,
       migratedCounts,
       skippedDuplicates,
+      conflictCount: conflicts.length,
+      conflicts,
       deadLetterCount: deadLetters.length,
       deadLetters,
     };

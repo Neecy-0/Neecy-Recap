@@ -15,6 +15,7 @@ import type {
 import type { RecordingDimensionMetadata } from '../integrations/listenbrainz.ts';
 import { DatabaseConnection } from '../db/connection.ts';
 import { MigrationManager } from '../db/migrationManager.ts';
+import { SchemaReconciler } from '../db/schemaReconciler.ts';
 import {
   ApplicationRepository,
   ListeningRepository,
@@ -111,6 +112,7 @@ function toRawScrobble(row: RawScrobbleRow): RawScrobble {
 export class NeonPersistenceGateway {
   public readonly connection: DatabaseConnection;
   private readonly migrationManager: MigrationManager;
+  private readonly schemaReconciler: SchemaReconciler;
   private readonly txManager: TransactionManager;
   private readonly listeningRepo = new ListeningRepository();
   private readonly entityRepo = new MusicEntityRepository();
@@ -132,6 +134,7 @@ export class NeonPersistenceGateway {
   constructor(connection = new DatabaseConnection()) {
     this.connection = connection;
     this.migrationManager = new MigrationManager(connection);
+    this.schemaReconciler = new SchemaReconciler(connection);
     this.txManager = new TransactionManager(connection);
     this.entityService = new EntityResolutionService(this.entityRepo);
     this.rawService = new RawIngestionService(connection, this.listeningRepo, this.syncRepo);
@@ -172,7 +175,8 @@ export class NeonPersistenceGateway {
   }
 
   /**
-   * Connects to Neon PostgreSQL and validates migration state WITHOUT creating tables or touching master_store.
+   * Connects to Neon PostgreSQL and validates migration state AND structural schema reconciliation
+   * WITHOUT creating tables or touching master_store.
    */
   public async initializeAndVerify(): Promise<boolean> {
     this.lastCheckedAt = new Date().toISOString();
@@ -184,15 +188,39 @@ export class NeonPersistenceGateway {
 
     try {
       await this.connection.query('SELECT 1 AS ok;');
-      const status = await this.migrationManager.getStatus();
-      this.appliedMigrationVersions = status.applied.map((r) => r.version);
+      const preflight = await this.schemaReconciler.inspectPreflight();
+      const status = await this.migrationManager.getStatus({
+        schemaVerified: preflight.readyForOperationalCutover,
+      });
+
+      this.appliedMigrationVersions = status.applied
+        .filter((r) => !r.is_legacy && r.status === 'applied')
+        .map((r) => r.version);
       this.pendingMigrationVersions = status.pendingVersions;
 
-      if (status.pendingVersions.length > 0) {
+      if (status.conflicts.length > 0) {
+        this.connected = false;
+        this.lastError = `Migration conflicts detected: ${status.conflicts
+          .map((c) => c.message)
+          .join('; ')}`;
+        console.error(`[NeonPersistenceGateway] ${this.lastError}`);
+        return false;
+      }
+
+      if (status.historyState === 'legacy_only' || status.pendingVersions.length > 0) {
         this.connected = false;
         this.lastError =
-          `Pending manual SQL migrations (${status.pendingVersions.join(', ')}). ` +
-          'Run `npx tsx src/server/db/scripts/migrate.ts` before starting in Neon mode.';
+          `Database migration history (${status.historyState}) has pending versions (${status.pendingVersions.join(', ') || 'unverified'}). ` +
+          'Run manual reconciliation (`npx tsx src/server/db/scripts/migrate.ts --reconcile --dry-run` then `--apply`) or migration before starting in Neon mode.';
+        console.error(`[NeonPersistenceGateway] ${this.lastError}`);
+        return false;
+      }
+
+      if (!preflight.readyForOperationalCutover) {
+        this.connected = false;
+        this.lastError =
+          `Schema verification failed: ${preflight.blockingReasons.join('; ')}. ` +
+          'Run `npx tsx src/server/db/scripts/migrate.ts --reconcile --apply` to reconcile missing schema objects.';
         console.error(`[NeonPersistenceGateway] ${this.lastError}`);
         return false;
       }

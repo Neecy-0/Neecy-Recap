@@ -429,14 +429,31 @@ export interface MediaAssetLinkRow extends DbQueryResultRow {
 // MIGRATION & RECONCILIATION DOMAIN
 // ---------------------------------------------------------------------------
 
+export type MigrationStatusValue = 'applied' | 'legacy_applied' | 'failed';
+
+export type MigrationHistoryState =
+  | 'missing'
+  | 'legacy_only'
+  | 'mixed_adopted'
+  | 'v2_current';
+
 export interface SchemaMigrationRow extends DbQueryResultRow {
   version: string;
   name: string;
   checksum: string;
-  status: 'applied' | 'failed';
+  status: MigrationStatusValue;
   applied_at: string;
   execution_ms: number | null;
   error_message: string | null;
+  is_legacy?: boolean;
+}
+
+export interface MigrationConflict {
+  version: string;
+  reason: 'checksum_mismatch' | 'failed_previous_run' | 'version_conflict' | 'corrupt_legacy_record';
+  message: string;
+  recordedChecksum: string | null;
+  expectedChecksum: string | null;
 }
 
 export interface LegacyDeadLetterEntry {
@@ -459,6 +476,12 @@ export interface LegacyMigrationCounts {
   booklets: number;
 }
 
+export interface LegacyConflictEntry {
+  domain: string;
+  legacyId: string;
+  reason: string;
+}
+
 export interface LegacyMigrationReport {
   runId: string;
   sourceKey: string;
@@ -469,6 +492,8 @@ export interface LegacyMigrationReport {
   sourceCounts: LegacyMigrationCounts;
   migratedCounts: LegacyMigrationCounts;
   skippedDuplicates: number;
+  conflictCount: number;
+  conflicts: LegacyConflictEntry[];
   deadLetterCount: number;
   deadLetters: LegacyDeadLetterEntry[];
 }
@@ -500,3 +525,101 @@ export interface DataReconciliationReport {
     explanation: string;
   }[];
 }
+
+export interface SchemaColumnDiff {
+  table: string;
+  column: string;
+  targetType: string;
+  nullable: boolean;
+  defaultExpr: string | null;
+}
+
+export interface SchemaConstraintValidation {
+  name: string;
+  table: string;
+  kind: 'unique_index' | 'foreign_key' | 'check' | 'trigger';
+  alreadyPresent: boolean;
+  valid: boolean;
+  violationCount: number;
+  detail: string;
+  action: 'none' | 'create' | 'deferred_conflict';
+}
+
+export interface SchemaPreflightReport {
+  inspectedAt: string;
+  existingTables: string[];
+  missingTables: string[];
+  missingColumns: SchemaColumnDiff[];
+  preservedLegacyColumns: Array<{ table: string; column: string; dataType: string }>;
+  missingIndexes: Array<{ name: string; table: string }>;
+  constraintValidations: SchemaConstraintValidation[];
+  legacyArchive: {
+    neecapStorageExists: boolean;
+    masterStoreExists: boolean;
+    masterStoreBytes: number | null;
+  };
+  dataSnapshot: {
+    rawScrobblesCount: number;
+    normalizedScrobblesCount: number;
+    unmatchedRawCount: number;
+    rawMissingSourceEventIdFromLegacyCount: number;
+    rawMissingPayloadHashCount: number;
+    rawMissingReceivedAtCount: number;
+  };
+  backfillPlan: {
+    sourceEventIdFromSourceScrobbleId: number;
+    receivedAtFromIngestedAt: number;
+    payloadHashToCompute: number;
+  };
+  readyForOperationalCutover: boolean;
+  blockingReasons: string[];
+}
+
+export interface SchemaReconciliationResult {
+  executedAt: string;
+  dryRun: boolean;
+  preflightBefore: SchemaPreflightReport;
+  preflightAfter: SchemaPreflightReport;
+  appliedActions: string[];
+  deferredConstraints: Array<{ name: string; table: string; reason: string; violationCount: number }>;
+  preservedCounts: {
+    rawScrobblesBefore: number;
+    rawScrobblesAfter: number;
+    normalizedScrobblesBefore: number;
+    normalizedScrobblesAfter: number;
+    masterStoreBytesBefore: number | null;
+    masterStoreBytesAfter: number | null;
+  };
+  verified: boolean;
+}
+
+export interface UnmatchedRawBreakdown {
+  totalRaw: number;
+  totalNormalized: number;
+  unmatchedRawCount: number;
+  byProcessingStatus: Record<string, number>;
+  bySourceId: Record<string, number>;
+  sourceScrobbleIdOnlyCount: number;
+  recoverableCount: number;
+  unparseableCount: number;
+  sampleUnmatched: Array<{
+    rawId: string;
+    sourceId: string;
+    sourceScrobbleId: string | null;
+    sourceEventId: string | null;
+    processingStatus: string | null;
+    parseable: boolean;
+    parseError: string | null;
+  }>;
+  foreignKeyViolations: {
+    normalizedMissingRaw: number;
+    normalizedMissingArtist: number;
+    normalizedMissingTrack: number;
+  };
+  duplicateDiagnostics: {
+    rawDuplicateSourceEventIds: number;
+    rawDuplicatePayloadHashes: number;
+    normalizedDuplicateRawIds: number;
+  };
+}
+

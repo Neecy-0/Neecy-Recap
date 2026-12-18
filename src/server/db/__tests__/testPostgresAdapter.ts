@@ -58,10 +58,31 @@ interface LegacyStorageRow {
   updated_at: string;
 }
 
+export interface ColumnMetaRow {
+  column_name: string;
+  data_type: string;
+  udt_name: string;
+  is_nullable: 'YES' | 'NO';
+  column_default: string | null;
+}
+
+export interface ForeignKeyMetaRow {
+  table_name: string;
+  column_name: string;
+  foreign_table_name: string;
+  foreign_column_name: string;
+  constraint_name: string;
+}
+
 export interface InMemoryPgState {
   tables: Set<string>;
   indexes: Set<string>;
-  schemaMigrations: SchemaMigrationRow[];
+  tableColumns: Record<string, ColumnMetaRow[]>;
+  foreignKeys: ForeignKeyMetaRow[];
+  checkConstraints: Record<string, string[]>;
+  triggers: Array<{ trigger_name: string; event_object_table: string }>;
+  rawLegacyFields: Record<string, { source_scrobble_id?: string | null; ingested_at?: string | null }>;
+  schemaMigrations: Array<Partial<SchemaMigrationRow> & { version: string; applied_at?: string }>;
   areas: AreaRow[];
   genres: GenreRow[];
   artists: ArtistRow[];
@@ -118,6 +139,11 @@ function emptyState(): InMemoryPgState {
   return {
     tables: new Set<string>(),
     indexes: new Set<string>(),
+    tableColumns: {},
+    foreignKeys: [],
+    checkConstraints: {},
+    triggers: [],
+    rawLegacyFields: {},
     schemaMigrations: [],
     areas: [],
     genres: [],
@@ -168,6 +194,11 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
 
   public seedLegacyMasterStore(data: unknown, updatedAt = new Date().toISOString()) {
     this.committedState.tables.add('neecap_storage');
+    this.committedState.tableColumns['neecap_storage'] = [
+      { column_name: 'key', data_type: 'text', udt_name: 'text', is_nullable: 'NO', column_default: null },
+      { column_name: 'data', data_type: 'jsonb', udt_name: 'jsonb', is_nullable: 'NO', column_default: null },
+      { column_name: 'updated_at', data_type: 'timestamp with time zone', udt_name: 'timestamptz', is_nullable: 'NO', column_default: 'now()' },
+    ];
     this.committedState.neecapStorage = [
       { key: 'master_store', data, updated_at: updatedAt },
     ];
@@ -299,6 +330,256 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       return { rows: [{ ok: 1 }] as unknown as T[], rowCount: 1 };
     }
 
+    const parseCreateTable = (tableName: string, body: string) => {
+      const cols: ColumnMetaRow[] = [];
+      const lines = body
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('--'));
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/,$/, '').trim();
+        if (
+          !line ||
+          /^(CONSTRAINT|PRIMARY KEY|CHECK\s*\(|UNIQUE\s*\(|FOREIGN KEY)/i.test(line)
+        ) {
+          const uqMatch = /^CONSTRAINT\s+([a-z0-9_]+)\s+UNIQUE/i.exec(line);
+          if (uqMatch) state.indexes.add(uqMatch[1]);
+          continue;
+        }
+        const colMatch = /^([a-z_][a-z0-9_]*)\s+([A-Z]+(?:\([^)]*\))?)/i.exec(line);
+        if (!colMatch) continue;
+        const colName = colMatch[1];
+        const rawType = colMatch[2].toUpperCase();
+        const udt = rawType.startsWith('UUID')
+          ? 'uuid'
+          : rawType.startsWith('TEXT')
+          ? 'text'
+          : rawType.startsWith('VARCHAR')
+          ? 'varchar'
+          : rawType.startsWith('TIMESTAMPTZ')
+          ? 'timestamptz'
+          : rawType.startsWith('JSONB')
+          ? 'jsonb'
+          : rawType.startsWith('BOOLEAN')
+          ? 'bool'
+          : rawType.startsWith('BIGINT')
+          ? 'int8'
+          : rawType.startsWith('INTEGER')
+          ? 'int4'
+          : rawType.startsWith('NUMERIC')
+          ? 'numeric'
+          : rawType.toLowerCase();
+        const notNull = /\bNOT NULL\b|\bPRIMARY KEY\b/i.test(line);
+        const defMatch = /\bDEFAULT\s+([^\s,]+)/i.exec(line);
+        cols.push({
+          column_name: colName,
+          data_type: udt,
+          udt_name: udt,
+          is_nullable: notNull ? 'NO' : 'YES',
+          column_default: defMatch ? defMatch[1] : null,
+        });
+
+        const fkMatch = /\bREFERENCES\s+([a-z_]+)\s*\(([a-z_]+)\)/i.exec(line);
+        if (fkMatch) {
+          const cname = `fk_${tableName}_${colName}`;
+          if (!state.foreignKeys.some((f) => f.table_name === tableName && f.column_name === colName)) {
+            state.foreignKeys.push({
+              table_name: tableName,
+              column_name: colName,
+              foreign_table_name: fkMatch[1],
+              foreign_column_name: fkMatch[2],
+              constraint_name: cname,
+            });
+          }
+        }
+        if (/\bUNIQUE\b/i.test(line) && tableName === 'normalized_scrobbles' && colName === 'raw_scrobble_id') {
+          state.indexes.add('uq_normalized_scrobbles_raw_scrobble_id');
+        }
+      }
+      state.tableColumns[tableName] = cols;
+    };
+
+    // information_schema & pg_indexes introspection
+    if (clean.includes('information_schema.tables')) {
+      if (clean.includes(`'neecap_storage'`)) {
+        return { rows: [{ present: state.tables.has('neecap_storage') }] as unknown as T[], rowCount: 1 };
+      }
+      if (clean.includes(`'schema_migrations'`)) {
+        return { rows: [{ present: state.tables.has('schema_migrations') }] as unknown as T[], rowCount: 1 };
+      }
+      if (clean.includes('ANY($1::text[])')) {
+        const requested = new Set((params[0] as string[]) ?? []);
+        const rows = [...state.tables]
+          .filter((t) => requested.has(t))
+          .sort()
+          .map((table_name) => ({ table_name }));
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      const rows = [...state.tables].sort().map((table_name) => ({ table_name }));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+
+    if (clean.includes('information_schema.columns')) {
+      const tableMatch = /table_name\s*=\s*'([a-z_]+)'/i.exec(clean);
+      if (tableMatch) {
+        const cols = state.tableColumns[tableMatch[1]] ?? [];
+        return { rows: cols as unknown as T[], rowCount: cols.length };
+      }
+      const allCols: Array<ColumnMetaRow & { table_name: string }> = [];
+      for (const tbl of [...state.tables].sort()) {
+        for (const c of state.tableColumns[tbl] ?? []) {
+          allCols.push({ table_name: tbl, ...c });
+        }
+      }
+      return { rows: allCols as unknown as T[], rowCount: allCols.length };
+    }
+
+    if (clean.includes('pg_indexes')) {
+      const rows = [...state.indexes].map((indexname) => ({
+        indexname,
+        tablename: indexname.includes('normalized')
+          ? 'normalized_scrobbles'
+          : indexname.includes('raw_scrobbles')
+          ? 'raw_scrobbles'
+          : 'public',
+        indexdef: indexname.startsWith('uq_') ? `CREATE UNIQUE INDEX ${indexname} ON raw_scrobbles (raw_scrobble_id)` : `CREATE INDEX ${indexname}`,
+      }));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+
+    if (clean.includes('information_schema.table_constraints')) {
+      if (clean.includes(`'CHECK'`) && clean.includes(`'schema_migrations'`)) {
+        const chks = (state.checkConstraints['schema_migrations'] ?? []).map((constraint_name) => ({
+          constraint_name,
+        }));
+        return { rows: chks as unknown as T[], rowCount: chks.length };
+      }
+      if (clean.includes(`'FOREIGN KEY'`)) {
+        return { rows: state.foreignKeys as unknown as T[], rowCount: state.foreignKeys.length };
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    }
+
+    if (clean.includes('information_schema.triggers')) {
+      const rows = clean.includes(`'raw_scrobbles'`)
+        ? state.triggers.filter((t) => t.event_object_table === 'raw_scrobbles')
+        : state.triggers;
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+
+    // Trigger & ALTER TABLE statements
+    if (clean.startsWith('DROP TRIGGER')) {
+      const m = /DROP TRIGGER(?:\s+IF EXISTS)?\s+([a-z_]+)\s+ON\s+([a-z_]+)/i.exec(clean);
+      if (m) {
+        state.triggers = state.triggers.filter(
+          (t) => !(t.trigger_name === m[1] && t.event_object_table === m[2])
+        );
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    }
+
+    if (clean.startsWith('CREATE TRIGGER') && !clean.includes('CREATE TABLE')) {
+      const m = /CREATE TRIGGER\s+([a-z_]+)\s+BEFORE UPDATE ON\s+([a-z_]+)/i.exec(clean);
+      if (m && !state.triggers.some((t) => t.trigger_name === m[1] && t.event_object_table === m[2])) {
+        state.triggers.push({ trigger_name: m[1], event_object_table: m[2] });
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    }
+
+    if (clean.startsWith('ALTER TABLE')) {
+      const tblMatch = /^ALTER TABLE\s+([a-z_]+)/i.exec(clean);
+      const tableName = tblMatch?.[1];
+      if (!tableName) return { rows: [] as T[], rowCount: 0 };
+      this.assertTableExists(state, tableName);
+      const cols = (state.tableColumns[tableName] = state.tableColumns[tableName] ?? []);
+
+      const addColMatch = /ADD COLUMN\s+([a-z_]+)\s+([A-Z]+(?:\([^)]*\))?)/i.exec(clean);
+      if (addColMatch) {
+        const colName = addColMatch[1];
+        if (!cols.some((c) => c.column_name === colName)) {
+          const rawType = addColMatch[2].toUpperCase();
+          const udt = rawType.startsWith('UUID')
+            ? 'uuid'
+            : rawType.startsWith('TEXT')
+            ? 'text'
+            : rawType.startsWith('VARCHAR')
+            ? 'varchar'
+            : rawType.startsWith('TIMESTAMPTZ')
+            ? 'timestamptz'
+            : rawType.startsWith('JSONB')
+            ? 'jsonb'
+            : rawType.startsWith('BOOLEAN')
+            ? 'bool'
+            : rawType.startsWith('BIGINT')
+            ? 'int8'
+            : rawType.startsWith('INTEGER')
+            ? 'int4'
+            : rawType.toLowerCase();
+          const notNull = /\bNOT NULL\b/i.test(clean);
+          const defMatch = /\bDEFAULT\s+([^\s;]+)/i.exec(clean);
+          cols.push({
+            column_name: colName,
+            data_type: udt,
+            udt_name: udt,
+            is_nullable: notNull ? 'NO' : 'YES',
+            column_default: defMatch ? defMatch[1] : null,
+          });
+        }
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
+      const dropNotNull = /ALTER COLUMN\s+([a-z_]+)\s+DROP NOT NULL/i.exec(clean);
+      if (dropNotNull) {
+        const c = cols.find((x) => x.column_name === dropNotNull[1]);
+        if (c) c.is_nullable = 'YES';
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
+      const setNotNull = /ALTER COLUMN\s+([a-z_]+)\s+SET NOT NULL/i.exec(clean);
+      if (setNotNull) {
+        const c = cols.find((x) => x.column_name === setNotNull[1]);
+        if (c) c.is_nullable = 'NO';
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
+      const setDefault = /ALTER COLUMN\s+([a-z_]+)\s+SET DEFAULT\s+([^\s;]+)/i.exec(clean);
+      if (setDefault) {
+        const c = cols.find((x) => x.column_name === setDefault[1]);
+        if (c) c.column_default = setDefault[2];
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
+      const dropChk = /DROP CONSTRAINT(?:\s+IF EXISTS)?\s+([a-z0-9_]+)/i.exec(clean);
+      if (dropChk) {
+        state.checkConstraints[tableName] = (state.checkConstraints[tableName] ?? []).filter(
+          (n) => n !== dropChk[1]
+        );
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
+      const addChk = /ADD CONSTRAINT\s+([a-z0-9_]+)\s+CHECK/i.exec(clean);
+      if (addChk) {
+        const list = (state.checkConstraints[tableName] = state.checkConstraints[tableName] ?? []);
+        if (!list.includes(addChk[1])) list.push(addChk[1]);
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
+      const addFk = /ADD CONSTRAINT\s+([a-z0-9_]+)\s+FOREIGN KEY\s*\(([a-z_]+)\)\s+REFERENCES\s+([a-z_]+)\(([a-z_]+)\)/i.exec(
+        clean
+      );
+      if (addFk) {
+        state.foreignKeys.push({
+          constraint_name: addFk[1],
+          table_name: tableName,
+          column_name: addFk[2],
+          foreign_table_name: addFk[3],
+          foreign_column_name: addFk[4],
+        });
+        return { rows: [] as T[], rowCount: 0 };
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    }
+
     // DDL Migrations execution
     if (
       clean.includes('CREATE TABLE') ||
@@ -306,24 +587,80 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       clean.includes('CREATE UNIQUE INDEX') ||
       clean.includes('CREATE OR REPLACE FUNCTION')
     ) {
-      const matches = clean.matchAll(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([a-z_]+)/gi);
-      for (const m of matches) {
-        state.tables.add(m[1]);
+      const tableMatches = clean.matchAll(
+        /CREATE TABLE(?:\s+(IF NOT EXISTS))?\s+([a-z_]+)\s*\(([\s\S]*?)\n\s*\);/gi
+      );
+      let parsedAnyBlock = false;
+      for (const m of tableMatches) {
+        parsedAnyBlock = true;
+        const ifNotExists = Boolean(m[1]);
+        const tableName = m[2];
+        if (state.tables.has(tableName) && !ifNotExists) {
+          throw new Error(`relation "${tableName}" already exists`);
+        }
+        state.tables.add(tableName);
+        if (!state.tableColumns[tableName]) {
+          parseCreateTable(tableName, m[3]);
+        }
+        if (tableName === 'schema_migrations') {
+          state.checkConstraints['schema_migrations'] = ['chk_schema_migrations_status'];
+        }
+      }
+      if (!parsedAnyBlock) {
+        const simpleMatches = clean.matchAll(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([a-z_]+)/gi);
+        for (const m of simpleMatches) {
+          state.tables.add(m[1]);
+        }
       }
       const idxMatches = clean.matchAll(/CREATE(?:\s+UNIQUE)?\s+INDEX(?:\s+IF NOT EXISTS)?\s+([a-z_]+)/gi);
       for (const m of idxMatches) {
         state.indexes.add(m[1]);
       }
+      const trigMatches = clean.matchAll(/CREATE TRIGGER\s+([a-z_]+)\s+BEFORE UPDATE ON\s+([a-z_]+)/gi);
+      for (const m of trigMatches) {
+        if (!state.triggers.some((t) => t.trigger_name === m[1] && t.event_object_table === m[2])) {
+          state.triggers.push({ trigger_name: m[1], event_object_table: m[2] });
+        }
+      }
       return { rows: [] as T[], rowCount: 0 };
     }
 
-    // Schema migrations queries
+    // Schema migrations queries (column-aware like real PostgreSQL)
     if (clean.includes('FROM schema_migrations')) {
       if (!state.tables.has('schema_migrations')) {
         throw new Error('relation "schema_migrations" does not exist');
       }
-      const rows = [...state.schemaMigrations].sort((a, b) => a.version.localeCompare(b.version));
+      const existingCols = new Set((state.tableColumns['schema_migrations'] ?? []).map((c) => c.column_name));
+      const selectMatch = /^SELECT\s+([\s\S]+?)\s+FROM schema_migrations/i.exec(clean);
+      if (selectMatch && existingCols.size > 0 && !selectMatch[1].includes('*')) {
+        const reqCols = selectMatch[1].split(',').map((s) => s.trim());
+        for (const rc of reqCols) {
+          if (!existingCols.has(rc)) {
+            throw new Error(`column "${rc}" does not exist`);
+          }
+        }
+      }
+      const rows = [...state.schemaMigrations]
+        .sort((a, b) => a.version.localeCompare(b.version))
+        .map((r) => {
+          if (existingCols.size === 0) return r;
+          const out: Record<string, unknown> = {};
+          for (const c of existingCols) {
+            if (c in r) out[c] = (r as Record<string, unknown>)[c];
+          }
+          return out;
+        });
       return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.startsWith('UPDATE schema_migrations')) {
+      this.assertTableExists(state, 'schema_migrations');
+      for (const r of state.schemaMigrations) {
+        if (!r.name) r.name = r.version;
+        if (!r.checksum) r.checksum = `legacy:${r.version}`;
+        if (!r.status) r.status = 'legacy_applied';
+        if (!r.applied_at) r.applied_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: state.schemaMigrations.length };
     }
     if (clean.includes('INSERT INTO schema_migrations')) {
       this.assertTableExists(state, 'schema_migrations');
@@ -346,11 +683,12 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     // Legacy archive presence & read-only lookup
-    if (clean.includes('information_schema.tables') && clean.includes(`'neecap_storage'`)) {
-      return {
-        rows: [{ present: state.tables.has('neecap_storage') }] as unknown as T[],
-        rowCount: 1,
-      };
+    if (clean.includes('octet_length(data::text) AS bytes') && clean.includes('FROM neecap_storage')) {
+      this.assertTableExists(state, 'neecap_storage');
+      const row = state.neecapStorage.find((r) => r.key === 'master_store');
+      if (!row) return { rows: [] as T[], rowCount: 0 };
+      const bytes = Buffer.byteLength(JSON.stringify(row.data), 'utf-8');
+      return { rows: [{ bytes }] as unknown as T[], rowCount: 1 };
     }
     if (clean.includes('FROM neecap_storage WHERE key = $1')) {
       this.assertTableExists(state, 'neecap_storage');
@@ -902,6 +1240,152 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       const row = state.rawScrobbles.find((r) => r.id === params[0]);
       return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
     }
+    // Preflight, reconciliation backfill & unmatched recovery queries
+    if (clean === 'SELECT COUNT(*) AS c FROM raw_scrobbles;') {
+      this.assertTableExists(state, 'raw_scrobbles');
+      return { rows: [{ c: state.rawScrobbles.length }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean === 'SELECT COUNT(*) AS c FROM normalized_scrobbles;') {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      return { rows: [{ c: state.normalizedScrobbles.length }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('LEFT JOIN normalized_scrobbles n ON n.raw_scrobble_id = r.id') && clean.includes('SELECT COUNT(*) AS c')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const normSet = new Set(state.normalizedScrobbles.map((n) => n.raw_scrobble_id));
+      const c = state.rawScrobbles.filter((r) => !normSet.has(r.id)).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('SELECT r.*') && clean.includes('LEFT JOIN normalized_scrobbles n ON n.raw_scrobble_id = r.id') && clean.includes('WHERE n.id IS NULL')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const normSet = new Set(state.normalizedScrobbles.map((n) => n.raw_scrobble_id));
+      let rows = state.rawScrobbles
+        .filter((r) => !normSet.has(r.id))
+        .map((r) => ({ ...r, ...(state.rawLegacyFields[r.id] ?? {}) }));
+      if (params.length > 0 && typeof params[0] === 'number') {
+        rows = rows.slice(0, params[0]);
+      }
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('AS raw_total') && clean.includes('AS norm_total')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const normSet = new Set(state.normalizedScrobbles.map((n) => n.raw_scrobble_id));
+      const remaining = state.rawScrobbles.filter((r) => !normSet.has(r.id)).length;
+      return {
+        rows: [
+          {
+            raw_total: state.rawScrobbles.length,
+            norm_total: state.normalizedScrobbles.length,
+            remaining_unmatched: remaining,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+    if (clean.includes('AS norm_missing_raw') && clean.includes('norm_missing_artist') && clean.includes('norm_missing_track')) {
+      const rawSet = new Set(state.rawScrobbles.map((r) => r.id));
+      const artistSet = new Set(state.artists.map((a) => a.id));
+      const trackSet = new Set(state.tracks.map((t) => t.id));
+      return {
+        rows: [
+          {
+            norm_missing_raw: state.normalizedScrobbles.filter((n) => !rawSet.has(n.raw_scrobble_id)).length,
+            norm_missing_artist: state.normalizedScrobbles.filter((n) => n.artist_id !== null && !artistSet.has(n.artist_id)).length,
+            norm_missing_track: state.normalizedScrobbles.filter((n) => n.track_id !== null && !trackSet.has(n.track_id)).length,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+    if (clean.startsWith('SELECT') && clean.includes('WHERE source_event_id IS NULL AND source_scrobble_id IS NOT NULL')) {
+      const c = state.rawScrobbles.filter((r) => {
+        const legacy = state.rawLegacyFields[r.id]?.source_scrobble_id;
+        return !r.source_event_id && Boolean(legacy);
+      }).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('SELECT') && clean.includes('WHERE source_scrobble_id IS NOT NULL') && !clean.includes('source_event_id')) {
+      const c = state.rawScrobbles.filter((r) => Boolean(state.rawLegacyFields[r.id]?.source_scrobble_id)).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('SELECT') && clean.includes(`WHERE payload_hash IS NULL OR payload_hash = ''`)) {
+      if (clean.includes('SELECT id, raw_payload')) {
+        const rows = state.rawScrobbles
+          .filter((r) => !r.payload_hash)
+          .map((r) => ({ id: r.id, raw_payload: r.raw_payload }));
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      const c = state.rawScrobbles.filter((r) => !r.payload_hash).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('SELECT') && clean.includes('WHERE received_at IS NULL')) {
+      const c = state.rawScrobbles.filter((r) => !r.received_at).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('SELECT') && clean.includes(`WHERE processing_status IS NULL OR processing_status = ''`)) {
+      const c = state.rawScrobbles.filter((r) => !r.processing_status).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (/SELECT COUNT\(\*\) AS c FROM raw_scrobbles WHERE [a-z_]+ IS NULL/i.test(clean)) {
+      const colMatch = /WHERE ([a-z_]+) IS NULL/i.exec(clean)!;
+      const colName = colMatch[1] as keyof RawScrobbleRow;
+      const c = state.rawScrobbles.filter((r) => r[colName] === null || r[colName] === undefined || r[colName] === '').length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('HAVING COUNT(*) > 1')) {
+      if (clean.includes('FROM raw_scrobbles') && (clean.includes('source_event_id') || clean.includes('source_scrobble_id')) && !clean.includes('payload_hash')) {
+        const counts = new Map<string, number>();
+        for (const r of state.rawScrobbles) {
+          const evt = r.source_event_id ?? state.rawLegacyFields[r.id]?.source_scrobble_id ?? null;
+          if (!evt) continue;
+          const k = `${r.source_id}::${evt}`;
+          counts.set(k, (counts.get(k) ?? 0) + 1);
+        }
+        const c = [...counts.values()].filter((v) => v > 1).length;
+        return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+      }
+      if (clean.includes('FROM raw_scrobbles') && clean.includes('payload_hash')) {
+        const counts = new Map<string, number>();
+        for (const r of state.rawScrobbles) {
+          const evt = r.source_event_id ?? state.rawLegacyFields[r.id]?.source_scrobble_id ?? null;
+          if (evt || !r.payload_hash) continue;
+          const k = `${r.source_id}::${r.payload_hash}`;
+          counts.set(k, (counts.get(k) ?? 0) + 1);
+        }
+        const c = [...counts.values()].filter((v) => v > 1).length;
+        return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+      }
+      if (clean.includes('FROM normalized_scrobbles')) {
+        const counts = new Map<string, number>();
+        for (const n of state.normalizedScrobbles) {
+          counts.set(n.raw_scrobble_id, (counts.get(n.raw_scrobble_id) ?? 0) + 1);
+        }
+        const c = [...counts.values()].filter((v) => v > 1).length;
+        return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+      }
+    }
+    if (clean.includes('SELECT COUNT(*) AS c') && clean.includes('LEFT JOIN') && clean.includes('IS NULL')) {
+      const m = /FROM ([a-z_]+) c\s+LEFT JOIN ([a-z_]+) p ON p\.([a-z_]+) = c\.([a-z_]+)/i.exec(clean);
+      if (m) {
+        const [, childTbl, parentTbl, parentCol, childCol] = m;
+        const getRows = (t: string): Array<Record<string, unknown>> => {
+          if (t === 'raw_scrobbles') return state.rawScrobbles;
+          if (t === 'normalized_scrobbles') return state.normalizedScrobbles;
+          if (t === 'artists') return state.artists;
+          if (t === 'albums') return state.albums;
+          if (t === 'tracks') return state.tracks;
+          if (t === 'ingestion_batches') return state.ingestionBatches;
+          if (t === 'enrichment_jobs') return state.enrichmentJobs;
+          if (t === 'workspaces') return state.workspaces;
+          if (t === 'booklets') return state.booklets;
+          if (t === 'storage_objects') return state.storageObjects;
+          if (t === 'legacy_migration_runs') return state.legacyMigrationRuns as unknown as Array<Record<string, unknown>>;
+          return [];
+        };
+        const parentIds = new Set(getRows(parentTbl).map((p) => p[parentCol]));
+        const c = getRows(childTbl).filter((row) => row[childCol] !== null && row[childCol] !== undefined && !parentIds.has(row[childCol])).length;
+        return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+      }
+    }
     if (clean.includes('FROM raw_scrobbles') && clean.includes('WHERE processing_status = ANY')) {
       this.assertTableExists(state, 'raw_scrobbles');
       const [statuses, limit] = params as [string[], number];
@@ -925,8 +1409,43 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
     if (clean.startsWith('UPDATE raw_scrobbles')) {
       this.assertTableExists(state, 'raw_scrobbles');
+      const hasTrigger = state.triggers.some(
+        (t) => t.event_object_table === 'raw_scrobbles' && t.trigger_name === 'trg_raw_scrobbles_immutable'
+      );
       if (clean.includes('raw_payload =')) {
         throw new Error('raw_scrobbles payload and ingestion origin columns are immutable');
+      }
+      if (clean.includes('SET received_at =')) {
+        if (hasTrigger) throw new Error('raw_scrobbles immutable trigger active');
+        for (const r of state.rawScrobbles) {
+          if (!r.received_at) {
+            r.received_at = state.rawLegacyFields[r.id]?.ingested_at ?? new Date().toISOString();
+          }
+        }
+        return { rows: [] as T[], rowCount: state.rawScrobbles.length };
+      }
+      if (clean.includes('SET source_event_id = source_scrobble_id')) {
+        if (hasTrigger) throw new Error('raw_scrobbles immutable trigger active');
+        for (const r of state.rawScrobbles) {
+          const legacyId = state.rawLegacyFields[r.id]?.source_scrobble_id;
+          if (!r.source_event_id && legacyId) r.source_event_id = legacyId;
+        }
+        return { rows: [] as T[], rowCount: state.rawScrobbles.length };
+      }
+      if (clean.includes('SET payload_hash = $2 WHERE id = $1')) {
+        if (hasTrigger) throw new Error('raw_scrobbles immutable trigger active');
+        const r = state.rawScrobbles.find((x) => x.id === params[0]);
+        if (r) r.payload_hash = String(params[1]);
+        return { rows: [] as T[], rowCount: r ? 1 : 0 };
+      }
+      if (clean.includes('SET processing_status = CASE')) {
+        const normSet = new Set(state.normalizedScrobbles.map((n) => n.raw_scrobble_id));
+        for (const r of state.rawScrobbles) {
+          if (!r.processing_status) {
+            r.processing_status = normSet.has(r.id) ? 'Normalized' : 'Unprocessed';
+          }
+        }
+        return { rows: [] as T[], rowCount: state.rawScrobbles.length };
       }
       const [rawId, status, errorMsg] = params as [
         string,

@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-17 — Neon Database Recovery and Schema Adoption
+
+### Added
+- **Preflight Schema Inspector & Reconciler (`src/server/db/schemaReconciler.ts`)**:
+  - Added read-only `inspectPreflight()` examining `information_schema.tables`, `information_schema.columns`, `pg_indexes`, `table_constraints`, `triggers`, legacy `neecap_storage.master_store` archive size, and pending `raw_scrobbles` compatibility backfills.
+  - Added transactional `reconcile({ dryRun })` creating only missing tables/columns, preserving legacy columns (`source_scrobble_id`, `ingested_at`), deterministically backfilling `received_at`, `source_event_id`, `payload_hash`, and `processing_status` without mutating `raw_payload`, validating uniqueness/FK integrity prior to applying constraints/indexes, and recording reconciled `0001`/`0002` migration entries only after full verification.
+- **Unmatched Raw Integrity & Recovery (`src/server/db/services/rawRecoveryService.ts`)**:
+  - Added `inspectUnmatchedRaw()` and transactional `recoverUnmatchedRawScrobbles({ dryRun })` to diagnose and idempotently normalize unmatched `raw_scrobbles` while keeping `raw_payload` immutable and quarantining malformed rows as `Error` without deleting Raw records.
+- **Schema Adoption Test Suite (`src/server/db/__tests__/schemaAdoption.test.ts`)**:
+  - Added simulated verification covering the exact legacy database state (3,866 `raw_scrobbles`, 3,824 `normalized_scrobbles`, 42 unmatched Raw records, `neecap_storage.master_store` ~1.14 MB, and legacy `(version, applied_at)` `schema_migrations` with `001_initial_cf_neon`).
+
+### Changed
+- **Migration Tracking Compatibility (`src/server/db/migrationManager.ts`)**:
+  - Removed silent empty catch fallback on `getAppliedMigrations()`; now queries existing tracking columns safely, preserves `001_initial_cf_neon` as `legacy_applied`, distinguishes `missing` / `legacy_only` / `mixed_adopted` / `v2_current` states, upgrades `schema_migrations` backward-compatibly inside transactions, detects version/checksum conflicts, and blocks unsafe raw `0001_initial_schema.sql` execution when domain tables already exist.
+- **CLI & Gateway Guards (`src/server/db/scripts/migrate.ts`, `migrateLegacy.ts`, `src/server/persistence/neonPersistenceGateway.ts`, `src/server/db/legacy/legacyMigrator.ts`)**:
+  - Added `--inspect`, `--reconcile` (dry-run default / `--apply`), and `--recover-raw` flags to `migrate.ts`.
+  - Gated `migrateLegacy.ts` behind `SchemaReconciler.inspectPreflight().readyForOperationalCutover`, defaulted legacy migration to `--dry-run` unless `--execute` is passed, and separated `conflicts` reporting in `LegacyMigrator`.
+  - Hardened `NeonPersistenceGateway.initializeAndVerify()` so legacy-only or unreconciled schemas are never misclassified as verified.
+
 ## 2026-12-17 — Neecap 2.0 Neon Database Persistence Refactor
 
 ### Added
