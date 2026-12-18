@@ -283,7 +283,7 @@ test('A-4: concurrent claims never hand the same job to two workers', async () =
 // ---------------------------------------------------------------------------
 
 test('B-1: GET /api/v1/dashboard performs no provider lookups and no metadata mutations', () => {
-  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'src/server/app.ts'), 'utf-8');
 
   // No direct provider integration import/call in the server entry point (except the scrobble
   // sync path, which imports ListenBrainz listen fetching).
@@ -297,7 +297,7 @@ test('B-1: GET /api/v1/dashboard performs no provider lookups and no metadata mu
   // The dashboard route body must be read-only: no writes / provider calls.
   const routeStart = serverSource.indexOf("app.get('/api/v1/dashboard'");
   assert.ok(routeStart >= 0, 'dashboard route must exist');
-  const routeEnd = serverSource.indexOf('\n});', routeStart);
+  const routeEnd = serverSource.indexOf('\n  });', routeStart);
   assert.ok(routeEnd > routeStart);
   const routeBody = serverSource.slice(routeStart, routeEnd);
   for (const forbidden of [
@@ -321,9 +321,9 @@ test('B-1: GET /api/v1/dashboard performs no provider lookups and no metadata mu
 });
 
 test('B-2: dashboard response shape is preserved (summary computed and returned unchanged by enrichment)', () => {
-  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'src/server/app.ts'), 'utf-8');
   const routeStart = serverSource.indexOf("app.get('/api/v1/dashboard'");
-  const routeEnd = serverSource.indexOf('\n});', routeStart);
+  const routeEnd = serverSource.indexOf('\n  });', routeStart);
   const routeBody = serverSource.slice(routeStart, routeEnd);
   // Still accepts the same query parameters and returns the same summary object.
   for (const param of ['preset', 'startDate', 'endDate', 'tz']) {

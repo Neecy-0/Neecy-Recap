@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseConnection } from './connection.ts';
+import { BUNDLED_MIGRATION_FILES } from './bundledMigrations.ts';
+import { isCloudflareWorkersRuntime } from './runtime.ts';
 import type {
   MigrationConflict,
   MigrationHistoryState,
@@ -140,6 +142,18 @@ export class MigrationManager {
   ) {}
 
   public loadMigrationFiles(): MigrationFileDescriptor[] {
+    // Cloudflare Workers have no repository checkout on disk: use the SQL inlined into the
+    // bundle (identical content -> identical sha256 checksums as the .sql files on Node.js).
+    if (isCloudflareWorkersRuntime()) {
+      return BUNDLED_MIGRATION_FILES.map((entry) => ({
+        version: entry.version,
+        name: entry.name,
+        filePath: `bundle://src/server/db/migrations/${entry.filename}`,
+        checksum: crypto.createHash('sha256').update(entry.sql, 'utf-8').digest('hex'),
+        sql: entry.sql,
+      }));
+    }
+
     if (!fs.existsSync(this.migrationsDir)) {
       return [];
     }

@@ -1,0 +1,26 @@
+{
+  // Cloudflare Worker configuration for the Neecap Music app.
+  // (Wrangler reads TOML, JSON and JSONC; this workspace's Worker tooling uses wrangler.jsonc.)
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "neecap-music",
+  "main": "worker/index.ts",
+  // node:http server + node:fs + process.env + pg-cloudflare sockets require nodejs_compat.
+  "compatibility_date": "2025-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Prebuilt Vite output (npm run build). Non-/api/* paths are served as static assets.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": {
+    "enabled": true
+  },
+  // Neon PostgreSQL connection string for the relational persistence layer.
+  // Provide it as a Worker secret (Project Secrets / `wrangler secret put DATABASE_URL`).
+  // Without it the app starts in its ephemeral fallback mode (no durable storage in a Worker).
+  "secrets": {
+    "required": ["DATABASE_URL"]
+  }
+}

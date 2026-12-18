@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import pg from 'pg';
+import { isCloudflareWorkersRuntime } from './runtime.ts';
 import type {
   DbConnectionConfig,
   DbQueryResult,
@@ -94,6 +95,79 @@ export class PgPoolTransportAdapter implements ConnectionTransportAdapter {
   }
 }
 
+/**
+ * Cloudflare Workers transport: no socket can be reused across requests ("Cannot perform I/O on
+ * behalf of a different request"), so instead of a long-lived Pool every query / transaction opens
+ * a short-lived `pg.Client` and closes it when finished. `pg` detects the Workers runtime and uses
+ * `pg-cloudflare`'s socket implementation, so the same SQL runs unchanged on Neon PostgreSQL.
+ * Use Neon's pooled endpoint (`-pooler`) or Hyperdrive in front of the database to keep connection
+ * setup cheap.
+ */
+export class WorkersPgClientTransportAdapter implements ConnectionTransportAdapter {
+  public readonly transportKind: DbTransportKind = 'pg_workers';
+  private readonly clientConfig: pg.ClientConfig;
+
+  constructor(
+    config: Required<Pick<DbConnectionConfig, 'connectionString'>> & DbConnectionConfig
+  ) {
+    this.clientConfig = {
+      connectionString: config.connectionString,
+      ssl: { rejectUnauthorized: config.sslRejectUnauthorized ?? false },
+      connectionTimeoutMillis: config.connectionTimeoutMillis ?? 10_000,
+    };
+  }
+
+  private async openClient(): Promise<pg.Client> {
+    const client = new pg.Client(this.clientConfig);
+    await client.connect();
+    return client;
+  }
+
+  public async query<T extends DbQueryResultRow = DbQueryResultRow>(
+    sql: string,
+    params?: readonly unknown[]
+  ): Promise<DbQueryResult<T>> {
+    const client = await this.openClient();
+    try {
+      const res = await client.query<T>(sql, params ? [...params] : undefined);
+      return {
+        rows: res.rows,
+        rowCount: res.rowCount,
+      };
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  }
+
+  public async connectClient(): Promise<PooledClient> {
+    const client = await this.openClient();
+    return {
+      query: async <T extends DbQueryResultRow = DbQueryResultRow>(
+        sql: string,
+        params?: readonly unknown[]
+      ): Promise<DbQueryResult<T>> => {
+        const res = await client.query<T>(sql, params ? [...params] : undefined);
+        return {
+          rows: res.rows,
+          rowCount: res.rowCount,
+        };
+      },
+      release: () => {
+        void client.end().catch(() => undefined);
+      },
+    };
+  }
+
+  public async ping(): Promise<boolean> {
+    await this.query('SELECT 1 AS ok');
+    return true;
+  }
+
+  public async close(): Promise<void> {
+    // Nothing is kept open between operations.
+  }
+}
+
 export class DatabaseConnection implements DbQueryable {
   private adapter: ConnectionTransportAdapter | null = null;
   private connected = false;
@@ -161,10 +235,15 @@ export class DatabaseConnection implements DbQueryable {
         this.lastError = null;
         return false;
       }
-      this.adapter = new PgPoolTransportAdapter({
-        ...cfg,
-        connectionString: cfg.connectionString.trim(),
-      });
+      this.adapter = isCloudflareWorkersRuntime()
+        ? new WorkersPgClientTransportAdapter({
+            ...cfg,
+            connectionString: cfg.connectionString.trim(),
+          })
+        : new PgPoolTransportAdapter({
+            ...cfg,
+            connectionString: cfg.connectionString.trim(),
+          });
     }
 
     try {

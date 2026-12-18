@@ -29,7 +29,7 @@ export interface DbTransaction extends DbQueryable {
   readonly transactionId: string;
 }
 
-export type DbTransportKind = 'pg_pool' | 'custom_adapter';
+export type DbTransportKind = 'pg_pool' | 'pg_workers' | 'custom_adapter';
 
 export interface DbConnectionConfig {
   connectionString?: string;

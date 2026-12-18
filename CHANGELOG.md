@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-18 — Cloudflare Worker Deployment (wrangler.jsonc, Worker entry, Node-compat runtime)
+
+### Added
+- **Worker configuration (`wrangler.jsonc`)**: `main = worker/index.ts`, `compatibility_date = 2025-11-01`, `compatibility_flags = ["nodejs_compat"]`, static assets from `./dist` (binding `ASSETS`, SPA fallback, `run_worker_first = ["/api/*"]`), `observability.enabled`, and `secrets.required = ["DATABASE_URL"]`. Wrangler reads TOML/JSON/JSONC; JSONC is used because this workspace's Worker tooling (Project Secrets / Publish) reads `wrangler.jsonc`.
+- **Worker entry (`worker/index.ts`)**: `/api/*` is bridged to the shared Express app through `cloudflare:node`'s `httpServerHandler`; all other paths fall back to the `ASSETS` binding. Local typings for `cloudflare:node` live in `worker/cloudflare-node.d.ts` (avoids mixing full Workers global typings with DOM/Node typings).
+- **Workers-safe persistence (`src/server/db/runtime.ts`, `connection.ts`, `types.ts`)**: `isCloudflareWorkersRuntime()` detects `navigator.userAgent === 'Cloudflare-Workers'`. `DatabaseConnection` then selects `WorkersPgClientTransportAdapter` (`transportKind = 'pg_workers'`): every query/transaction opens and closes its own `pg.Client` (through `pg-cloudflare` sockets) because Workers cannot reuse sockets across requests; Node.js keeps using the `pg.Pool`.
+- **Bundled migration SQL (`src/server/db/bundledMigrations.ts`, `scripts/generate-migration-bundle.mjs`, `migrationManager.ts`)**: Workers have no repository checkout on disk, so `MigrationManager.loadMigrationFiles()` returns the inlined SQL on Workers (identical checksums to the `.sql` files). Regenerate with `node scripts/generate-migration-bundle.mjs`; parity is asserted by tests.
+- **Dependencies (`package.json`, `package-lock.json`)**: `wrangler@^4.176.0`, `@cloudflare/workers-types@^5.20261217.1` (dev), npm override `iconv-lite@^0.6.3` (Express/body-parser's 0.4.x build required disabled stream shims and crashed the Worker at startup), and scripts `worker:dev`, `worker:dry-run`, `worker:deploy`.
+- **Tests (`src/server/db/__tests__/workerRuntime.test.ts`, W-1..W-5)**: wrangler config assertions, byte-for-byte migration bundle parity, Workers runtime detection / bundled migration source / `pg_workers` transport, live HTTP check of the shared Express app, and Worker entry wiring. Registered in `npm test`.
+
+### Changed
+- **Shared Express app (`src/server/app.ts`, `server.ts`)**: API routes moved from `server.ts` into `createApp()`; `server.ts` is now only the Node entry (Vite dev middleware / `dist` static serving + `app.listen`). The Worker entry imports `src/server/app.ts`, so Vite and static file serving are not bundled into the Worker.
+- **`tsconfig.json`**: includes `worker`; existing source assertions in `correctionQueueMetadata.test.ts` and `neonSchemaFinalization.test.ts` now point at `src/server/app.ts`.
+- **`.gitignore`**: ignores `dist-worker/`, `.wrangler/`, `.dev.vars*` (local Worker artifacts/secrets).
+
+### Notes
+- Baseline: extracted from the uploaded `Neecy-Recap-main 3.zip`; no database migration, Neon data change, or GitHub Actions workflow change is included in this entry.
+- `DATABASE_URL` (Neon connection string) must be provided as a Worker secret for durable persistence (Project Secrets or `wrangler secret put DATABASE_URL`). Without it the Worker runs in the ephemeral in-memory fallback mode (no disk persistence, empty store on cold start).
+- On Workers, long-running background tasks started after an HTTP response (`POST /api/v1/scrobbles/sync`, `POST /api/v1/scrobbles/enrich`) are subject to the runtime's request-lifetime limits; the scheduled GitHub Actions scripts (`scripts/scrobble-sync.ts`, `scripts/metadata-enrichment.ts`) remain the reliable way to run sync/enrichment in production. This entry does not change those workflows.
+- Verified locally: `tsc --noEmit`, `npm test` (85/85), `npm run build`, `wrangler deploy --dry-run`, `wrangler dev` smoke test (health/dashboard/static/SPA/JSON POST/PUT), and the Node `tsx server.ts` entry. Real Neon connectivity from a deployed Worker was not exercised here (no database credentials in this workspace).
+
 ## 2026-12-18 — Final Correction: Metadata Integrity & Worker Lease Management
 
 ### Fixed

@@ -59,6 +59,7 @@ function runtimeSourceFiles(): string[] {
   const serverRoot = path.join(root, 'src', 'server');
   const files = [
     path.join(root, 'server.ts'),
+    path.join(serverRoot, 'app.ts'),
     ...listSourceFiles(path.join(root, 'src', 'shared')),
     ...listSourceFiles(path.join(root, 'src', 'client', 'lib')),
   ];
