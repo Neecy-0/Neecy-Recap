@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { LogIn, LogOut, RefreshCw } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import { RefreshCw } from 'lucide-react';
 
 export type AppRoute = 'dashboard' | 'explorer' | 'workbench' | 'booklet' | 'settings';
 
@@ -9,10 +8,6 @@ interface TopBarProps {
   onNavigate: (route: AppRoute, path?: string) => void;
   onQuickSync: () => void;
   isSyncing: boolean;
-  user: User | null;
-  authReady: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -20,10 +15,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNavigate,
   onQuickSync,
   isSyncing,
-  user,
-  authReady,
-  onSignIn,
-  onSignOut,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -36,7 +27,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   ];
 
   const isWorkbench = activeRoute === 'workbench';
-  const shortName = user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Account';
 
   return (
     <header
@@ -114,51 +104,6 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Zone 3: Primary Actions */}
         <div className={`flex items-center shrink-0 ${isWorkbench ? 'gap-1.5' : 'gap-2.5'}`}>
-          {authReady && !user && (
-            <button
-              type="button"
-              onClick={onSignIn}
-              title="Sign in with Google"
-              aria-label="Sign in with Google"
-              className={
-                isWorkbench
-                  ? 'inline-flex items-center justify-center p-1 text-[11px] font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] hover:border-[#111111] dark:hover:border-[#FFE8A3] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
-                  : 'inline-flex items-center gap-1.5 px-3 py-[7px] text-[0.72rem] font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] hover:border-[#111111] dark:hover:border-[#FFE8A3] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
-              }
-            >
-              <LogIn className="w-3 h-3" strokeWidth={2.2} aria-hidden="true" />
-              {!isWorkbench && <span>Sign In</span>}
-            </button>
-          )}
-
-          {authReady && user && (
-            <div className="inline-flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onNavigate('settings', '/settings')}
-                title={user.email || shortName}
-                className={
-                  isWorkbench
-                    ? 'inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] hover:border-[#111111] dark:hover:border-[#FFE8A3] whitespace-nowrap shrink-0 cursor-pointer'
-                    : 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-[6px] text-[0.72rem] font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] hover:border-[#111111] dark:hover:border-[#FFE8A3] whitespace-nowrap shrink-0 cursor-pointer'
-                }
-              >
-                <span className="max-w-[100px] truncate">{shortName}</span>
-              </button>
-              {!isWorkbench && (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  title="Sign out"
-                  aria-label="Sign out"
-                  className="inline-flex items-center justify-center p-[7px] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] transition-colors shrink-0 cursor-pointer"
-                >
-                  <LogOut className="w-3 h-3" strokeWidth={2.2} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
-
           <button
             type="button"
             onClick={onQuickSync}

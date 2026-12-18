@@ -1,24 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import type { User } from 'firebase/auth';
-import { Cloud, Database, Download, LogIn, LogOut, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Database, Download, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react';
 import type { DataStatusSummary, ListenBrainzSyncMode, SyncCheckpoint, SyncJob } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatLocalDate, formatLocalDateTime } from '../lib/time.ts';
 import { clearAllLocalCache } from '../lib/idb.ts';
-import {
-  fetchCloudSettings,
-  listCloudWorkspaces,
-  saveCloudSettings,
-  saveCloudWorkspace,
-} from '../lib/firebaseSync.ts';
 
 interface SettingsViewProps {
   theme: 'light' | 'dark' | 'system';
   setTheme: (t: 'light' | 'dark' | 'system') => void;
-  user: User | null;
-  authReady: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
   onDataChanged: () => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
@@ -26,10 +15,6 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   setTheme,
-  user,
-  authReady,
-  onSignIn,
-  onSignOut,
   onDataChanged,
   onNotify,
 }) => {
@@ -39,7 +24,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [jobs, setJobs] = useState<SyncJob[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [enriching, setEnriching] = useState(false);
-  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   const [importFormat, setImportFormat] = useState<'csv' | 'json'>('csv');
   const [importContent, setImportContent] = useState('');
@@ -89,74 +73,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const trimmed = username.trim();
       const res = await api.updateSettings({ listenbrainzUsername: trimmed });
       setCheckpoint(res.activeCheckpoint);
-      if (user && user.emailVerified) {
-        await saveCloudSettings(user, {
-          theme,
-          listenbrainzUsername: trimmed,
-          autoEnrichOnSync: Boolean(res.settings.autoEnrichOnSync),
-        });
-      }
       onNotify('Saved ListenBrainz username.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to save settings', 'error');
-    }
-  };
-
-  const handleCloudSyncNow = async () => {
-    if (!user || !user.emailVerified) {
-      onNotify('Sign in with a verified Google account to sync to cloud.', 'error');
-      return;
-    }
-    setCloudSyncing(true);
-    try {
-      const [localSettingsRes, localWsRes, cloudSettings, cloudWorkspaces] = await Promise.all([
-        api.getSettings(),
-        api.listWorkspaces(),
-        fetchCloudSettings(user.uid),
-        listCloudWorkspaces(user.uid),
-      ]);
-
-      const nextUsername =
-        username.trim() ||
-        localSettingsRes.settings.listenbrainzUsername ||
-        cloudSettings?.listenbrainzUsername ||
-        '';
-      if (nextUsername && nextUsername !== localSettingsRes.settings.listenbrainzUsername) {
-        await api.updateSettings({ listenbrainzUsername: nextUsername });
-        setUsername(nextUsername);
-      }
-
-      await saveCloudSettings(user, {
-        theme,
-        listenbrainzUsername: nextUsername,
-        autoEnrichOnSync: Boolean(localSettingsRes.settings.autoEnrichOnSync),
-      });
-
-      const localById = new Map(localWsRes.workspaces.map((w) => [w.id, w]));
-      const cloudById = new Map(cloudWorkspaces.map((w) => [w.id, w]));
-
-      for (const localWs of localWsRes.workspaces) {
-        if (!cloudById.has(localWs.id)) {
-          await saveCloudWorkspace(user, localWs);
-        }
-      }
-      for (const cloudWs of cloudWorkspaces) {
-        if (!localById.has(cloudWs.id)) {
-          await api.createWorkspace({
-            id: cloudWs.id,
-            name: cloudWs.name,
-            canvas: cloudWs.canvas,
-            blocks: cloudWs.blocks,
-          });
-        }
-      }
-
-      onDataChanged();
-      onNotify('Synced preferences and workspaces with cloud storage.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Cloud sync failed', 'error');
-    } finally {
-      setCloudSyncing(false);
     }
   };
 
@@ -285,63 +204,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           ))}
         </div>
-      </section>
-
-      {/* Cloud Account & Cross-Device Sync */}
-      <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-              Cloud Account &amp; Workspace Sync
-            </h2>
-            <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
-              Sign in with Google to persist your theme, ListenBrainz handle, and Workbench workspaces across sessions.
-            </p>
-          </div>
-
-          {authReady && user ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCloudSyncNow}
-                disabled={cloudSyncing}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Cloud className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-pulse' : ''}`} aria-hidden="true" />
-                <span>{cloudSyncing ? 'Syncing Cloud...' : 'Sync Preferences & Workspaces'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Sign Out</span>
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onSignIn}
-              disabled={!authReady}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            >
-              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Continue with Google</span>
-            </button>
-          )}
-        </div>
-
-        {authReady && user && (
-          <div className="pt-3 border-t border-[#ECEBE4] dark:border-[#2A2A27] flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="font-medium text-[#111111] dark:text-[#E1DCC9]">
-              {user.displayName || 'Google User'}
-            </div>
-            <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
-              {user.email}
-            </div>
-          </div>
-        )}
       </section>
 
       {/* ListenBrainz Synchronization */}

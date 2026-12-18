@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { fitLabelToWidth } from '../shared/labels.ts';
 import { VIZ_FONT_MONO } from '../shared/theme.ts';
@@ -8,13 +9,19 @@ const RadarChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const series = result.multidimensional.slice(0, mode === 'compact' ? 3 : 5);
   const axes = series[0]?.axes.map((a) => a.axis) ?? [];
   const axisCount = Math.max(3, axes.length);
@@ -92,8 +99,8 @@ const RadarChart: React.FC<VizModelProps> = ({
         );
       })}
 
-      {series.map((s, sIdx) => {
-        const col = palette.colors[sIdx % palette.colors.length];
+      {series.map((s) => {
+        const col = resolver.resolveSeriesColor(s.colorKey || s.label);
         const coords = s.axes.map((ax, i) => {
           const a = (i / axisCount) * Math.PI * 2 - Math.PI / 2;
           const dist = (Math.max(0, Math.min(100, ax.value)) / 100) * r;
@@ -134,14 +141,17 @@ const RadarChart: React.FC<VizModelProps> = ({
 
       {showSideLegend && (
         <g transform={`translate(${chartW + 4}, 24)`}>
-          {series.map((s, i) => (
-            <g key={s.label} transform={`translate(0, ${i * 22})`}>
-              <rect x={0} y={2} width={10} height={10} fill={palette.colors[i % palette.colors.length]} />
-              <text x={15} y={10.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9.5}>
-                {fitLabelToWidth(s.label, legendW - 22, 9.5)}
-              </text>
-            </g>
-          ))}
+          {series.map((s, i) => {
+            const col = resolver.resolveSeriesColor(s.colorKey || s.label);
+            return (
+              <g key={s.label} transform={`translate(0, ${i * 22})`}>
+                <rect x={0} y={2} width={10} height={10} fill={col} />
+                <text x={15} y={10.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9.5}>
+                  {fitLabelToWidth(s.label, legendW - 22, 9.5)}
+                </text>
+              </g>
+            );
+          })}
         </g>
       )}
 
@@ -151,9 +161,10 @@ const RadarChart: React.FC<VizModelProps> = ({
             const colW = (width - 20) / 2;
             const col = i % 2;
             const row = Math.floor(i / 2);
+            const swatchCol = resolver.resolveSeriesColor(s.colorKey || s.label);
             return (
               <g key={s.label} transform={`translate(${col * colW}, ${row * 15})`}>
-                <rect x={0} y={2} width={8} height={8} fill={palette.colors[i % palette.colors.length]} />
+                <rect x={0} y={2} width={8} height={8} fill={swatchCol} />
                 <text x={12} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={8.5}>
                   {fitLabelToWidth(s.label, colW - 18, 8.5)}
                 </text>

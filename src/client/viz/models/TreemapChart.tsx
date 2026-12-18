@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { squarifyTreemap } from '../shared/geometry.ts';
 import { fitLabelToWidth } from '../shared/labels.ts';
@@ -10,13 +11,19 @@ const TreemapChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const positiveRows = result.rows.filter((r) => r.value > 0);
   const maxTiles = mode === 'compact' ? 10 : mode === 'standard' ? 16 : 24;
   const visibleRows = positiveRows.slice(0, maxTiles);
@@ -61,10 +68,13 @@ const TreemapChart: React.FC<VizModelProps> = ({
       svgRef={svgRef}
     >
       {rects.map((rc) => {
-        const col = palette.colors[rc.index % palette.colors.length];
+        const col =
+          rc.item.key === '__other_tiles__'
+            ? palette.semantic.other
+            : resolver.resolveRowColor(rc.item.data);
+        const textFill = resolver.getTextColorOn(col);
         const lightTile = isLightHex(col);
-        const textFill = lightTile ? '#111111' : '#FFFFFF';
-        const subFill = lightTile ? 'rgba(17,17,17,0.76)' : 'rgba(255,255,255,0.82)';
+        const subFill = lightTile ? 'rgba(17,17,17,0.78)' : 'rgba(255,255,255,0.84)';
         const tileW = Math.max(1, rc.w - 2);
         const tileH = Math.max(1, rc.h - 2);
         const showTitle = encoding.showLabels && tileW >= 46 && tileH >= 24;
@@ -94,6 +104,20 @@ const TreemapChart: React.FC<VizModelProps> = ({
               stroke={palette.bg}
               strokeWidth={1.5}
             />
+            {rc.item.key !== '__other_tiles__' && (() => {
+              const sec = resolver.getSecondaryStyle(rc.item.data.colorKey || rc.item.key);
+              if (!sec.isOverflow || !sec.patternId || tileW < 8 || tileH < 8) return null;
+              return (
+                <rect
+                  x={rc.x + 1}
+                  y={rc.y + 1}
+                  width={tileW}
+                  height={tileH}
+                  fill={`url(#${sec.patternId})`}
+                  pointerEvents="none"
+                />
+              );
+            })()}
             {showTitle && (
               <text
                 x={rc.x + 7}

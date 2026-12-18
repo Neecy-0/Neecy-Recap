@@ -1,21 +1,8 @@
 import React from 'react';
-import type { FirestoreErrorInfo } from '../lib/firebase.ts';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
-}
-
-function tryParseFirestoreError(message: string): FirestoreErrorInfo | null {
-  try {
-    const parsed = JSON.parse(message) as Partial<FirestoreErrorInfo>;
-    if (parsed && typeof parsed.error === 'string' && typeof parsed.operationType === 'string') {
-      return parsed as FirestoreErrorInfo;
-    }
-  } catch {
-    // Plain error message
-  }
-  return null;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -41,7 +28,6 @@ export class ErrorBoundary extends React.Component<
     }
 
     const rawMessage = this.state.error?.message || 'An unexpected error occurred.';
-    const fsInfo = tryParseFirestoreError(rawMessage);
 
     return (
       <div className="min-h-screen bg-[#FCF1D0] dark:bg-[#121212] text-[#111111] dark:text-[#E1DCC9] flex items-center justify-center p-6">
@@ -50,9 +36,7 @@ export class ErrorBoundary extends React.Component<
             Something went wrong
           </h1>
           <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
-            {fsInfo
-              ? `Cloud sync operation (${fsInfo.operationType}${fsInfo.path ? ` on ${fsInfo.path}` : ''}) could not be completed: ${fsInfo.error}`
-              : rawMessage}
+            {rawMessage}
           </p>
           <div className="flex items-center gap-3 pt-2">
             <button

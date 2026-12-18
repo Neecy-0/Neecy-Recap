@@ -10,6 +10,7 @@ import { VIZ_CATALOG } from './catalog.ts';
 import { VIZ_REGISTRY } from './registry.ts';
 import { VizErrorBoundary, VizLoadingSkeleton } from './shared/lifecycle.tsx';
 import { getPresentationMode, useContainerSize } from './shared/responsive.ts';
+import { createColorResolver } from './color/resolver.ts';
 import { resolveVizPalette, useIsDarkTheme } from './shared/theme.ts';
 import { VizTooltipOverlay } from './shared/tooltip.tsx';
 import type { VizTooltipData } from './shared/types.ts';
@@ -50,6 +51,10 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
   const palette = useMemo(
     () => resolveVizPalette(encoding.palette, isDark),
     [encoding.palette, isDark]
+  );
+  const colorResolver = useMemo(
+    () => createColorResolver(palette, query, result),
+    [palette, query, result]
   );
 
   const validation = useMemo(() => {
@@ -139,6 +144,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
             encoding={encoding}
             result={result}
             palette={palette}
+            colorResolver={colorResolver}
             accessibleDescription={accessibleText}
             svgRef={svgRef}
             onHover={setTooltip}

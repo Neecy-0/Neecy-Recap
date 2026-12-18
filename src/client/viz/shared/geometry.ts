@@ -189,6 +189,7 @@ export function computeBoxStats(values: number[]): BoxStatsComputed {
 
 export interface ForceNodePos {
   id: string;
+  colorKey: string;
   x: number;
   y: number;
   degree: number;
@@ -207,6 +208,7 @@ export function computeForceLayout(
   const targetSet = new Set<string>();
   const degreeMap = new Map<string, number>();
   const weightMap = new Map<string, number>();
+  const nodeColorKeyMap = new Map<string, string>();
 
   for (const l of links) {
     sourceSet.add(l.source);
@@ -215,6 +217,12 @@ export function computeForceLayout(
     degreeMap.set(l.target, (degreeMap.get(l.target) ?? 0) + 1);
     weightMap.set(l.source, (weightMap.get(l.source) ?? 0) + l.value);
     weightMap.set(l.target, (weightMap.get(l.target) ?? 0) + l.value);
+    if (l.sourceColorKey && !nodeColorKeyMap.has(l.source)) {
+      nodeColorKeyMap.set(l.source, l.sourceColorKey);
+    }
+    if (l.targetColorKey && !nodeColorKeyMap.has(l.target)) {
+      nodeColorKeyMap.set(l.target, l.targetColorKey);
+    }
   }
 
   const nodeIds = Array.from(degreeMap.keys());
@@ -232,6 +240,7 @@ export function computeForceLayout(
     const ringFactor = isSrc && !isTgt ? 0.68 : 1;
     return {
       id,
+      colorKey: nodeColorKeyMap.get(id) ?? id,
       x: cx + Math.cos(angle) * rx * ringFactor,
       y: cy + Math.sin(angle) * ry * ringFactor,
       degree: degreeMap.get(id) ?? 1,
@@ -312,6 +321,7 @@ export function computeForceLayout(
 
 export interface SankeyNodeLayout {
   name: string;
+  colorKey: string;
   side: 'left' | 'right';
   x: number;
   y: number;
@@ -323,6 +333,8 @@ export interface SankeyNodeLayout {
 export interface SankeyLinkLayout {
   source: string;
   target: string;
+  sourceColorKey: string;
+  targetColorKey: string;
   value: number;
   y1Top: number;
   y1Bottom: number;
@@ -346,9 +358,13 @@ export function computeSankeyLayout(
 
   const leftTotals = new Map<string, number>();
   const rightTotals = new Map<string, number>();
+  const leftKeys = new Map<string, string>();
+  const rightKeys = new Map<string, string>();
   for (const l of positiveLinks) {
     leftTotals.set(l.source, (leftTotals.get(l.source) ?? 0) + l.value);
     rightTotals.set(l.target, (rightTotals.get(l.target) ?? 0) + l.value);
+    if (l.sourceColorKey && !leftKeys.has(l.source)) leftKeys.set(l.source, l.sourceColorKey);
+    if (l.targetColorKey && !rightKeys.has(l.target)) rightKeys.set(l.target, l.targetColorKey);
   }
 
   const leftNames = Array.from(leftTotals.keys()).sort(
@@ -388,6 +404,7 @@ export function computeSankeyLayout(
     const h = Math.max(4, val * scale);
     const node: SankeyNodeLayout = {
       name,
+      colorKey: leftKeys.get(name) ?? name,
       side: 'left',
       x: leftX,
       y: curLeftY,
@@ -405,6 +422,7 @@ export function computeSankeyLayout(
     const h = Math.max(4, val * scale);
     const node: SankeyNodeLayout = {
       name,
+      colorKey: rightKeys.get(name) ?? name,
       side: 'right',
       x: rightX,
       y: curRightY,
@@ -442,6 +460,8 @@ export function computeSankeyLayout(
     ribbons.push({
       source: l.source,
       target: l.target,
+      sourceColorKey: ln.colorKey,
+      targetColorKey: rn.colorKey,
       value: l.value,
       y1Top: y1,
       y1Bottom: y1 + h1,
@@ -457,6 +477,7 @@ export function computeSankeyLayout(
 
 export interface ChordArcNode {
   name: string;
+  colorKey: string;
   startAngle: number;
   endAngle: number;
   midAngle: number;
@@ -467,6 +488,8 @@ export interface ChordArcNode {
 export interface ChordRibbon {
   source: string;
   target: string;
+  sourceColorKey: string;
+  targetColorKey: string;
   value: number;
   sStart: number;
   sEnd: number;
@@ -483,9 +506,12 @@ export function computeChordLayout(
   if (positive.length === 0) return { nodes: [], ribbons: [] };
 
   const nodeWeights = new Map<string, number>();
+  const nodeColorKeys = new Map<string, string>();
   for (const l of positive) {
     nodeWeights.set(l.source, (nodeWeights.get(l.source) ?? 0) + l.value);
     nodeWeights.set(l.target, (nodeWeights.get(l.target) ?? 0) + l.value);
+    if (l.sourceColorKey && !nodeColorKeys.has(l.source)) nodeColorKeys.set(l.source, l.sourceColorKey);
+    if (l.targetColorKey && !nodeColorKeys.has(l.target)) nodeColorKeys.set(l.target, l.targetColorKey);
   }
 
   const topNames = Array.from(nodeWeights.entries())
@@ -520,6 +546,7 @@ export function computeChordLayout(
     angleCursor = endAngle + padAngle;
     return {
       name,
+      colorKey: nodeColorKeys.get(name) ?? name,
       startAngle,
       endAngle,
       midAngle: (startAngle + endAngle) / 2,
@@ -546,6 +573,8 @@ export function computeChordLayout(
     ribbons.push({
       source: l.source,
       target: l.target,
+      sourceColorKey: sn.colorKey,
+      targetColorKey: tn.colorKey,
       value: l.value,
       sStart,
       sEnd: sStart + sSpan,

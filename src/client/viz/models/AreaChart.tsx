@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeAxisTickSkip, fitLabelToWidth } from '../shared/labels.ts';
 import { computeNiceTicks, formatCompactNumber, linearScale, scaleValue } from '../shared/scales.ts';
@@ -9,13 +10,20 @@ const AreaChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
+  const seriesColor = resolver.resolveSeriesColor();
   const rows = result.rows;
   const hasNegative = rows.some((r) => r.value < 0);
   const useLog = encoding.scaleType === 'log' && !hasNegative;
@@ -100,7 +108,7 @@ const AreaChart: React.FC<VizModelProps> = ({
       {areaD && (
         <path
           d={areaD}
-          fill={palette.colors[0]}
+          fill={seriesColor}
           fillOpacity={Math.min(0.28, encoding.opacity * 0.24)}
         />
       )}
@@ -109,7 +117,7 @@ const AreaChart: React.FC<VizModelProps> = ({
         <path
           d={pathD}
           fill="none"
-          stroke={palette.colors[0]}
+          stroke={seriesColor}
           strokeWidth={Math.max(1.5, encoding.strokeWidth)}
           strokeOpacity={encoding.opacity}
           strokeLinejoin="round"
@@ -151,7 +159,7 @@ const AreaChart: React.FC<VizModelProps> = ({
               onHover({
                 label: p.row.label,
                 detail: `${p.row.value} (${p.row.share}% · ${p.row.rawCount} raw)`,
-                swatch: palette.colors[0],
+                swatch: p.row.isZero ? palette.zeroFill : seriesColor,
               })
             }
             onMouseLeave={() => onHover(null)}
@@ -168,7 +176,7 @@ const AreaChart: React.FC<VizModelProps> = ({
                 cx={p.x}
                 cy={p.y}
                 r={p.row.isZero ? 2.5 : 3.2}
-                fill={p.row.isZero ? palette.zeroFill : palette.colors[0]}
+                fill={p.row.isZero ? palette.zeroFill : seriesColor}
                 stroke={palette.bg}
                 strokeWidth={1}
               />

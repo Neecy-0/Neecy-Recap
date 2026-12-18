@@ -1,8 +1,9 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { fitLabelToWidth } from '../shared/labels.ts';
 import { formatCompactNumber } from '../shared/scales.ts';
-import { VIZ_FONT_MONO, isLightHex } from '../shared/theme.ts';
+import { VIZ_FONT_MONO } from '../shared/theme.ts';
 import type { VizModelProps } from '../shared/types.ts';
 
 function arcRingPath(
@@ -31,13 +32,19 @@ const SunburstChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const parents = (result.hierarchy.children || []).slice(0, 8);
   const total = Math.max(1, parents.reduce((a, b) => a + b.value, 0));
 
@@ -62,15 +69,16 @@ const SunburstChart: React.FC<VizModelProps> = ({
       accessibleDescription={accessibleDescription}
       svgRef={svgRef}
     >
-      {parents.map((p, i) => {
+      {parents.map((p) => {
         const span = (p.value / total) * Math.PI * 2;
         const pStart = angle;
         const pEnd = angle + span;
         const pMid = (pStart + pEnd) / 2;
         angle = pEnd;
 
-        const col = palette.colors[i % palette.colors.length];
-        const textFill = isLightHex(col) ? '#111111' : '#FFFFFF';
+        const parentKey = p.colorKey || p.name;
+        const col = resolver.resolveHierarchyColor(parentKey, parentKey, 1);
+        const textFill = resolver.getTextColorOn(col);
         const cTotal = Math.max(1, (p.children || []).reduce((a, b) => a + b.value, 0));
         let cAngle = pStart;
 
@@ -120,13 +128,14 @@ const SunburstChart: React.FC<VizModelProps> = ({
               const cSpan = (c.value / cTotal) * span;
               const cEnd = cAngle + cSpan;
               const d = arcRingPath(cx, cy, cAngle, cEnd, r2 + 2, r3);
+              const childCol = resolver.resolveHierarchyColor(parentKey, c.colorKey || c.name, 2);
               cAngle = cEnd;
               return (
                 <path
                   key={`${p.name}-${c.name}`}
                   d={d}
-                  fill={col}
-                  fillOpacity={0.55 * encoding.opacity}
+                  fill={childCol}
+                  fillOpacity={encoding.opacity}
                   stroke={palette.bg}
                   strokeWidth={1}
                   className="cursor-pointer"
@@ -135,7 +144,7 @@ const SunburstChart: React.FC<VizModelProps> = ({
                     onHover({
                       label: `${p.name} → ${c.name}`,
                       detail: `${c.value} scrobbles`,
-                      swatch: col,
+                      swatch: childCol,
                     })
                   }
                   onMouseLeave={() => onHover(null)}
@@ -170,14 +179,18 @@ const SunburstChart: React.FC<VizModelProps> = ({
 
       {showSideLegend && (
         <g transform={`translate(${chartW + 4}, 20)`}>
-          {parents.slice(0, Math.max(3, Math.floor((height - 32) / 20))).map((p, i) => (
-            <g key={p.name} transform={`translate(0, ${i * 20})`}>
-              <rect x={0} y={2} width={9} height={9} fill={palette.colors[i % palette.colors.length]} />
-              <text x={14} y={10} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9.5}>
-                {fitLabelToWidth(p.name, legendW - 56, 9.5)} ({formatCompactNumber(p.value)})
-              </text>
-            </g>
-          ))}
+          {parents.slice(0, Math.max(3, Math.floor((height - 32) / 20))).map((p, i) => {
+            const pKey = p.colorKey || p.name;
+            const pCol = resolver.resolveHierarchyColor(pKey, pKey, 1);
+            return (
+              <g key={p.name} transform={`translate(0, ${i * 20})`}>
+                <rect x={0} y={2} width={9} height={9} fill={pCol} />
+                <text x={14} y={10} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9.5}>
+                  {fitLabelToWidth(p.name, legendW - 56, 9.5)} ({formatCompactNumber(p.value)})
+                </text>
+              </g>
+            );
+          })}
         </g>
       )}
     </VizSvgFrame>

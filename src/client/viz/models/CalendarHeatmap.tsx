@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { formatCompactNumber } from '../shared/scales.ts';
 import { VIZ_FONT_MONO } from '../shared/theme.ts';
@@ -12,13 +13,19 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const maxDays = mode === 'compact' ? 112 : 366;
   const rows = result.rows.slice(-maxDays);
   const maxVal = Math.max(1, ...rows.map((r) => r.value));
@@ -123,8 +130,8 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
         const x = originX + c.col * (cellSize + gap);
         const y = originY + c.weekday * (cellSize + gap);
         const isEmpty = c.row.value <= 0;
-        const opacity = isEmpty ? 1 : 0.22 + 0.78 * (c.row.value / maxVal);
-        const fill = isEmpty ? palette.surfaceMuted : palette.colors[0];
+        const t = isEmpty ? 0 : Math.max(0.05, Math.min(1, c.row.value / maxVal));
+        const fill = isEmpty ? palette.surfaceMuted : resolver.resolveSequential(t);
 
         return (
           <rect
@@ -135,7 +142,7 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
             height={cellSize}
             rx={cellSize >= 10 ? 1.5 : 0}
             fill={fill}
-            fillOpacity={opacity * (isEmpty ? 1 : encoding.opacity)}
+            fillOpacity={isEmpty ? 1 : encoding.opacity}
             stroke={c.row.isMissing ? palette.missingStroke : palette.grid}
             strokeWidth={0.8}
             strokeDasharray={c.row.isMissing ? '2 2' : undefined}
@@ -167,8 +174,8 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
               y={0}
               width={9}
               height={9}
-              fill={lvl === 0 ? palette.surfaceMuted : palette.colors[0]}
-              fillOpacity={lvl === 0 ? 1 : 0.22 + 0.78 * lvl}
+              fill={lvl === 0 ? palette.surfaceMuted : resolver.resolveSequential(lvl)}
+              fillOpacity={lvl === 0 ? 1 : encoding.opacity}
               stroke={palette.grid}
               strokeWidth={0.6}
             />

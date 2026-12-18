@@ -5,6 +5,7 @@ import type {
   AlbumEntity,
   AppSettings,
   ArtistEntity,
+  BookletDocument,
   MetadataStatus,
   NormalizedScrobble,
   RawScrobble,
@@ -14,9 +15,15 @@ import type {
   TrackEntity,
   WorkspaceConfig,
 } from '../../shared/types.ts';
+import { computePayloadSha256 } from '../db/repositories/listeningRepository.ts';
+import type { DbHealthStatus } from '../db/types.ts';
 import { deriveMainAndSubGenre } from '../domain/genreClassifier.ts';
 import type { RecordingDimensionMetadata } from '../integrations/listenbrainz.ts';
-import { initNeonSync, loadSnapshotFromNeon, saveSnapshotToNeon } from './neonSync.ts';
+import {
+  NeonPersistenceGateway,
+  type BatchIngestItem,
+} from './neonPersistenceGateway.ts';
+import type { RawBatchCheckpointAdvance } from '../db/services/rawIngestionService.ts';
 
 interface PersistedSnapshot {
   rawScrobbles: RawScrobble[];
@@ -31,7 +38,7 @@ interface PersistedSnapshot {
 
 const DATA_FILE = path.resolve(process.cwd(), '.neecap-store.json');
 
-class PersistenceStore {
+export class PersistenceStore {
   private state: PersistedSnapshot = {
     rawScrobbles: [],
     normalizedScrobbles: [],
@@ -49,23 +56,69 @@ class PersistenceStore {
   };
 
   private dedupIndex = new Set<string>();
+  private readonly neonGateway: NeonPersistenceGateway;
+  private initPromise: Promise<void> | null = null;
+  private writeQueue: Promise<void> = Promise.resolve();
 
-  constructor() {
-    this.loadFromDisk();
+  constructor(gateway?: NeonPersistenceGateway) {
+    this.neonGateway = gateway ?? new NeonPersistenceGateway();
+
+    if (!this.neonGateway.isConfigured()) {
+      this.loadFromDisk();
+      this.rebuildDedupIndex();
+    } else {
+      this.initPromise = this.bootstrapRelationalNeon();
+    }
+  }
+
+  public async ensureInitialized(): Promise<void> {
+    if (this.initPromise) {
+      await this.initPromise;
+    }
+  }
+
+  public getDbHealthStatus(): DbHealthStatus {
+    return this.neonGateway.getHealthStatus();
+  }
+
+  public isNeonRelationalMode(): boolean {
+    return this.neonGateway.isConfigured();
+  }
+
+  private async bootstrapRelationalNeon(): Promise<void> {
+    const ok = await this.neonGateway.initializeAndVerify();
+    if (!ok) {
+      return;
+    }
+    await this.refreshFromNeon();
+  }
+
+  public async refreshFromNeon(): Promise<void> {
+    if (!this.neonGateway.isConnected()) return;
+    const projection = await this.neonGateway.loadHydratedProjection();
+    this.applyParsedSnapshot(projection);
     this.rebuildDedupIndex();
-    initNeonSync().then(async (connected) => {
-      if (connected) {
-        const neonData = await loadSnapshotFromNeon();
-        if (neonData && typeof neonData === 'object' && 'rawScrobbles' in neonData) {
-          this.state = neonData as PersistedSnapshot;
-          this.rebuildDedupIndex();
-          console.log('[PersistenceStore] State successfully synchronized from Neon PostgreSQL.');
-        } else if (this.state.rawScrobbles.length > 0) {
-          // Push local data to Neon if Neon is empty
-          await saveSnapshotToNeon(this.state);
-        }
-      }
-    });
+  }
+
+  private applyParsedSnapshot(parsed: Partial<PersistedSnapshot>) {
+    this.state = {
+      rawScrobbles: parsed.rawScrobbles ?? [],
+      normalizedScrobbles: parsed.normalizedScrobbles ?? [],
+      artists: parsed.artists ?? [],
+      albums: parsed.albums ?? [],
+      tracks: parsed.tracks ?? [],
+      workspaces: parsed.workspaces ?? [],
+      syncJobs: parsed.syncJobs ?? [],
+      settings: {
+        listenbrainzUsername:
+          parsed.settings?.listenbrainzUsername ??
+          process.env.LISTENBRAINZ_USERNAME ??
+          '',
+        lastSyncAt: parsed.settings?.lastSyncAt ?? null,
+        autoEnrichOnSync: parsed.settings?.autoEnrichOnSync ?? false,
+        syncCheckpoints: parsed.settings?.syncCheckpoints ?? {},
+      },
+    };
   }
 
   private loadFromDisk() {
@@ -73,58 +126,64 @@ class PersistenceStore {
       if (fs.existsSync(DATA_FILE)) {
         const raw = fs.readFileSync(DATA_FILE, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<PersistedSnapshot>;
-        this.state = {
-          rawScrobbles: parsed.rawScrobbles ?? [],
-          normalizedScrobbles: parsed.normalizedScrobbles ?? [],
-          artists: parsed.artists ?? [],
-          albums: parsed.albums ?? [],
-          tracks: parsed.tracks ?? [],
-          workspaces: parsed.workspaces ?? [],
-          syncJobs: parsed.syncJobs ?? [],
-          settings: {
-            listenbrainzUsername:
-              parsed.settings?.listenbrainzUsername ??
-              process.env.LISTENBRAINZ_USERNAME ??
-              '',
-            lastSyncAt: parsed.settings?.lastSyncAt ?? null,
-            autoEnrichOnSync: parsed.settings?.autoEnrichOnSync ?? false,
-            syncCheckpoints: parsed.settings?.syncCheckpoints ?? {},
-          },
-        };
+        this.applyParsedSnapshot(parsed);
       }
     } catch {
-      // Keep fresh in-memory state if disk snapshot is missing or unreadable
+      // Keep clean empty in-memory state when disk fallback file is missing
     }
   }
 
-  private flushToDisk() {
+  private writeLocalFile() {
+    // When Neon PostgreSQL is configured, Neon relational tables are the authoritative store.
+    // Never write master_store snapshots to Neon or fallback disk files as primary state.
+    if (this.neonGateway.isConfigured()) {
+      return;
+    }
     try {
       fs.writeFileSync(DATA_FILE, JSON.stringify(this.state), 'utf-8');
     } catch {
-      // Ephemeral/read-only environment fallback: stay operational in memory
+      // Read-only / ephemeral environment fallback
     }
-    saveSnapshotToNeon(this.state);
   }
 
-  private makeFallbackKey(
+  private enqueueNeonWrite(fn: () => Promise<void>): void {
+    if (!this.neonGateway.isConnected()) return;
+    this.writeQueue = this.writeQueue
+      .then(fn)
+      .catch((err) => {
+        console.error(
+          '[PersistenceStore] Async relational persistence error:',
+          err instanceof Error ? err.message : String(err)
+        );
+      });
+  }
+
+  private assertNeonReadyIfConfigured() {
+    if (this.neonGateway.isConfigured() && !this.neonGateway.isConnected()) {
+      const health = this.neonGateway.getHealthStatus();
+      throw new Error(
+        health.error ||
+          'Neon PostgreSQL is configured but not ready. Verify DATABASE_URL and run manual SQL migrations.'
+      );
+    }
+  }
+
+  private makeDedupKey(
     sourceId: SourceType,
-    listenedAtUtc: string,
-    trackName: string,
-    artistName: string
+    sourceScrobbleId: string | null,
+    rawPayload: Record<string, unknown>
   ): string {
-    return `fallback:${sourceId}:${listenedAtUtc}:${trackName.trim().toLowerCase()}:${artistName.trim().toLowerCase()}`;
+    if (sourceScrobbleId && sourceScrobbleId.trim()) {
+      return `src:${sourceId}:${sourceScrobbleId.trim()}`;
+    }
+    return `hash:${sourceId}:${computePayloadSha256(rawPayload)}`;
   }
 
   private rebuildDedupIndex() {
     this.dedupIndex.clear();
     for (const raw of this.state.rawScrobbles) {
-      if (raw.sourceScrobbleId) {
-        this.dedupIndex.add(`src:${raw.sourceId}:${raw.sourceScrobbleId}`);
-      }
-    }
-    for (const norm of this.state.normalizedScrobbles) {
       this.dedupIndex.add(
-        this.makeFallbackKey(norm.sourceId, norm.listenedAtUtc, norm.trackName, norm.artistName)
+        this.makeDedupKey(raw.sourceId, raw.sourceScrobbleId, raw.rawPayload)
       );
     }
   }
@@ -133,13 +192,35 @@ class PersistenceStore {
     return { ...this.state.settings };
   }
 
-  public updateSettings(patch: Partial<AppSettings>): AppSettings {
-    this.state.settings = {
+  public async updateSettingsAsync(patch: Partial<AppSettings>): Promise<AppSettings> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    const next: AppSettings = {
       ...this.state.settings,
       ...patch,
       syncCheckpoints: patch.syncCheckpoints ?? this.state.settings.syncCheckpoints ?? {},
     };
-    this.flushToDisk();
+    if (this.neonGateway.isConnected()) {
+      const saved = await this.neonGateway.updateSettings(next);
+      this.state.settings = saved;
+      return { ...saved };
+    }
+    this.state.settings = next;
+    this.writeLocalFile();
+    return this.getSettings();
+  }
+
+  public updateSettings(patch: Partial<AppSettings>): AppSettings {
+    const next: AppSettings = {
+      ...this.state.settings,
+      ...patch,
+      syncCheckpoints: patch.syncCheckpoints ?? this.state.settings.syncCheckpoints ?? {},
+    };
+    this.state.settings = next;
+    this.writeLocalFile();
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.updateSettings(next);
+    });
     return this.getSettings();
   }
 
@@ -150,11 +231,9 @@ class PersistenceStore {
       return { ...map[key] };
     }
 
-    // Bootstrap checkpoint from any existing ListenBrainz scrobbles for this user
     let newestTs: number | null = null;
     let oldestTs: number | null = null;
-    const prefix = `${username.trim()}:`;
-    const prefixLower = prefix.toLowerCase();
+    const prefixLower = `${username.trim()}:`.toLowerCase();
 
     for (const raw of this.state.rawScrobbles) {
       if (raw.sourceId !== 'listenbrainz') continue;
@@ -190,7 +269,16 @@ class PersistenceStore {
       ...(this.state.settings.syncCheckpoints ?? {}),
       [key]: updated,
     };
-    this.flushToDisk();
+    this.writeLocalFile();
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.advanceCheckpoint({
+        provider: 'listenbrainz',
+        accountKey: username.trim(),
+        newestTs: updated.newestTs,
+        oldestTs: updated.oldestTs,
+        historyExhausted: updated.historyExhausted,
+      });
+    });
     return updated;
   }
 
@@ -214,26 +302,56 @@ class PersistenceStore {
     return this.state.tracks;
   }
 
+  public async ingestScrobbleBatchAsync(
+    items: BatchIngestItem[],
+    checkpointAdvance?: RawBatchCheckpointAdvance,
+    batchType = 'api_ingest'
+  ): Promise<{ inserted: number; duplicates: number; errors: number; insertedIds: string[] }> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+
+    if (this.neonGateway.isConnected()) {
+      const sourceId: SourceType = items[0]?.sourceId ?? 'listenbrainz';
+      const result = await this.neonGateway.ingestBatchAndNormalize({
+        sourceId,
+        batchType,
+        items,
+        checkpointAdvance,
+      });
+      await this.refreshFromNeon();
+      return result;
+    }
+
+    const res = this.ingestScrobbleBatchLocal(items);
+    if (checkpointAdvance) {
+      this.updateSyncCheckpoint(checkpointAdvance.accountKey, {
+        newestTs: checkpointAdvance.newestTs,
+        oldestTs: checkpointAdvance.oldestTs,
+        historyExhausted: checkpointAdvance.historyExhausted,
+      });
+    }
+    return res;
+  }
+
   public ingestScrobbleBatch(
-    items: {
-      sourceId: SourceType;
-      sourceScrobbleId: string | null;
-      rawPayload: Record<string, unknown>;
-      trackName: string;
-      artistName: string;
-      albumName: string | null;
-      listenedAtUtc: string;
-      originalTimestamp: string;
-      recordingMbid?: string | null;
-      artistMbid?: string | null;
-      releaseMbid?: string | null;
-      metadataStatus?: MetadataStatus;
-      releaseYear?: number | null;
-      mainGenre?: string | null;
-      subGenre?: string | null;
-      area?: string | null;
-      tags?: string[];
-    }[]
+    items: BatchIngestItem[]
+  ): { inserted: number; duplicates: number; errors: number; insertedIds: string[] } {
+    const res = this.ingestScrobbleBatchLocal(items);
+    this.enqueueNeonWrite(async () => {
+      if (items.length > 0) {
+        await this.neonGateway.ingestBatchAndNormalize({
+          sourceId: items[0].sourceId,
+          batchType: 'sync_ingest',
+          items,
+        });
+        await this.refreshFromNeon();
+      }
+    });
+    return res;
+  }
+
+  private ingestScrobbleBatchLocal(
+    items: BatchIngestItem[]
   ): { inserted: number; duplicates: number; errors: number; insertedIds: string[] } {
     let inserted = 0;
     let duplicates = 0;
@@ -246,17 +364,8 @@ class PersistenceStore {
         continue;
       }
 
-      const srcKey = item.sourceScrobbleId
-        ? `src:${item.sourceId}:${item.sourceScrobbleId}`
-        : null;
-      const fallbackKey = this.makeFallbackKey(
-        item.sourceId,
-        item.listenedAtUtc,
-        item.trackName,
-        item.artistName
-      );
-
-      if ((srcKey && this.dedupIndex.has(srcKey)) || this.dedupIndex.has(fallbackKey)) {
+      const key = this.makeDedupKey(item.sourceId, item.sourceScrobbleId, item.rawPayload);
+      if (this.dedupIndex.has(key)) {
         duplicates++;
         continue;
       }
@@ -278,7 +387,7 @@ class PersistenceStore {
         ingestedAt: now,
       };
 
-      const artistEntity = this.resolveOrCreateArtist(
+      const artistEntity = this.resolveOrCreateArtistLocal(
         item.artistName.trim(),
         item.artistMbid ?? null,
         item.metadataStatus ?? (item.artistMbid ? 'Available' : 'Pending'),
@@ -289,7 +398,7 @@ class PersistenceStore {
       );
 
       const albumEntity = item.albumName?.trim()
-        ? this.resolveOrCreateAlbum(
+        ? this.resolveOrCreateAlbumLocal(
             item.albumName.trim(),
             artistEntity.id,
             item.releaseMbid ?? null,
@@ -300,7 +409,7 @@ class PersistenceStore {
           )
         : null;
 
-      const trackEntity = this.resolveOrCreateTrack(
+      const trackEntity = this.resolveOrCreateTrackLocal(
         item.trackName.trim(),
         artistEntity.id,
         albumEntity?.id ?? null,
@@ -334,12 +443,12 @@ class PersistenceStore {
         subGenre: resolvedSubGenre ?? albumEntity?.subGenre ?? artistEntity.subGenre ?? null,
         area: item.area ?? artistEntity.area ?? null,
         tags: item.tags ?? [],
+        coverArtUrl: item.coverArtUrl ?? albumEntity?.coverArtUrl ?? null,
       };
 
       this.state.rawScrobbles.push(rawRecord);
       this.state.normalizedScrobbles.push(normRecord);
-      if (srcKey) this.dedupIndex.add(srcKey);
-      this.dedupIndex.add(fallbackKey);
+      this.dedupIndex.add(key);
       insertedIds.push(normId);
       inserted++;
     }
@@ -347,12 +456,11 @@ class PersistenceStore {
     this.state.normalizedScrobbles.sort(
       (a, b) => new Date(b.listenedAtUtc).getTime() - new Date(a.listenedAtUtc).getTime()
     );
-
-    this.flushToDisk();
+    this.writeLocalFile();
     return { inserted, duplicates, errors, insertedIds };
   }
 
-  private resolveOrCreateArtist(
+  private resolveOrCreateArtistLocal(
     name: string,
     mbid: string | null,
     metadataStatus: MetadataStatus,
@@ -362,7 +470,9 @@ class PersistenceStore {
     subGenre?: string | null
   ): ArtistEntity {
     const existing = this.state.artists.find((a) =>
-      mbid ? a.mbid === mbid : a.name.toLowerCase() === name.toLowerCase()
+      mbid
+        ? a.mbid === mbid || (!a.mbid && a.name.toLowerCase() === name.toLowerCase())
+        : a.name.toLowerCase() === name.toLowerCase()
     );
     if (existing) {
       if (mbid && !existing.mbid) {
@@ -391,7 +501,7 @@ class PersistenceStore {
     return created;
   }
 
-  private resolveOrCreateAlbum(
+  private resolveOrCreateAlbumLocal(
     title: string,
     artistId: string,
     mbid: string | null,
@@ -402,7 +512,8 @@ class PersistenceStore {
   ): AlbumEntity {
     const existing = this.state.albums.find((a) =>
       mbid
-        ? a.mbid === mbid
+        ? a.mbid === mbid ||
+          (!a.mbid && a.artistId === artistId && a.title.toLowerCase() === title.toLowerCase())
         : a.artistId === artistId && a.title.toLowerCase() === title.toLowerCase()
     );
     if (existing) {
@@ -429,7 +540,7 @@ class PersistenceStore {
     return created;
   }
 
-  private resolveOrCreateTrack(
+  private resolveOrCreateTrackLocal(
     title: string,
     artistId: string,
     albumId: string | null,
@@ -438,7 +549,8 @@ class PersistenceStore {
   ): TrackEntity {
     const existing = this.state.tracks.find((t) =>
       mbid
-        ? t.mbid === mbid
+        ? t.mbid === mbid ||
+          (!t.mbid && t.artistId === artistId && t.title.toLowerCase() === title.toLowerCase())
         : t.artistId === artistId && t.title.toLowerCase() === title.toLowerCase()
     );
     if (existing) {
@@ -460,6 +572,44 @@ class PersistenceStore {
     return created;
   }
 
+  public async reprocessRawScrobblesAsync(options: {
+    reprocessAll?: boolean;
+    limit?: number;
+    normalizationVersion?: string;
+  }) {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const result = await this.neonGateway.reprocessPendingOrAllRaw(options);
+      await this.refreshFromNeon();
+      return {
+        processed: result.processed,
+        normalized: result.normalized,
+        failed: result.failed,
+        errors: result.errors,
+      };
+    }
+    return {
+      processed: this.state.rawScrobbles.length,
+      normalized: this.state.normalizedScrobbles.length,
+      failed: 0,
+      errors: [],
+    };
+  }
+
+  public async applyBulkRecordingMetadataAsync(
+    metadataMap: Map<string, RecordingDimensionMetadata>
+  ): Promise<number> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const updated = await this.neonGateway.applyBulkRecordingMetadata(metadataMap);
+      await this.refreshFromNeon();
+      return updated;
+    }
+    return this.applyBulkRecordingMetadata(metadataMap);
+  }
+
   public applyBulkRecordingMetadata(
     metadataMap: Map<string, RecordingDimensionMetadata>
   ): number {
@@ -469,7 +619,6 @@ class PersistenceStore {
     const artistById = new Map(this.state.artists.map((a) => [a.id, a]));
     const albumById = new Map(this.state.albums.map((a) => [a.id, a]));
 
-    // Step 1: Update matching scrobbles and their parent artist/album entities
     for (const s of this.state.normalizedScrobbles) {
       if (!s.recordingMbid) continue;
       const meta = metadataMap.get(s.recordingMbid);
@@ -525,7 +674,6 @@ class PersistenceStore {
       }
     }
 
-    // Step 2: Propagate entity-level Area/Genre/ReleaseYear/CoverArt to sibling scrobbles of the same artist/album
     for (const s of this.state.normalizedScrobbles) {
       const artist = s.artistId ? artistById.get(s.artistId) : undefined;
       const album = s.albumId ? albumById.get(s.albumId) : undefined;
@@ -544,8 +692,36 @@ class PersistenceStore {
       }
     }
 
-    this.flushToDisk();
+    this.writeLocalFile();
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.applyBulkRecordingMetadata(metadataMap);
+    });
     return updatedCount;
+  }
+
+  public async updateScrobbleMetadataAsync(
+    scrobbleId: string,
+    patch: {
+      metadataStatus: MetadataStatus;
+      recordingMbid?: string | null;
+      artistMbid?: string | null;
+      releaseMbid?: string | null;
+      releaseYear?: number | null;
+      area?: string | null;
+      mainGenre?: string | null;
+      subGenre?: string | null;
+      tags?: string[];
+      coverArtUrl?: string | null;
+    }
+  ): Promise<void> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      await this.neonGateway.updateScrobbleMetadata(scrobbleId, patch);
+      await this.refreshFromNeon();
+      return;
+    }
+    this.updateScrobbleMetadata(scrobbleId, patch);
   }
 
   public updateScrobbleMetadata(
@@ -572,15 +748,9 @@ class PersistenceStore {
     if (patch.releaseYear !== undefined && patch.releaseYear !== null) {
       scrobble.releaseYear = patch.releaseYear;
     }
-    if (patch.area !== undefined && patch.area !== null) {
-      scrobble.area = patch.area;
-    }
-    if (patch.mainGenre !== undefined && patch.mainGenre !== null) {
-      scrobble.mainGenre = patch.mainGenre;
-    }
-    if (patch.subGenre !== undefined && patch.subGenre !== null) {
-      scrobble.subGenre = patch.subGenre;
-    }
+    if (patch.area !== undefined && patch.area !== null) scrobble.area = patch.area;
+    if (patch.mainGenre !== undefined && patch.mainGenre !== null) scrobble.mainGenre = patch.mainGenre;
+    if (patch.subGenre !== undefined && patch.subGenre !== null) scrobble.subGenre = patch.subGenre;
     if (patch.tags !== undefined) scrobble.tags = patch.tags;
     if (patch.coverArtUrl !== undefined && patch.coverArtUrl !== null) {
       scrobble.coverArtUrl = patch.coverArtUrl;
@@ -612,7 +782,6 @@ class PersistenceStore {
       if (patch.coverArtUrl && !album.coverArtUrl) album.coverArtUrl = patch.coverArtUrl;
     }
 
-    // Propagate newly resolved entity attributes to sibling scrobbles
     for (const s of this.state.normalizedScrobbles) {
       if (s.artistId && s.artistId === scrobble.artistId) {
         if (!s.area && artist?.area) s.area = artist.area;
@@ -624,10 +793,47 @@ class PersistenceStore {
       }
     }
 
-    this.flushToDisk();
+    this.writeLocalFile();
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.updateScrobbleMetadata(scrobbleId, patch);
+    });
+  }
+
+  public async updateArtistArtworkAsync(
+    artistNameOrId: string,
+    patch: {
+      imageUrl?: string | null;
+      imageWideUrl?: string | null;
+      mbid?: string | null;
+      imageCheckedAt?: string;
+    }
+  ): Promise<boolean> {
+    await this.ensureInitialized();
+    const okLocal = this.updateArtistArtworkLocal(artistNameOrId, patch);
+    if (this.neonGateway.isConnected()) {
+      const okDb = await this.neonGateway.updateArtistArtwork(artistNameOrId, patch);
+      return okDb || okLocal;
+    }
+    return okLocal;
   }
 
   public updateArtistArtwork(
+    artistNameOrId: string,
+    patch: {
+      imageUrl?: string | null;
+      imageWideUrl?: string | null;
+      mbid?: string | null;
+      imageCheckedAt?: string;
+    }
+  ): boolean {
+    const ok = this.updateArtistArtworkLocal(artistNameOrId, patch);
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.updateArtistArtwork(artistNameOrId, patch);
+    });
+    return ok;
+  }
+
+  private updateArtistArtworkLocal(
     artistNameOrId: string,
     patch: {
       imageUrl?: string | null;
@@ -651,12 +857,43 @@ class PersistenceStore {
       if (patch.mbid && !artist.mbid) artist.mbid = patch.mbid;
       artist.imageCheckedAt = checkedAt;
     }
-
-    this.flushToDisk();
+    this.writeLocalFile();
     return true;
   }
 
+  public async updateAlbumArtworkAsync(
+    albumIdOrTitle: string,
+    artistName: string,
+    patch: {
+      coverArtUrl?: string | null;
+      coverArtCheckedAt?: string;
+    }
+  ): Promise<boolean> {
+    await this.ensureInitialized();
+    const okLocal = this.updateAlbumArtworkLocal(albumIdOrTitle, artistName, patch);
+    if (this.neonGateway.isConnected()) {
+      const okDb = await this.neonGateway.updateAlbumArtwork(albumIdOrTitle, artistName, patch);
+      return okDb || okLocal;
+    }
+    return okLocal;
+  }
+
   public updateAlbumArtwork(
+    albumIdOrTitle: string,
+    artistName: string,
+    patch: {
+      coverArtUrl?: string | null;
+      coverArtCheckedAt?: string;
+    }
+  ): boolean {
+    const ok = this.updateAlbumArtworkLocal(albumIdOrTitle, artistName, patch);
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.updateAlbumArtwork(albumIdOrTitle, artistName, patch);
+    });
+    return ok;
+  }
+
+  private updateAlbumArtworkLocal(
     albumIdOrTitle: string,
     artistName: string,
     patch: {
@@ -696,12 +933,26 @@ class PersistenceStore {
         }
       }
     }
-
-    this.flushToDisk();
+    this.writeLocalFile();
     return true;
   }
 
-  public clearListeningData(): void {
+  /**
+   * Permanent Raw Retention Guard:
+   * In Neon relational mode, deleting Raw & Normalized listening data is prohibited without explicit approval.
+   */
+  public clearListeningData(explicitApproval?: string): void {
+    if (this.neonGateway.isConfigured()) {
+      const approved =
+        process.env.ALLOW_RAW_LISTENING_DELETE === 'true' &&
+        explicitApproval === 'DELETE_RAW_AND_NORMALIZED';
+      if (!approved) {
+        throw new Error(
+          'Production Raw & Normalized retention policy forbids unapproved deletion in Neon PostgreSQL mode.'
+        );
+      }
+    }
+
     this.state.rawScrobbles = [];
     this.state.normalizedScrobbles = [];
     this.state.artists = [];
@@ -710,7 +961,21 @@ class PersistenceStore {
     this.state.settings.lastSyncAt = null;
     this.state.settings.syncCheckpoints = {};
     this.dedupIndex.clear();
-    this.flushToDisk();
+    this.writeLocalFile();
+  }
+
+  public async createJobAsync(type: SyncJob['type'], message: string): Promise<SyncJob> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const created = await this.neonGateway.createSyncJob(type, message);
+      this.state.syncJobs.unshift(created);
+      if (this.state.syncJobs.length > 25) {
+        this.state.syncJobs = this.state.syncJobs.slice(0, 25);
+      }
+      return created;
+    }
+    return this.createJob(type, message);
   }
 
   public createJob(type: SyncJob['type'], message: string): SyncJob {
@@ -731,15 +996,31 @@ class PersistenceStore {
     if (this.state.syncJobs.length > 25) {
       this.state.syncJobs = this.state.syncJobs.slice(0, 25);
     }
-    this.flushToDisk();
+    this.writeLocalFile();
     return job;
+  }
+
+  public async updateJobAsync(id: string, patch: Partial<SyncJob>): Promise<SyncJob | null> {
+    const job = this.state.syncJobs.find((j) => j.id === id);
+    if (job) {
+      Object.assign(job, patch);
+    }
+    if (this.neonGateway.isConnected()) {
+      const updated = await this.neonGateway.updateSyncJob(id, patch);
+      return updated ?? job ?? null;
+    }
+    this.writeLocalFile();
+    return job ?? null;
   }
 
   public updateJob(id: string, patch: Partial<SyncJob>): SyncJob | null {
     const job = this.state.syncJobs.find((j) => j.id === id);
     if (!job) return null;
     Object.assign(job, patch);
-    this.flushToDisk();
+    this.writeLocalFile();
+    this.enqueueNeonWrite(async () => {
+      await this.neonGateway.updateSyncJob(id, patch);
+    });
     return job;
   }
 
@@ -759,6 +1040,22 @@ class PersistenceStore {
 
   public getWorkspace(id: string): WorkspaceConfig | null {
     return this.state.workspaces.find((w) => w.id === id) ?? null;
+  }
+
+  public async createWorkspaceAsync(input: {
+    id?: string;
+    name: string;
+    canvas?: Partial<WorkspaceConfig['canvas']>;
+    blocks?: WorkspaceConfig['blocks'];
+  }): Promise<WorkspaceConfig> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const ws = await this.neonGateway.createWorkspace(input);
+      this.state.workspaces.push(ws);
+      return ws;
+    }
+    return this.createWorkspace(input);
   }
 
   public createWorkspace(input: {
@@ -787,8 +1084,33 @@ class PersistenceStore {
       blocks: input.blocks ?? [],
     };
     this.state.workspaces.push(ws);
-    this.flushToDisk();
+    this.writeLocalFile();
     return ws;
+  }
+
+  public async saveWorkspaceAsync(
+    id: string,
+    payload: {
+      name: string;
+      expectedVersion: number;
+      canvas: WorkspaceConfig['canvas'];
+      blocks: WorkspaceConfig['blocks'];
+    }
+  ): Promise<
+    { ok: true; workspace: WorkspaceConfig } | { ok: false; reason: 'not_found' | 'conflict'; currentVersion?: number }
+  > {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const res = await this.neonGateway.saveWorkspace(id, payload);
+      if (res.ok) {
+        const idx = this.state.workspaces.findIndex((w) => w.id === id);
+        if (idx >= 0) this.state.workspaces[idx] = res.workspace;
+        else this.state.workspaces.push(res.workspace);
+      }
+      return res;
+    }
+    return this.saveWorkspace(id, payload);
   }
 
   public saveWorkspace(
@@ -822,23 +1144,46 @@ class PersistenceStore {
       blocks: payload.blocks,
     };
     this.state.workspaces[idx] = updated;
-    this.flushToDisk();
+    this.writeLocalFile();
     return { ok: true, workspace: updated };
+  }
+
+  public async deleteWorkspaceAsync(id: string): Promise<boolean> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const ok = await this.neonGateway.deleteWorkspace(id);
+      if (ok) {
+        this.state.workspaces = this.state.workspaces.filter((w) => w.id !== id);
+      }
+      return ok;
+    }
+    return this.deleteWorkspace(id);
   }
 
   public deleteWorkspace(id: string): boolean {
     const before = this.state.workspaces.length;
     this.state.workspaces = this.state.workspaces.filter((w) => w.id !== id);
     if (this.state.workspaces.length !== before) {
-      this.flushToDisk();
+      this.writeLocalFile();
       return true;
     }
     return false;
   }
 
   public clearWorkspaces(): void {
+    if (this.neonGateway.isConfigured()) {
+      throw new Error('clearWorkspaces() is disabled in Neon PostgreSQL mode.');
+    }
     this.state.workspaces = [];
-    this.flushToDisk();
+    this.writeLocalFile();
+  }
+
+  public async saveBookletReportAsync(doc: BookletDocument): Promise<void> {
+    await this.ensureInitialized();
+    if (this.neonGateway.isConnected()) {
+      await this.neonGateway.saveBooklet(doc);
+    }
   }
 }
 

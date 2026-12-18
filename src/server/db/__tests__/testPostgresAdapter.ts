@@ -1,0 +1,2037 @@
+import type {
+  ConnectionTransportAdapter,
+  PooledClient,
+} from '../connection.ts';
+import type {
+  AlbumRow,
+  AppSettingRow,
+  AreaRow,
+  ArtistGenreRow,
+  ArtistRow,
+  BookletRevisionRow,
+  BookletRow,
+  DbQueryResult,
+  DbQueryResultRow,
+  EnrichmentAttemptRow,
+  EnrichmentJobRow,
+  EntityMetadataRow,
+  ExternalEntityIdRow,
+  GenreRow,
+  IngestionBatchRow,
+  MediaAssetLinkRow,
+  MetadataProvenanceRow,
+  MetadataRefreshLogRow,
+  NormalizedScrobbleRow,
+  RawScrobbleRow,
+  SchemaMigrationRow,
+  StorageObjectRow,
+  SyncCheckpointRow,
+  SyncJobRow,
+  TrackRow,
+  WorkspaceRevisionRow,
+  WorkspaceRow,
+} from '../types.ts';
+
+interface LegacyRunRow {
+  id: string;
+  source_key: string;
+  status: string;
+  report: unknown;
+  errors: unknown;
+  started_at: string;
+  completed_at: string | null;
+}
+
+interface LegacyDeadLetterRow {
+  id: string;
+  run_id: string;
+  domain: string;
+  legacy_id: string;
+  reason: string;
+  payload: unknown;
+  created_at: string;
+}
+
+interface LegacyStorageRow {
+  key: string;
+  data: unknown;
+  updated_at: string;
+}
+
+export interface InMemoryPgState {
+  tables: Set<string>;
+  indexes: Set<string>;
+  schemaMigrations: SchemaMigrationRow[];
+  areas: AreaRow[];
+  genres: GenreRow[];
+  artists: ArtistRow[];
+  albums: AlbumRow[];
+  tracks: TrackRow[];
+  externalEntityIds: ExternalEntityIdRow[];
+  artistGenres: ArtistGenreRow[];
+  ingestionBatches: IngestionBatchRow[];
+  rawScrobbles: RawScrobbleRow[];
+  normalizedScrobbles: NormalizedScrobbleRow[];
+  entityMetadata: EntityMetadataRow[];
+  metadataProvenance: MetadataProvenanceRow[];
+  metadataRefreshLogs: MetadataRefreshLogRow[];
+  syncCheckpoints: SyncCheckpointRow[];
+  syncJobs: SyncJobRow[];
+  enrichmentJobs: EnrichmentJobRow[];
+  enrichmentAttempts: EnrichmentAttemptRow[];
+  appSettings: AppSettingRow[];
+  workspaces: WorkspaceRow[];
+  workspaceRevisions: WorkspaceRevisionRow[];
+  booklets: BookletRow[];
+  bookletRevisions: BookletRevisionRow[];
+  storageObjects: StorageObjectRow[];
+  mediaAssetLinks: MediaAssetLinkRow[];
+  legacyMigrationRuns: LegacyRunRow[];
+  legacyMigrationDeadLetter: LegacyDeadLetterRow[];
+  neecapStorage: LegacyStorageRow[];
+}
+
+function cloneState(s: InMemoryPgState): InMemoryPgState {
+  return structuredClone({
+    ...s,
+    tables: Array.from(s.tables),
+    indexes: Array.from(s.indexes),
+  }) as unknown as InMemoryPgState & { tables: string[]; indexes: string[] } extends infer _
+    ? InMemoryPgState
+    : never;
+}
+
+function deepCloneState(s: InMemoryPgState): InMemoryPgState {
+  const cloned = JSON.parse(
+    JSON.stringify({
+      ...s,
+      tables: Array.from(s.tables),
+      indexes: Array.from(s.indexes),
+    })
+  );
+  cloned.tables = new Set<string>(cloned.tables);
+  cloned.indexes = new Set<string>(cloned.indexes);
+  return cloned as InMemoryPgState;
+}
+
+function emptyState(): InMemoryPgState {
+  return {
+    tables: new Set<string>(),
+    indexes: new Set<string>(),
+    schemaMigrations: [],
+    areas: [],
+    genres: [],
+    artists: [],
+    albums: [],
+    tracks: [],
+    externalEntityIds: [],
+    artistGenres: [],
+    ingestionBatches: [],
+    rawScrobbles: [],
+    normalizedScrobbles: [],
+    entityMetadata: [],
+    metadataProvenance: [],
+    metadataRefreshLogs: [],
+    syncCheckpoints: [],
+    syncJobs: [],
+    enrichmentJobs: [],
+    enrichmentAttempts: [],
+    appSettings: [],
+    workspaces: [],
+    workspaceRevisions: [],
+    booklets: [],
+    bookletRevisions: [],
+    storageObjects: [],
+    mediaAssetLinks: [],
+    legacyMigrationRuns: [],
+    legacyMigrationDeadLetter: [],
+    neecapStorage: [],
+  };
+}
+
+/**
+ * Relational PostgreSQL test transport adapter implementing ACID transactions,
+ * nested SAVEPOINTs, unique/FK/immutability constraints, and SKIP LOCKED semantics
+ * for unit/integration/concurrency tests when no external PostgreSQL server is present.
+ */
+export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
+  public readonly transportKind = 'custom_adapter' as const;
+  private committedState: InMemoryPgState = emptyState();
+  private activeTxCount = 0;
+  private txTail: Promise<void> = Promise.resolve();
+  private failTrigger: ((sql: string, params?: readonly unknown[]) => Error | null) | null = null;
+  private beforeClaimHook: (() => Promise<void> | void) | null = null;
+
+  public getState(): InMemoryPgState {
+    return this.committedState;
+  }
+
+  public seedLegacyMasterStore(data: unknown, updatedAt = new Date().toISOString()) {
+    this.committedState.tables.add('neecap_storage');
+    this.committedState.neecapStorage = [
+      { key: 'master_store', data, updated_at: updatedAt },
+    ];
+  }
+
+  public setFailTrigger(fn: ((sql: string, params?: readonly unknown[]) => Error | null) | null) {
+    this.failTrigger = fn;
+  }
+
+  public setBeforeClaimHook(fn: (() => Promise<void> | void) | null) {
+    this.beforeClaimHook = fn;
+  }
+
+  public async ping(): Promise<boolean> {
+    return true;
+  }
+
+  public async close(): Promise<void> {
+    this.activeTxCount = 0;
+  }
+
+  public async query<T extends DbQueryResultRow = DbQueryResultRow>(
+    sql: string,
+    params?: readonly unknown[]
+  ): Promise<DbQueryResult<T>> {
+    return this.executeOnState<T>(this.committedState, sql, params);
+  }
+
+  public async connectClient(): Promise<PooledClient> {
+    let workingState: InMemoryPgState | null = null;
+    const savepoints = new Map<string, InMemoryPgState>();
+    let releaseLock: (() => void) | null = null;
+
+    const acquireMutex = async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((res) => {
+        release = res;
+      });
+      const prev = this.txTail;
+      this.txTail = prev.then(() => gate);
+      await prev;
+      releaseLock = release;
+    };
+
+    return {
+      query: async <T extends DbQueryResultRow = DbQueryResultRow>(
+        sql: string,
+        params?: readonly unknown[]
+      ): Promise<DbQueryResult<T>> => {
+        const clean = sql.trim();
+        if (/^BEGIN$/i.test(clean)) {
+          await acquireMutex();
+          this.activeTxCount++;
+          workingState = deepCloneState(this.committedState);
+          savepoints.clear();
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        if (/^COMMIT$/i.test(clean)) {
+          if (workingState) {
+            this.committedState = workingState;
+            workingState = null;
+          }
+          savepoints.clear();
+          this.activeTxCount = Math.max(0, this.activeTxCount - 1);
+          releaseLock?.();
+          releaseLock = null;
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        if (/^ROLLBACK$/i.test(clean)) {
+          workingState = null;
+          savepoints.clear();
+          this.activeTxCount = Math.max(0, this.activeTxCount - 1);
+          releaseLock?.();
+          releaseLock = null;
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        const spMatch = /^SAVEPOINT\s+([a-zA-Z0-9_]+)$/i.exec(clean);
+        if (spMatch) {
+          if (workingState) {
+            savepoints.set(spMatch[1], deepCloneState(workingState));
+          }
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        const relMatch = /^RELEASE SAVEPOINT\s+([a-zA-Z0-9_]+)$/i.exec(clean);
+        if (relMatch) {
+          savepoints.delete(relMatch[1]);
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        const rSpMatch = /^ROLLBACK TO SAVEPOINT\s+([a-zA-Z0-9_]+)$/i.exec(clean);
+        if (rSpMatch) {
+          const snap = savepoints.get(rSpMatch[1]);
+          if (snap) {
+            workingState = deepCloneState(snap);
+          }
+          return { rows: [] as T[], rowCount: 0 };
+        }
+
+        const targetState = workingState ?? this.committedState;
+        return this.executeOnState<T>(targetState, sql, params);
+      },
+      release: () => {
+        if (releaseLock) {
+          releaseLock();
+          releaseLock = null;
+        }
+      },
+    };
+  }
+
+  private assertTableExists(state: InMemoryPgState, table: string) {
+    if (!state.tables.has(table)) {
+      throw new Error(`relation "${table}" does not exist`);
+    }
+  }
+
+  private async executeOnState<T extends DbQueryResultRow>(
+    state: InMemoryPgState,
+    sql: string,
+    params: readonly unknown[] = []
+  ): Promise<DbQueryResult<T>> {
+    if (this.failTrigger) {
+      const injected = this.failTrigger(sql, params);
+      if (injected) throw injected;
+    }
+
+    const clean = sql.trim();
+
+    if (/^SELECT 1 AS ok/i.test(clean)) {
+      return { rows: [{ ok: 1 }] as unknown as T[], rowCount: 1 };
+    }
+
+    // DDL Migrations execution
+    if (
+      clean.includes('CREATE TABLE') ||
+      clean.includes('CREATE INDEX') ||
+      clean.includes('CREATE UNIQUE INDEX') ||
+      clean.includes('CREATE OR REPLACE FUNCTION')
+    ) {
+      const matches = clean.matchAll(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([a-z_]+)/gi);
+      for (const m of matches) {
+        state.tables.add(m[1]);
+      }
+      const idxMatches = clean.matchAll(/CREATE(?:\s+UNIQUE)?\s+INDEX(?:\s+IF NOT EXISTS)?\s+([a-z_]+)/gi);
+      for (const m of idxMatches) {
+        state.indexes.add(m[1]);
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    }
+
+    // Schema migrations queries
+    if (clean.includes('FROM schema_migrations')) {
+      if (!state.tables.has('schema_migrations')) {
+        throw new Error('relation "schema_migrations" does not exist');
+      }
+      const rows = [...state.schemaMigrations].sort((a, b) => a.version.localeCompare(b.version));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('INSERT INTO schema_migrations')) {
+      this.assertTableExists(state, 'schema_migrations');
+      const [version, name, checksum, executionMs, errorMsg] = params;
+      const isFailed = clean.includes(`'failed'`);
+      const now = new Date().toISOString();
+      const idx = state.schemaMigrations.findIndex((r) => r.version === version);
+      const row: SchemaMigrationRow = {
+        version: String(version),
+        name: String(name),
+        checksum: String(checksum),
+        status: isFailed ? 'failed' : 'applied',
+        applied_at: now,
+        execution_ms: executionMs !== null && executionMs !== undefined ? Number(executionMs) : null,
+        error_message: errorMsg !== null && errorMsg !== undefined ? String(errorMsg) : null,
+      };
+      if (idx >= 0) state.schemaMigrations[idx] = row;
+      else state.schemaMigrations.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+
+    // Legacy archive presence & read-only lookup
+    if (clean.includes('information_schema.tables') && clean.includes(`'neecap_storage'`)) {
+      return {
+        rows: [{ present: state.tables.has('neecap_storage') }] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+    if (clean.includes('FROM neecap_storage WHERE key = $1')) {
+      this.assertTableExists(state, 'neecap_storage');
+      const row = state.neecapStorage.find((r) => r.key === params[0]);
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+
+    // Areas
+    if (clean.includes('INSERT INTO areas')) {
+      this.assertTableExists(state, 'areas');
+      const [id, name, normalizedName, isoCode] = params as [string, string, string, string | null];
+      const existing = state.areas.find((a) => a.normalized_name === normalizedName);
+      if (existing) {
+        if (!existing.iso_code && isoCode) existing.iso_code = isoCode;
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const row: AreaRow = {
+        id,
+        name,
+        normalized_name: normalizedName,
+        iso_code: isoCode,
+        created_at: new Date().toISOString(),
+      };
+      state.areas.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+
+    // Genres
+    if (clean.includes('INSERT INTO genres')) {
+      this.assertTableExists(state, 'genres');
+      const [id, name, normalizedName, isMain, parentId] = params as [
+        string,
+        string,
+        string,
+        boolean,
+        string | null
+      ];
+      const existing = state.genres.find((g) => g.normalized_name === normalizedName);
+      if (existing) {
+        existing.is_main_genre = existing.is_main_genre || isMain;
+        if (!existing.parent_genre_id && parentId) existing.parent_genre_id = parentId;
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const row: GenreRow = {
+        id,
+        name,
+        normalized_name: normalizedName,
+        is_main_genre: isMain,
+        parent_genre_id: parentId,
+        created_at: new Date().toISOString(),
+      };
+      state.genres.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+
+    // Artist Genres
+    if (clean.includes('INSERT INTO artist_genres')) {
+      this.assertTableExists(state, 'artist_genres');
+      const [artistId, genreId, weight, isPrimary, sourceProvider] = params as [
+        string,
+        string,
+        number,
+        boolean,
+        string | null
+      ];
+      const existing = state.artistGenres.find(
+        (ag) => ag.artist_id === artistId && ag.genre_id === genreId
+      );
+      if (existing) {
+        existing.weight = Math.max(existing.weight, weight);
+        existing.is_primary = existing.is_primary || isPrimary;
+        if (!existing.source_provider && sourceProvider) existing.source_provider = sourceProvider;
+      } else {
+        state.artistGenres.push({
+          artist_id: artistId,
+          genre_id: genreId,
+          weight,
+          is_primary: isPrimary,
+          source_provider: sourceProvider,
+        });
+      }
+      return { rows: [] as T[], rowCount: 1 };
+    }
+
+    // External Entity IDs
+    if (clean.includes('SELECT entity_uuid') && clean.includes('FROM external_entity_ids')) {
+      this.assertTableExists(state, 'external_entity_ids');
+      const [provider, entityType, externalId] = params as [string, string, string];
+      const found = state.externalEntityIds.find(
+        (e) => e.provider === provider && e.entity_type === entityType && e.external_id === externalId
+      );
+      return { rows: found ? ([{ entity_uuid: found.entity_uuid }] as unknown as T[]) : [], rowCount: found ? 1 : 0 };
+    }
+    if (clean.includes('SELECT external_id') && clean.includes('FROM external_entity_ids')) {
+      this.assertTableExists(state, 'external_entity_ids');
+      const [provider, entityType, entityUuid] = params as [string, string, string];
+      const found = state.externalEntityIds.find(
+        (e) => e.provider === provider && e.entity_type === entityType && e.entity_uuid === entityUuid
+      );
+      return { rows: found ? ([{ external_id: found.external_id }] as unknown as T[]) : [], rowCount: found ? 1 : 0 };
+    }
+    if (clean.includes('SELECT * FROM external_entity_ids')) {
+      this.assertTableExists(state, 'external_entity_ids');
+      return { rows: state.externalEntityIds as unknown as T[], rowCount: state.externalEntityIds.length };
+    }
+    if (clean.includes('INSERT INTO external_entity_ids')) {
+      this.assertTableExists(state, 'external_entity_ids');
+      const [id, provider, entityType, externalId, entityUuid, isPrimary, confidence] = params as [
+        string,
+        string,
+        ExternalEntityIdRow['entity_type'],
+        string,
+        string,
+        boolean,
+        number
+      ];
+      const existing = state.externalEntityIds.find(
+        (e) => e.provider === provider && e.entity_type === entityType && e.external_id === externalId
+      );
+      if (existing) {
+        existing.is_primary = existing.is_primary || isPrimary;
+        existing.updated_at = new Date().toISOString();
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const now = new Date().toISOString();
+      const row: ExternalEntityIdRow = {
+        id,
+        provider,
+        entity_type: entityType,
+        external_id: externalId,
+        entity_uuid: entityUuid,
+        is_primary: isPrimary,
+        confidence,
+        created_at: now,
+        updated_at: now,
+      };
+      state.externalEntityIds.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+
+    // Artists
+    if (clean.includes('FROM artists WHERE id = $1')) {
+      this.assertTableExists(state, 'artists');
+      const row = state.artists.find((a) => a.id === params[0]);
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('FROM artists WHERE normalized_name = $1')) {
+      this.assertTableExists(state, 'artists');
+      const rows = state.artists.filter((a) => a.normalized_name === params[0]);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT * FROM artists ORDER BY canonical_name ASC')) {
+      this.assertTableExists(state, 'artists');
+      const rows = [...state.artists].sort((a, b) => a.canonical_name.localeCompare(b.canonical_name));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('INSERT INTO artists')) {
+      this.assertTableExists(state, 'artists');
+      const [
+        id,
+        canonicalName,
+        normalizedName,
+        metadataStatus,
+        areaId,
+        areaName,
+        mainGenreId,
+        subGenreId,
+        mainGenreName,
+        subGenreName,
+        tagsJson,
+        imageUrl,
+        imageWideUrl,
+        imageCheckedAt,
+      ] = params as [
+        string,
+        string,
+        string,
+        ArtistRow['metadata_status'],
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string | null,
+        string | null,
+        string | null
+      ];
+      if (state.artists.some((a) => a.id === id)) {
+        throw new Error(`duplicate key value violates unique constraint "artists_pkey" (${id})`);
+      }
+      const now = new Date().toISOString();
+      const row: ArtistRow = {
+        id,
+        canonical_name: canonicalName,
+        normalized_name: normalizedName,
+        disambiguation: null,
+        metadata_status: metadataStatus,
+        area_id: areaId,
+        area_name: areaName,
+        country_code: null,
+        main_genre_id: mainGenreId,
+        sub_genre_id: subGenreId,
+        main_genre_name: mainGenreName,
+        sub_genre_name: subGenreName,
+        tags: JSON.parse(tagsJson) as string[],
+        image_url: imageUrl,
+        image_wide_url: imageWideUrl,
+        image_checked_at: imageCheckedAt,
+        created_at: now,
+        updated_at: now,
+      };
+      state.artists.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE artists')) {
+      this.assertTableExists(state, 'artists');
+      const [
+        artistId,
+        metadataStatus,
+        areaId,
+        areaName,
+        mainGenreId,
+        subGenreId,
+        mainGenreName,
+        subGenreName,
+        tagsJson,
+        imageUrl,
+        imageWideUrl,
+        imageCheckedAt,
+      ] = params as [
+        string,
+        ArtistRow['metadata_status'] | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null
+      ];
+      const a = state.artists.find((x) => x.id === artistId);
+      if (a) {
+        if (metadataStatus) a.metadata_status = metadataStatus;
+        if (areaId) a.area_id = areaId;
+        if (areaName) a.area_name = areaName;
+        if (mainGenreId) a.main_genre_id = mainGenreId;
+        if (subGenreId) a.sub_genre_id = subGenreId;
+        if (mainGenreName) a.main_genre_name = mainGenreName;
+        if (subGenreName) a.sub_genre_name = subGenreName;
+        if (tagsJson) {
+          const parsed = JSON.parse(tagsJson) as string[];
+          if (parsed.length > 0) a.tags = parsed;
+        }
+        if (imageUrl) a.image_url = imageUrl;
+        if (imageWideUrl) a.image_wide_url = imageWideUrl;
+        if (imageCheckedAt) a.image_checked_at = imageCheckedAt;
+        a.updated_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: a ? 1 : 0 };
+    }
+
+    // Albums
+    if (clean.includes('FROM albums WHERE id = $1')) {
+      this.assertTableExists(state, 'albums');
+      const row = state.albums.find((a) => a.id === params[0]);
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('FROM albums WHERE artist_id = $1 AND normalized_title = $2')) {
+      this.assertTableExists(state, 'albums');
+      const rows = state.albums.filter(
+        (a) => a.artist_id === params[0] && a.normalized_title === params[1]
+      );
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('FROM albums WHERE artist_id IS NULL AND normalized_title = $1')) {
+      this.assertTableExists(state, 'albums');
+      const rows = state.albums.filter((a) => a.artist_id === null && a.normalized_title === params[0]);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT * FROM albums ORDER BY title ASC')) {
+      this.assertTableExists(state, 'albums');
+      const rows = [...state.albums].sort((a, b) => a.title.localeCompare(b.title));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('INSERT INTO albums')) {
+      this.assertTableExists(state, 'albums');
+      const [
+        id,
+        title,
+        normalizedTitle,
+        artistId,
+        metadataStatus,
+        releaseYear,
+        mainGenreId,
+        subGenreId,
+        mainGenreName,
+        subGenreName,
+        coverArtUrl,
+        coverArtCheckedAt,
+      ] = params as [
+        string,
+        string,
+        string,
+        string | null,
+        AlbumRow['metadata_status'],
+        number | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null
+      ];
+      if (artistId && !state.artists.some((a) => a.id === artistId)) {
+        throw new Error(`insert on table "albums" violates foreign key constraint "albums_artist_id_fkey"`);
+      }
+      const now = new Date().toISOString();
+      const row: AlbumRow = {
+        id,
+        title,
+        normalized_title: normalizedTitle,
+        artist_id: artistId,
+        metadata_status: metadataStatus,
+        release_year: releaseYear,
+        main_genre_id: mainGenreId,
+        sub_genre_id: subGenreId,
+        main_genre_name: mainGenreName,
+        sub_genre_name: subGenreName,
+        cover_art_url: coverArtUrl,
+        cover_art_checked_at: coverArtCheckedAt,
+        created_at: now,
+        updated_at: now,
+      };
+      state.albums.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE albums')) {
+      this.assertTableExists(state, 'albums');
+      const [
+        albumId,
+        metadataStatus,
+        releaseYear,
+        mainGenreId,
+        subGenreId,
+        mainGenreName,
+        subGenreName,
+        coverArtUrl,
+        coverArtCheckedAt,
+      ] = params as [
+        string,
+        AlbumRow['metadata_status'] | null,
+        number | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null
+      ];
+      const al = state.albums.find((x) => x.id === albumId);
+      if (al) {
+        if (metadataStatus) al.metadata_status = metadataStatus;
+        if (releaseYear !== null && releaseYear !== undefined) al.release_year = releaseYear;
+        if (mainGenreId) al.main_genre_id = mainGenreId;
+        if (subGenreId) al.sub_genre_id = subGenreId;
+        if (mainGenreName) al.main_genre_name = mainGenreName;
+        if (subGenreName) al.sub_genre_name = subGenreName;
+        if (coverArtUrl) al.cover_art_url = coverArtUrl;
+        if (coverArtCheckedAt) al.cover_art_checked_at = coverArtCheckedAt;
+        al.updated_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: al ? 1 : 0 };
+    }
+
+    // Tracks
+    if (clean.includes('FROM tracks WHERE id = $1')) {
+      this.assertTableExists(state, 'tracks');
+      const row = state.tracks.find((t) => t.id === params[0]);
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('FROM tracks WHERE artist_id = $1 AND normalized_title = $2')) {
+      this.assertTableExists(state, 'tracks');
+      const rows = state.tracks.filter(
+        (t) => t.artist_id === params[0] && t.normalized_title === params[1]
+      );
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('FROM tracks WHERE artist_id IS NULL AND normalized_title = $1')) {
+      this.assertTableExists(state, 'tracks');
+      const rows = state.tracks.filter((t) => t.artist_id === null && t.normalized_title === params[0]);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT * FROM tracks ORDER BY title ASC')) {
+      this.assertTableExists(state, 'tracks');
+      const rows = [...state.tracks].sort((a, b) => a.title.localeCompare(b.title));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('INSERT INTO tracks')) {
+      this.assertTableExists(state, 'tracks');
+      const [id, title, normalizedTitle, artistId, albumId, metadataStatus] = params as [
+        string,
+        string,
+        string,
+        string | null,
+        string | null,
+        TrackRow['metadata_status']
+      ];
+      if (artistId && !state.artists.some((a) => a.id === artistId)) {
+        throw new Error(`insert on table "tracks" violates foreign key constraint "tracks_artist_id_fkey"`);
+      }
+      if (albumId && !state.albums.some((al) => al.id === albumId)) {
+        throw new Error(`insert on table "tracks" violates foreign key constraint "tracks_album_id_fkey"`);
+      }
+      const now = new Date().toISOString();
+      const row: TrackRow = {
+        id,
+        title,
+        normalized_title: normalizedTitle,
+        artist_id: artistId,
+        album_id: albumId,
+        metadata_status: metadataStatus,
+        created_at: now,
+        updated_at: now,
+      };
+      state.tracks.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+
+    // Ingestion batches
+    if (clean.includes('INSERT INTO ingestion_batches')) {
+      this.assertTableExists(state, 'ingestion_batches');
+      const [id, sourceId, batchType, sourceLabel, submittedCount, metaJson] = params as [
+        string,
+        IngestionBatchRow['source_id'],
+        string,
+        string | null,
+        number,
+        string
+      ];
+      const row: IngestionBatchRow = {
+        id,
+        source_id: sourceId,
+        batch_type: batchType,
+        source_label: sourceLabel,
+        status: 'running',
+        submitted_count: submittedCount,
+        inserted_count: 0,
+        duplicate_count: 0,
+        error_count: 0,
+        started_at: new Date().toISOString(),
+        completed_at: null,
+        metadata: JSON.parse(metaJson),
+      };
+      state.ingestionBatches.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE ingestion_batches')) {
+      this.assertTableExists(state, 'ingestion_batches');
+      const [batchId, status, insertedCount, duplicateCount, errorCount] = params as [
+        string,
+        IngestionBatchRow['status'],
+        number,
+        number,
+        number
+      ];
+      const b = state.ingestionBatches.find((x) => x.id === batchId);
+      if (b) {
+        b.status = status;
+        b.inserted_count = insertedCount;
+        b.duplicate_count = duplicateCount;
+        b.error_count = errorCount;
+        b.completed_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: b ? 1 : 0 };
+    }
+
+    // Raw scrobbles
+    if (clean.includes('INSERT INTO raw_scrobbles')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const [id, batchId, sourceId, sourceEventId, payloadHash, payloadJson, receivedAt, listenedAtHint] =
+        params as [
+          string,
+          string | null,
+          RawScrobbleRow['source_id'],
+          string | null,
+          string,
+          string,
+          string,
+          string | null
+        ];
+
+      if (sourceEventId) {
+        const dup = state.rawScrobbles.find(
+          (r) => r.source_id === sourceId && r.source_event_id === sourceEventId
+        );
+        if (dup) {
+          return { rows: [] as T[], rowCount: 0 };
+        }
+      } else {
+        const dup = state.rawScrobbles.find(
+          (r) =>
+            r.source_id === sourceId &&
+            r.source_event_id === null &&
+            r.payload_hash === payloadHash
+        );
+        if (dup) {
+          return { rows: [] as T[], rowCount: 0 };
+        }
+      }
+
+      const row: RawScrobbleRow = {
+        id,
+        ingestion_batch_id: batchId,
+        source_id: sourceId,
+        source_event_id: sourceEventId,
+        payload_hash: payloadHash,
+        raw_payload: JSON.parse(payloadJson),
+        received_at: receivedAt,
+        listened_at_hint: listenedAtHint,
+        processing_status: 'Unprocessed',
+        normalization_attempts: 0,
+        last_error: null,
+        last_normalized_at: null,
+      };
+      state.rawScrobbles.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('FROM raw_scrobbles WHERE source_id = $1 AND source_event_id = $2')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const row = state.rawScrobbles.find(
+        (r) => r.source_id === params[0] && r.source_event_id === params[1]
+      );
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('FROM raw_scrobbles WHERE source_id = $1 AND source_event_id IS NULL AND payload_hash = $2')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const row = state.rawScrobbles.find(
+        (r) => r.source_id === params[0] && r.source_event_id === null && r.payload_hash === params[1]
+      );
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('FROM raw_scrobbles WHERE id = $1')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const row = state.rawScrobbles.find((r) => r.id === params[0]);
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('FROM raw_scrobbles') && clean.includes('WHERE processing_status = ANY')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const [statuses, limit] = params as [string[], number];
+      const rows = state.rawScrobbles
+        .filter((r) => statuses.includes(r.processing_status))
+        .sort((a, b) => a.normalization_attempts - b.normalization_attempts)
+        .slice(0, limit);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT * FROM raw_scrobbles ORDER BY received_at ASC LIMIT $1')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const rows = [...state.rawScrobbles]
+        .sort((a, b) => a.received_at.localeCompare(b.received_at))
+        .slice(0, Number(params[0]));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT * FROM raw_scrobbles ORDER BY received_at DESC')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const rows = [...state.rawScrobbles].sort((a, b) => b.received_at.localeCompare(a.received_at));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.startsWith('UPDATE raw_scrobbles')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      if (clean.includes('raw_payload =')) {
+        throw new Error('raw_scrobbles payload and ingestion origin columns are immutable');
+      }
+      const [rawId, status, errorMsg] = params as [
+        string,
+        RawScrobbleRow['processing_status'],
+        string | null
+      ];
+      const r = state.rawScrobbles.find((x) => x.id === rawId);
+      if (r) {
+        r.processing_status = status;
+        r.normalization_attempts += 1;
+        r.last_error = errorMsg;
+        if (status === 'Normalized') r.last_normalized_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: r ? 1 : 0 };
+    }
+
+    // Normalized scrobbles
+    if (clean.includes('SELECT id FROM normalized_scrobbles WHERE raw_scrobble_id = $1')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const row = state.normalizedScrobbles.find((n) => n.raw_scrobble_id === params[0]);
+      return { rows: row ? ([{ id: row.id }] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('SELECT id, track_id, artist_id, album_id FROM normalized_scrobbles WHERE id = $1')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const n = state.normalizedScrobbles.find((x) => x.id === params[0]);
+      return {
+        rows: n
+          ? ([{ id: n.id, track_id: n.track_id, artist_id: n.artist_id, album_id: n.album_id }] as unknown as T[])
+          : [],
+        rowCount: n ? 1 : 0,
+      };
+    }
+    if (clean.includes('INSERT INTO normalized_scrobbles')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const [
+        id,
+        rawScrobbleId,
+        sourceId,
+        artistId,
+        albumId,
+        trackId,
+        artistName,
+        albumName,
+        trackName,
+        listenedAtUtc,
+        originalTimestamp,
+        normalizedAt,
+        normVersion,
+        processingStatus,
+        metadataStatus,
+        releaseYear,
+        mainGenreId,
+        subGenreId,
+        areaId,
+        mainGenreName,
+        subGenreName,
+        areaName,
+        tagsJson,
+        coverArtUrl,
+        errorMessage,
+      ] = params as [
+        string,
+        string,
+        NormalizedScrobbleRow['source_id'],
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string | null,
+        string,
+        string,
+        string,
+        string | null,
+        string,
+        NormalizedScrobbleRow['processing_status'],
+        NormalizedScrobbleRow['metadata_status'],
+        number | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string | null,
+        string | null
+      ];
+
+      if (!state.rawScrobbles.some((r) => r.id === rawScrobbleId)) {
+        throw new Error(`insert on table "normalized_scrobbles" violates foreign key constraint "normalized_scrobbles_raw_scrobble_id_fkey"`);
+      }
+      if (artistId && !state.artists.some((a) => a.id === artistId)) {
+        throw new Error(`insert on table "normalized_scrobbles" violates foreign key constraint "normalized_scrobbles_artist_id_fkey"`);
+      }
+
+      const tags = JSON.parse(tagsJson) as string[];
+      const now = new Date().toISOString();
+      const existing = state.normalizedScrobbles.find((n) => n.raw_scrobble_id === rawScrobbleId);
+      if (existing) {
+        existing.artist_id = artistId;
+        existing.album_id = albumId;
+        existing.track_id = trackId;
+        existing.artist_name = artistName;
+        existing.album_name = albumName;
+        existing.track_name = trackName;
+        existing.listened_at_utc = listenedAtUtc;
+        existing.original_timestamp = originalTimestamp;
+        existing.normalized_at = normalizedAt ?? now;
+        existing.normalization_version = normVersion;
+        existing.processing_status = processingStatus;
+        existing.metadata_status =
+          existing.metadata_status === 'Available' && metadataStatus === 'Pending'
+            ? existing.metadata_status
+            : metadataStatus;
+        existing.release_year = releaseYear ?? existing.release_year;
+        existing.main_genre_id = mainGenreId ?? existing.main_genre_id;
+        existing.sub_genre_id = subGenreId ?? existing.sub_genre_id;
+        existing.area_id = areaId ?? existing.area_id;
+        existing.main_genre_name = mainGenreName ?? existing.main_genre_name;
+        existing.sub_genre_name = subGenreName ?? existing.sub_genre_name;
+        existing.area_name = areaName ?? existing.area_name;
+        if (tags.length > 0) existing.tags = tags;
+        existing.cover_art_url = coverArtUrl ?? existing.cover_art_url;
+        existing.error_message = errorMessage;
+        existing.updated_at = now;
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+
+      const row: NormalizedScrobbleRow = {
+        id,
+        raw_scrobble_id: rawScrobbleId,
+        source_id: sourceId,
+        artist_id: artistId,
+        album_id: albumId,
+        track_id: trackId,
+        artist_name: artistName,
+        album_name: albumName,
+        track_name: trackName,
+        listened_at_utc: listenedAtUtc,
+        original_timestamp: originalTimestamp,
+        normalized_at: normalizedAt ?? now,
+        normalization_version: normVersion,
+        processing_status: processingStatus,
+        metadata_status: metadataStatus,
+        release_year: releaseYear,
+        main_genre_id: mainGenreId,
+        sub_genre_id: subGenreId,
+        area_id: areaId,
+        main_genre_name: mainGenreName,
+        sub_genre_name: subGenreName,
+        area_name: areaName,
+        tags,
+        cover_art_url: coverArtUrl,
+        error_message: errorMessage,
+        updated_at: now,
+      };
+      state.normalizedScrobbles.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('SELECT * FROM normalized_scrobbles ORDER BY listened_at_utc DESC')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const rows = [...state.normalizedScrobbles].sort(
+        (a, b) => new Date(b.listened_at_utc).getTime() - new Date(a.listened_at_utc).getTime()
+      );
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('UPDATE normalized_scrobbles') && clean.includes('WHERE track_id = $1')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const [
+        trackId,
+        releaseYear,
+        mainGenreId,
+        subGenreId,
+        areaId,
+        mainGenreName,
+        subGenreName,
+        areaName,
+        tagsJson,
+        coverArtUrl,
+      ] = params as [
+        string,
+        number | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string | null
+      ];
+      const tags = JSON.parse(tagsJson) as string[];
+      let count = 0;
+      for (const n of state.normalizedScrobbles) {
+        if (n.track_id !== trackId) continue;
+        n.metadata_status = 'Available';
+        if (!n.release_year && releaseYear) n.release_year = releaseYear;
+        if (!n.main_genre_id && mainGenreId) n.main_genre_id = mainGenreId;
+        if (!n.sub_genre_id && subGenreId) n.sub_genre_id = subGenreId;
+        if (!n.area_id && areaId) n.area_id = areaId;
+        if (!n.main_genre_name && mainGenreName) n.main_genre_name = mainGenreName;
+        if (!n.sub_genre_name && subGenreName) n.sub_genre_name = subGenreName;
+        if (!n.area_name && areaName) n.area_name = areaName;
+        if (n.tags.length === 0 && tags.length > 0) n.tags = tags;
+        if (!n.cover_art_url && coverArtUrl) n.cover_art_url = coverArtUrl;
+        n.updated_at = new Date().toISOString();
+        count++;
+      }
+      return { rows: [] as T[], rowCount: count };
+    }
+    if (clean.includes('UPDATE normalized_scrobbles n') && clean.includes('FROM artists a')) {
+      const artistById = new Map(state.artists.map((a) => [a.id, a]));
+      const albumById = new Map(state.albums.map((al) => [al.id, al]));
+      let count = 0;
+      for (const n of state.normalizedScrobbles) {
+        const a = n.artist_id ? artistById.get(n.artist_id) : undefined;
+        const al = n.album_id ? albumById.get(n.album_id) : undefined;
+        if (!a) continue;
+        let touched = false;
+        if (!n.area_name && a.area_name) {
+          n.area_id = n.area_id ?? a.area_id;
+          n.area_name = a.area_name;
+          touched = true;
+        }
+        if (!n.main_genre_name && (al?.main_genre_name || a.main_genre_name)) {
+          n.main_genre_id = n.main_genre_id ?? al?.main_genre_id ?? a.main_genre_id;
+          n.main_genre_name = al?.main_genre_name ?? a.main_genre_name;
+          touched = true;
+        }
+        if (!n.release_year && al?.release_year) {
+          n.release_year = al.release_year;
+          touched = true;
+        }
+        if (!n.cover_art_url && al?.cover_art_url) {
+          n.cover_art_url = al.cover_art_url;
+          touched = true;
+        }
+        if (touched) count++;
+      }
+      return { rows: [] as T[], rowCount: count };
+    }
+    if (clean.includes('UPDATE normalized_scrobbles') && clean.includes('WHERE id = $1')) {
+      const n = state.normalizedScrobbles.find((x) => x.id === params[0]);
+      if (n) {
+        n.metadata_status = params[1] as NormalizedScrobbleRow['metadata_status'];
+        n.updated_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: n ? 1 : 0 };
+    }
+    if (clean.includes('UPDATE normalized_scrobbles') && clean.includes('WHERE album_id = $1')) {
+      let count = 0;
+      for (const n of state.normalizedScrobbles) {
+        if (n.album_id === params[0] && !n.cover_art_url) {
+          n.cover_art_url = String(params[1]);
+          count++;
+        }
+      }
+      return { rows: [] as T[], rowCount: count };
+    }
+
+    // Metadata Provenance & Priority
+    if (clean.includes('INSERT INTO metadata_provenance')) {
+      this.assertTableExists(state, 'metadata_provenance');
+      const [id, entityType, entityId, provider, externalId, priority, version, status, srcPayload, rawRef] =
+        params as [
+          string,
+          MetadataProvenanceRow['entity_type'],
+          string,
+          string,
+          string | null,
+          number,
+          string,
+          MetadataProvenanceRow['enrichment_status'],
+          string | null,
+          string | null
+        ];
+      const now = new Date().toISOString();
+      state.metadataProvenance.push({
+        id,
+        entity_type: entityType,
+        entity_id: entityId,
+        provider,
+        external_id: externalId,
+        priority,
+        retrieved_at: now,
+        metadata_version: version,
+        enrichment_status: status,
+        source_payload: srcPayload ? JSON.parse(srcPayload) : null,
+        raw_payload_ref: rawRef,
+        created_at: now,
+      });
+      return { rows: [] as T[], rowCount: 1 };
+    }
+    if (clean.includes('FROM metadata_provenance') && clean.includes('WHERE entity_type = $1')) {
+      this.assertTableExists(state, 'metadata_provenance');
+      const rows = state.metadataProvenance
+        .filter((p) => p.entity_type === params[0] && p.entity_id === params[1])
+        .sort((a, b) => b.priority - a.priority);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('FROM entity_metadata') && clean.includes('WHERE entity_type = $1')) {
+      this.assertTableExists(state, 'entity_metadata');
+      const rows = state.entityMetadata
+        .filter((e) => e.entity_type === params[0] && e.entity_id === params[1])
+        .sort((a, b) => b.priority_score - a.priority_score);
+      return { rows: rows.slice(0, 1) as unknown as T[], rowCount: rows.length ? 1 : 0 };
+    }
+    if (clean.includes('INSERT INTO entity_metadata')) {
+      this.assertTableExists(state, 'entity_metadata');
+      const [id, entityType, entityId, activeProvider, priorityScore, attrJson, metadataStatus] =
+        params as [
+          string,
+          EntityMetadataRow['entity_type'],
+          string,
+          string,
+          number,
+          string,
+          EntityMetadataRow['metadata_status']
+        ];
+      const attrs = JSON.parse(attrJson) as Record<string, unknown>;
+      const existing = state.entityMetadata.find(
+        (e) =>
+          e.entity_type === entityType &&
+          e.entity_id === entityId &&
+          e.active_provider === activeProvider
+      );
+      if (existing) {
+        existing.attributes = { ...existing.attributes, ...attrs };
+        existing.priority_score = priorityScore;
+        existing.metadata_status = metadataStatus;
+        existing.version += 1;
+        existing.updated_at = new Date().toISOString();
+      } else {
+        state.entityMetadata.push({
+          id,
+          entity_type: entityType,
+          entity_id: entityId,
+          active_provider: activeProvider,
+          priority_score: priorityScore,
+          attributes: attrs,
+          metadata_status: metadataStatus,
+          version: 1,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      return { rows: [] as T[], rowCount: 1 };
+    }
+    if (clean.includes('INSERT INTO metadata_refresh_logs')) {
+      this.assertTableExists(state, 'metadata_refresh_logs');
+      const [id, entityType, entityId, provider, externalId, outcome, detailsJson] = params as [
+        string,
+        string,
+        string,
+        string,
+        string | null,
+        MetadataRefreshLogRow['outcome'],
+        string
+      ];
+      state.metadataRefreshLogs.push({
+        id,
+        entity_type: entityType,
+        entity_id: entityId,
+        provider,
+        external_id: externalId,
+        outcome,
+        details: JSON.parse(detailsJson),
+        refreshed_at: new Date().toISOString(),
+      });
+      return { rows: [] as T[], rowCount: 1 };
+    }
+
+    // Sync checkpoints
+    if (clean.includes('FROM sync_checkpoints WHERE provider = $1')) {
+      this.assertTableExists(state, 'sync_checkpoints');
+      const row = state.syncCheckpoints.find(
+        (c) => c.provider === params[0] && c.account_key === params[1]
+      );
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('SELECT * FROM sync_checkpoints ORDER BY updated_at DESC')) {
+      this.assertTableExists(state, 'sync_checkpoints');
+      return { rows: state.syncCheckpoints as unknown as T[], rowCount: state.syncCheckpoints.length };
+    }
+    if (clean.includes('INSERT INTO sync_checkpoints')) {
+      this.assertTableExists(state, 'sync_checkpoints');
+      const [id, provider, accountKey, newestTs, oldestTs, historyExhausted, cursorJson] = params as [
+        string,
+        string,
+        string,
+        number | null,
+        number | null,
+        boolean,
+        string
+      ];
+      const existing = state.syncCheckpoints.find(
+        (c) => c.provider === provider && c.account_key === accountKey
+      );
+      const now = new Date().toISOString();
+      if (existing) {
+        if (newestTs !== null) {
+          existing.newest_ts =
+            existing.newest_ts === null ? newestTs : Math.max(existing.newest_ts, newestTs);
+        }
+        if (oldestTs !== null) {
+          existing.oldest_ts =
+            existing.oldest_ts === null ? oldestTs : Math.min(existing.oldest_ts, oldestTs);
+        }
+        existing.history_exhausted = existing.history_exhausted || historyExhausted;
+        existing.cursor_metadata = {
+          ...existing.cursor_metadata,
+          ...(JSON.parse(cursorJson) as Record<string, unknown>),
+        };
+        existing.updated_at = now;
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const row: SyncCheckpointRow = {
+        id,
+        provider,
+        account_key: accountKey,
+        newest_ts: newestTs,
+        oldest_ts: oldestTs,
+        history_exhausted: historyExhausted,
+        cursor_metadata: JSON.parse(cursorJson),
+        updated_at: now,
+      };
+      state.syncCheckpoints.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+
+    // Sync jobs
+    if (clean.includes('INSERT INTO sync_jobs')) {
+      this.assertTableExists(state, 'sync_jobs');
+      const now = new Date().toISOString();
+      if (params.length >= 11) {
+        const [id, jobType, status, progress, proc, ins, dup, errCount, msg, startedAt, completedAt] =
+          params as [
+            string,
+            SyncJobRow['job_type'],
+            SyncJobRow['status'],
+            number,
+            number,
+            number,
+            number,
+            number,
+            string,
+            string,
+            string | null
+          ];
+        const row: SyncJobRow = {
+          id,
+          job_type: jobType,
+          status,
+          progress,
+          processed_count: proc,
+          inserted_count: ins,
+          duplicate_count: dup,
+          error_count: errCount,
+          message: msg,
+          worker_id: null,
+          locked_at: null,
+          lease_expires_at: null,
+          last_error: null,
+          started_at: startedAt,
+          completed_at: completedAt,
+          updated_at: now,
+        };
+        state.syncJobs.push(row);
+        return { rows: [row] as unknown as T[], rowCount: 1 };
+      }
+      const [id, jobType, status, msg, workerId, startedAt] = params as [
+        string,
+        SyncJobRow['job_type'],
+        SyncJobRow['status'],
+        string,
+        string | null,
+        string | null
+      ];
+      const row: SyncJobRow = {
+        id,
+        job_type: jobType,
+        status,
+        progress: 0,
+        processed_count: 0,
+        inserted_count: 0,
+        duplicate_count: 0,
+        error_count: 0,
+        message: msg,
+        worker_id: workerId,
+        locked_at: null,
+        lease_expires_at: null,
+        last_error: null,
+        started_at: startedAt || now,
+        completed_at: null,
+        updated_at: now,
+      };
+      state.syncJobs.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('FROM sync_jobs WHERE id = $1')) {
+      this.assertTableExists(state, 'sync_jobs');
+      const row = state.syncJobs.find((j) => j.id === params[0]);
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('SELECT * FROM sync_jobs ORDER BY started_at DESC')) {
+      this.assertTableExists(state, 'sync_jobs');
+      const rows = [...state.syncJobs]
+        .sort((a, b) => b.started_at.localeCompare(a.started_at))
+        .slice(0, Number(params[0] ?? 25));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.startsWith('UPDATE sync_jobs') && clean.includes('lease_expires_at < NOW()')) {
+      this.assertTableExists(state, 'sync_jobs');
+      const nowMs = Date.now();
+      let count = 0;
+      for (const j of state.syncJobs) {
+        if (j.status === 'running' && j.lease_expires_at && new Date(j.lease_expires_at).getTime() < nowMs) {
+          j.status = 'queued';
+          j.worker_id = null;
+          j.locked_at = null;
+          j.lease_expires_at = null;
+          j.updated_at = new Date().toISOString();
+          count++;
+        }
+      }
+      return { rows: [] as T[], rowCount: count };
+    }
+    if (clean.startsWith('UPDATE sync_jobs') && clean.includes('WHERE id = $1')) {
+      this.assertTableExists(state, 'sync_jobs');
+      const [id, status, progress, proc, ins, dup, errCount, msg, completedAt, lastErrJson] =
+        params as [
+          string,
+          SyncJobRow['status'] | null,
+          number | null,
+          number | null,
+          number | null,
+          number | null,
+          number | null,
+          string | null,
+          string | null,
+          string | null
+        ];
+      const j = state.syncJobs.find((x) => x.id === id);
+      if (!j) return { rows: [] as T[], rowCount: 0 };
+      if (status) j.status = status;
+      if (progress !== null) j.progress = progress;
+      if (proc !== null) j.processed_count = proc;
+      if (ins !== null) j.inserted_count = ins;
+      if (dup !== null) j.duplicate_count = dup;
+      if (errCount !== null) j.error_count = errCount;
+      if (msg !== null) j.message = msg;
+      if (completedAt !== null) j.completed_at = completedAt;
+      if (lastErrJson !== null) j.last_error = JSON.parse(lastErrJson);
+      j.updated_at = new Date().toISOString();
+      return { rows: [j] as unknown as T[], rowCount: 1 };
+    }
+
+    // Enrichment jobs & attempts
+    if (clean.includes('INSERT INTO enrichment_jobs')) {
+      this.assertTableExists(state, 'enrichment_jobs');
+      const [id, entityType, entityId, targetProvider, priority, maxAttempts, payloadJson] =
+        params as [
+          string,
+          EnrichmentJobRow['entity_type'],
+          string,
+          string,
+          number,
+          number,
+          string
+        ];
+      const existing = state.enrichmentJobs.find(
+        (j) =>
+          j.entity_type === entityType &&
+          j.entity_id === entityId &&
+          j.target_provider === targetProvider
+      );
+      const now = new Date().toISOString();
+      if (existing) {
+        existing.priority = Math.min(existing.priority, priority);
+        existing.payload = { ...existing.payload, ...(JSON.parse(payloadJson) as Record<string, unknown>) };
+        existing.updated_at = now;
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const row: EnrichmentJobRow = {
+        id,
+        entity_type: entityType,
+        entity_id: entityId,
+        target_provider: targetProvider,
+        status: 'queued',
+        priority,
+        attempts: 0,
+        max_attempts: maxAttempts,
+        next_run_at: now,
+        claimed_by: null,
+        claimed_at: null,
+        lease_expires_at: null,
+        last_error: null,
+        payload: JSON.parse(payloadJson),
+        created_at: now,
+        updated_at: now,
+      };
+      state.enrichmentJobs.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('FROM enrichment_jobs') && clean.includes('FOR UPDATE SKIP LOCKED')) {
+      this.assertTableExists(state, 'enrichment_jobs');
+      if (this.beforeClaimHook) {
+        await this.beforeClaimHook();
+      }
+      const [workerId, limit, leaseSeconds] = params as [string, number, number];
+      const nowMs = Date.now();
+      const candidates = state.enrichmentJobs
+        .filter((j) => {
+          if (j.attempts >= j.max_attempts) return false;
+          if ((j.status === 'queued' || j.status === 'failed') && new Date(j.next_run_at).getTime() <= nowMs) {
+            return true;
+          }
+          if (
+            j.status === 'claimed' &&
+            j.lease_expires_at &&
+            new Date(j.lease_expires_at).getTime() < nowMs
+          ) {
+            return true;
+          }
+          return false;
+        })
+        .sort((a, b) => {
+          if (a.attempts !== b.attempts) return a.attempts - b.attempts;
+          const nt = new Date(a.next_run_at).getTime() - new Date(b.next_run_at).getTime();
+          if (nt !== 0) return nt;
+          return a.priority - b.priority;
+        })
+        .slice(0, limit);
+
+      const claimed: EnrichmentJobRow[] = [];
+      for (const c of candidates) {
+        c.status = 'claimed';
+        c.claimed_by = workerId;
+        c.claimed_at = new Date(nowMs).toISOString();
+        c.lease_expires_at = new Date(nowMs + leaseSeconds * 1000).toISOString();
+        c.updated_at = new Date(nowMs).toISOString();
+        claimed.push(c);
+      }
+      return { rows: claimed as unknown as T[], rowCount: claimed.length };
+    }
+    if (clean.includes('INSERT INTO enrichment_attempts')) {
+      this.assertTableExists(state, 'enrichment_attempts');
+      const [id, jobId, attemptNumber, workerId, payloadJson] = params as [
+        string,
+        string,
+        number,
+        string,
+        string | null
+      ];
+      const isSucceeded = clean.includes(`'succeeded'`);
+      const now = new Date().toISOString();
+      state.enrichmentAttempts.push({
+        id,
+        enrichment_job_id: jobId,
+        attempt_number: attemptNumber,
+        worker_id: workerId,
+        status: isSucceeded ? 'succeeded' : 'failed',
+        provider_response: isSucceeded && payloadJson ? JSON.parse(payloadJson) : null,
+        error_details: !isSucceeded && payloadJson ? JSON.parse(payloadJson) : null,
+        started_at: now,
+        finished_at: now,
+      });
+      return { rows: [] as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE enrichment_jobs') && clean.includes(`status = 'completed'`)) {
+      const [jobId, attempts] = params as [string, number];
+      const j = state.enrichmentJobs.find((x) => x.id === jobId);
+      if (j) {
+        j.status = 'completed';
+        j.attempts = attempts;
+        j.claimed_by = null;
+        j.lease_expires_at = null;
+        j.last_error = null;
+        j.updated_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: j ? 1 : 0 };
+    }
+    if (clean.startsWith('UPDATE enrichment_jobs') && clean.includes('next_run_at')) {
+      const [jobId, status, attempts, backoffSeconds, errorJson] = params as [
+        string,
+        EnrichmentJobRow['status'],
+        number,
+        number,
+        string
+      ];
+      const j = state.enrichmentJobs.find((x) => x.id === jobId);
+      if (j) {
+        j.status = status;
+        j.attempts = attempts;
+        j.next_run_at = new Date(Date.now() + backoffSeconds * 1000).toISOString();
+        j.claimed_by = null;
+        j.lease_expires_at = null;
+        j.last_error = JSON.parse(errorJson);
+        j.updated_at = new Date().toISOString();
+      }
+      return { rows: [] as T[], rowCount: j ? 1 : 0 };
+    }
+
+    // App settings
+    if (clean.includes('FROM app_settings')) {
+      this.assertTableExists(state, 'app_settings');
+      const row = state.appSettings.find((s) => s.key === 'app_preferences');
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.includes('INSERT INTO app_settings')) {
+      this.assertTableExists(state, 'app_settings');
+      const val = JSON.parse(String(params[0]));
+      const idx = state.appSettings.findIndex((s) => s.key === 'app_preferences');
+      const row: AppSettingRow = {
+        key: 'app_preferences',
+        value: val,
+        updated_at: new Date().toISOString(),
+      };
+      if (idx >= 0) state.appSettings[idx] = row;
+      else state.appSettings.push(row);
+      return { rows: [] as T[], rowCount: 1 };
+    }
+
+    // Workspaces & revisions
+    if (clean.startsWith('SELECT * FROM workspaces WHERE deleted_at IS NULL')) {
+      this.assertTableExists(state, 'workspaces');
+      const rows = [...state.workspaces]
+        .filter((w) => w.deleted_at === null)
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.includes('SELECT version FROM workspaces WHERE id = $1')) {
+      this.assertTableExists(state, 'workspaces');
+      const ws = state.workspaces.find((w) => w.id === params[0] && w.deleted_at === null);
+      return { rows: ws ? ([{ version: ws.version }] as unknown as T[]) : [], rowCount: ws ? 1 : 0 };
+    }
+    if (clean.includes('FROM workspaces WHERE id = $1')) {
+      this.assertTableExists(state, 'workspaces');
+      const ws = state.workspaces.find((w) => w.id === params[0] && w.deleted_at === null);
+      return { rows: ws ? ([ws] as unknown as T[]) : [], rowCount: ws ? 1 : 0 };
+    }
+    if (clean.includes('INSERT INTO workspaces')) {
+      this.assertTableExists(state, 'workspaces');
+      const [id, name, version, canvasJson, blocksJson, createdAt, updatedAt] = params as [
+        string,
+        string,
+        number,
+        string,
+        string,
+        string | null,
+        string | null
+      ];
+      const now = new Date().toISOString();
+      const row: WorkspaceRow = {
+        id,
+        name,
+        version,
+        canvas: JSON.parse(canvasJson),
+        blocks: JSON.parse(blocksJson),
+        created_at: createdAt ?? now,
+        updated_at: updatedAt ?? now,
+        deleted_at: null,
+      };
+      state.workspaces.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE workspaces') && clean.includes('AND version = $2')) {
+      this.assertTableExists(state, 'workspaces');
+      const [id, expectedVersion, name, canvasJson, blocksJson] = params as [
+        string,
+        number,
+        string,
+        string,
+        string
+      ];
+      const ws = state.workspaces.find(
+        (w) => w.id === id && w.version === expectedVersion && w.deleted_at === null
+      );
+      if (!ws) return { rows: [] as T[], rowCount: 0 };
+      ws.name = name;
+      ws.version += 1;
+      ws.canvas = JSON.parse(canvasJson);
+      ws.blocks = JSON.parse(blocksJson);
+      ws.updated_at = new Date().toISOString();
+      return { rows: [ws] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('UPDATE workspaces') && clean.includes('SET deleted_at = NOW()')) {
+      this.assertTableExists(state, 'workspaces');
+      const ws = state.workspaces.find((w) => w.id === params[0] && w.deleted_at === null);
+      if (!ws) return { rows: [] as T[], rowCount: 0 };
+      ws.deleted_at = new Date().toISOString();
+      ws.updated_at = ws.deleted_at;
+      return { rows: [] as T[], rowCount: 1 };
+    }
+    if (clean.includes('INSERT INTO workspace_revisions')) {
+      this.assertTableExists(state, 'workspace_revisions');
+      const [id, workspaceId, version, name, canvasJson, blocksJson] = params as [
+        string,
+        string,
+        number,
+        string,
+        string,
+        string
+      ];
+      const exists = state.workspaceRevisions.some(
+        (r) => r.workspace_id === workspaceId && r.version === version
+      );
+      if (!exists) {
+        state.workspaceRevisions.push({
+          id,
+          workspace_id: workspaceId,
+          version,
+          name,
+          canvas: JSON.parse(canvasJson),
+          blocks: JSON.parse(blocksJson),
+          created_at: new Date().toISOString(),
+        });
+      }
+      return { rows: [] as T[], rowCount: exists ? 0 : 1 };
+    }
+    if (clean.includes('FROM workspace_revisions WHERE workspace_id = $1')) {
+      this.assertTableExists(state, 'workspace_revisions');
+      const rows = state.workspaceRevisions
+        .filter((r) => r.workspace_id === params[0])
+        .sort((a, b) => b.version - a.version);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+
+    // Booklets & revisions
+    if (clean.includes('INSERT INTO booklets')) {
+      this.assertTableExists(state, 'booklets');
+      const [id, reportType, year, week, month, tz, docJson] = params as [
+        string,
+        BookletRow['report_type'],
+        number,
+        number,
+        number,
+        string,
+        string
+      ];
+      const now = new Date().toISOString();
+      const existing = state.booklets.find(
+        (b) =>
+          b.report_type === reportType &&
+          b.year === year &&
+          b.week === week &&
+          b.month === month &&
+          b.timezone === tz
+      );
+      if (existing) {
+        existing.latest_version += 1;
+        existing.document = JSON.parse(docJson);
+        existing.updated_at = now;
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const row: BookletRow = {
+        id,
+        report_type: reportType,
+        year,
+        week,
+        month,
+        timezone: tz,
+        latest_version: 1,
+        document: JSON.parse(docJson),
+        created_at: now,
+        updated_at: now,
+      };
+      state.booklets.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('INSERT INTO booklet_revisions')) {
+      this.assertTableExists(state, 'booklet_revisions');
+      const [id, bookletId, version, docJson, generatedAt] = params as [
+        string,
+        string,
+        number,
+        string,
+        string
+      ];
+      state.bookletRevisions.push({
+        id,
+        booklet_id: bookletId,
+        version,
+        document: JSON.parse(docJson),
+        generated_at_utc: generatedAt,
+        created_at: new Date().toISOString(),
+      });
+      return { rows: [] as T[], rowCount: 1 };
+    }
+    if (clean.includes('SELECT * FROM booklets')) {
+      this.assertTableExists(state, 'booklets');
+      return { rows: state.booklets as unknown as T[], rowCount: state.booklets.length };
+    }
+
+    // Storage Objects & Media Links (Cloudflare R2 metadata only)
+    if (clean.includes('INSERT INTO storage_objects')) {
+      this.assertTableExists(state, 'storage_objects');
+      const [id, bucket, objectKey, contentType, fileSize, checksum, assetRole, metaJson] =
+        params as [string, string, string, string, number, string, string, string];
+      const existing = state.storageObjects.find(
+        (s) => s.provider === 'cloudflare_r2' && s.bucket === bucket && s.object_key === objectKey
+      );
+      if (existing) {
+        existing.content_type = contentType;
+        existing.file_size = fileSize;
+        existing.checksum_sha256 = checksum;
+        existing.metadata = { ...existing.metadata, ...(JSON.parse(metaJson) as Record<string, unknown>) };
+        return { rows: [existing] as unknown as T[], rowCount: 1 };
+      }
+      const row: StorageObjectRow = {
+        id,
+        provider: 'cloudflare_r2',
+        bucket,
+        object_key: objectKey,
+        content_type: contentType,
+        file_size: fileSize,
+        checksum_sha256: checksum,
+        asset_role: assetRole,
+        metadata: JSON.parse(metaJson),
+        is_deleted_soft: false,
+        created_at: new Date().toISOString(),
+      };
+      state.storageObjects.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.includes('INSERT INTO media_asset_links')) {
+      this.assertTableExists(state, 'media_asset_links');
+      const [id, storageObjectId, entityType, entityId, assetRole, isPrimary] = params as [
+        string,
+        string,
+        MediaAssetLinkRow['entity_type'],
+        string,
+        string,
+        boolean
+      ];
+      const row: MediaAssetLinkRow = {
+        id,
+        storage_object_id: storageObjectId,
+        entity_type: entityType,
+        entity_id: entityId,
+        asset_role: assetRole,
+        is_primary: isPrimary,
+        created_at: new Date().toISOString(),
+      };
+      state.mediaAssetLinks.push(row);
+      return { rows: [row] as unknown as T[], rowCount: 1 };
+    }
+    if (
+      (clean.includes('FROM media_asset_links') && clean.includes('JOIN storage_objects')) ||
+      (clean.includes('FROM storage_objects') && clean.includes('JOIN media_asset_links'))
+    ) {
+      const [entityType, entityId] = params as [string, string];
+      const links = state.mediaAssetLinks.filter(
+        (l) => l.entity_type === entityType && l.entity_id === entityId
+      );
+      const rows = links
+        .map((l) => {
+          const s = state.storageObjects.find((obj) => obj.id === l.storage_object_id && !obj.is_deleted_soft);
+          return s ? { ...s, link_role: l.asset_role, is_primary: l.is_primary } : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (clean.startsWith('DELETE FROM media_asset_links')) {
+      this.assertTableExists(state, 'media_asset_links');
+      const [entityType, entityId, storageObjectId] = params as [string, string, string];
+      const before = state.mediaAssetLinks.length;
+      state.mediaAssetLinks = state.mediaAssetLinks.filter(
+        (l) =>
+          !(
+            l.entity_type === entityType &&
+            l.entity_id === entityId &&
+            l.storage_object_id === storageObjectId
+          )
+      );
+      return { rows: [] as T[], rowCount: before - state.mediaAssetLinks.length };
+    }
+
+    // Legacy migration audit tables
+    if (clean.includes('INSERT INTO legacy_migration_runs')) {
+      this.assertTableExists(state, 'legacy_migration_runs');
+      const [id, sourceKey, startedAt] = params as [string, string, string];
+      state.legacyMigrationRuns.push({
+        id,
+        source_key: sourceKey,
+        status: 'running',
+        report: {},
+        errors: [],
+        started_at: startedAt,
+        completed_at: null,
+      });
+      return { rows: [] as T[], rowCount: 1 };
+    }
+    if (clean.includes('UPDATE legacy_migration_runs')) {
+      this.assertTableExists(state, 'legacy_migration_runs');
+      const [id, status, reportJson, errorsJson, completedAt] = params as [
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
+      const run = state.legacyMigrationRuns.find((r) => r.id === id);
+      if (run) {
+        run.status = status;
+        run.report = JSON.parse(reportJson);
+        run.errors = JSON.parse(errorsJson);
+        run.completed_at = completedAt;
+      }
+      return { rows: [] as T[], rowCount: run ? 1 : 0 };
+    }
+    if (clean.includes('INSERT INTO legacy_migration_dead_letter')) {
+      this.assertTableExists(state, 'legacy_migration_dead_letter');
+      const [id, runId, domain, legacyId, reason, payloadJson] = params as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
+      state.legacyMigrationDeadLetter.push({
+        id,
+        run_id: runId,
+        domain,
+        legacy_id: legacyId,
+        reason,
+        payload: JSON.parse(payloadJson),
+        created_at: new Date().toISOString(),
+      });
+      return { rows: [] as T[], rowCount: 1 };
+    }
+
+    // Reconciliation aggregate queries
+    if (clean.includes('AS raw_count') && clean.includes('AS booklet_count')) {
+      return {
+        rows: [
+          {
+            raw_count: state.rawScrobbles.length,
+            norm_count: state.normalizedScrobbles.length,
+            artist_count: state.artists.length,
+            album_count: state.albums.length,
+            track_count: state.tracks.length,
+            ext_count: state.externalEntityIds.length,
+            cp_count: state.syncCheckpoints.length,
+            job_count: state.syncJobs.length,
+            ws_count: state.workspaces.filter((w) => w.deleted_at === null).length,
+            booklet_count: state.booklets.length,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+    if (clean.includes('AS norm_missing_raw')) {
+      const rawSet = new Set(state.rawScrobbles.map((r) => r.id));
+      const artistSet = new Set(state.artists.map((a) => a.id));
+      const trackSet = new Set(state.tracks.map((t) => t.id));
+      return {
+        rows: [
+          {
+            norm_missing_raw: state.normalizedScrobbles.filter((n) => !rawSet.has(n.raw_scrobble_id)).length,
+            norm_missing_artist: state.normalizedScrobbles.filter(
+              (n) => n.artist_id !== null && !artistSet.has(n.artist_id)
+            ).length,
+            norm_missing_track: state.normalizedScrobbles.filter(
+              (n) => n.track_id !== null && !trackSet.has(n.track_id)
+            ).length,
+            album_missing_artist: state.albums.filter(
+              (al) => al.artist_id !== null && !artistSet.has(al.artist_id)
+            ).length,
+            track_missing_artist: state.tracks.filter(
+              (t) => t.artist_id !== null && !artistSet.has(t.artist_id)
+            ).length,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+    if (clean.includes('AS total_norm') && clean.includes('AS prov_count')) {
+      return {
+        rows: [
+          {
+            total_norm: state.normalizedScrobbles.length,
+            with_genre: state.normalizedScrobbles.filter((n) => n.main_genre_name !== null).length,
+            with_area: state.normalizedScrobbles.filter((n) => n.area_name !== null).length,
+            with_year: state.normalizedScrobbles.filter((n) => n.release_year !== null).length,
+            prov_count: state.metadataProvenance.length,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+    if (clean.includes('AS raw_count') && clean.includes('AS norm_count') && !clean.includes('artist_count')) {
+      return {
+        rows: [
+          {
+            raw_count: state.rawScrobbles.length,
+            norm_count: state.normalizedScrobbles.length,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    }
+
+    throw new Error(`TestPostgresAdapter: Unhandled SQL statement: ${clean.slice(0, 140)}`);
+  }
+}
+
+void cloneState;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeAxisTickSkip } from '../shared/labels.ts';
 import { computeHistogramBins, computeNiceTicks, formatCompactNumber, linearScale } from '../shared/scales.ts';
@@ -9,13 +10,20 @@ const HistogramChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
+  const seriesColor = resolver.resolveSeriesColor();
   const vals = result.rows.map((r) => r.value).filter((v) => Number.isFinite(v));
   const maxBins = mode === 'compact' ? 6 : mode === 'standard' ? 10 : 14;
   const bins = computeHistogramBins(vals, maxBins);
@@ -103,7 +111,7 @@ const HistogramChart: React.FC<VizModelProps> = ({
               onHover({
                 label: `Interval ${rangeLabel}`,
                 detail: `${b.count} bucket${b.count === 1 ? '' : 's'}`,
-                swatch: palette.colors[0],
+                swatch: seriesColor,
               })
             }
             onMouseLeave={() => onHover(null)}
@@ -114,7 +122,7 @@ const HistogramChart: React.FC<VizModelProps> = ({
               y={y}
               width={Math.max(2, bw - 2)}
               height={barH}
-              fill={palette.colors[0]}
+              fill={seriesColor}
               fillOpacity={encoding.opacity}
               stroke={palette.bg}
               strokeWidth={1}

@@ -204,6 +204,7 @@ export interface DataQueryConfig {
 export interface QueryDataPoint {
   key: string;
   label: string;
+  colorKey?: string;
   value: number;
   rawCount: number;
   share: number;
@@ -218,17 +219,21 @@ export interface QueryDataPoint {
 export interface FlowLink {
   source: string;
   target: string;
+  sourceColorKey?: string;
+  targetColorKey?: string;
   value: number;
 }
 
 export interface HierarchyNode {
   name: string;
+  colorKey?: string;
   value: number;
   children?: HierarchyNode[];
 }
 
 export interface DistributionStat {
   category: string;
+  colorKey?: string;
   values: number[];
   min: number;
   q1: number;
@@ -239,6 +244,7 @@ export interface DistributionStat {
 
 export interface MultidimensionalSeries {
   label: string;
+  colorKey?: string;
   axes: { axis: string; value: number }[];
 }
 

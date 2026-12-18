@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { fitLabelToWidth, measureApproxTextWidth } from '../shared/labels.ts';
 import { computeNiceTicks, formatCompactNumber, linearScale, scaleValue } from '../shared/scales.ts';
@@ -9,13 +10,19 @@ const ScatterPlot: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const rows = result.rows;
   const hasNegative = rows.some((r) => r.value < 0);
   const useLog = encoding.scaleType === 'log' && !hasNegative;
@@ -127,7 +134,7 @@ const ScatterPlot: React.FC<VizModelProps> = ({
         const sec = r.secondaryValue ?? 0;
         const cx = xFor(sec);
         const cy = yFor(r.value);
-        const col = palette.colors[i % palette.colors.length];
+        const col = resolver.resolveRowColor(r);
 
         let labelNode: React.ReactNode = null;
         if (encoding.showLabels && mode !== 'compact' && i < 12) {

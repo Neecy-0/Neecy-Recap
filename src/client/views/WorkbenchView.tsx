@@ -23,13 +23,7 @@ import type {
   WorkspaceBlock,
   WorkspaceConfig,
 } from '../../shared/types.ts';
-import type { User } from 'firebase/auth';
 import { api } from '../lib/api.ts';
-import {
-  deleteCloudWorkspace,
-  listCloudWorkspaces,
-  saveCloudWorkspace,
-} from '../lib/firebaseSync.ts';
 import { clearWorkspaceDraft, getWorkspaceDraft, saveWorkspaceDraft } from '../lib/idb.ts';
 import { DEFAULT_ENCODING_CONFIG, DEFAULT_QUERY_CONFIG } from '../viz/catalog.ts';
 import {
@@ -44,8 +38,6 @@ import { exportWorkbenchAsPng, exportWorkbenchAsSvg } from '../lib/exportWorkben
 interface WorkbenchViewProps {
   workspaceIdFromUrl: string | null;
   refreshToken: number;
-  user: User | null;
-  authReady: boolean;
   onNavigateWorkspace: (id: string | null) => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
@@ -109,8 +101,6 @@ const VizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: numbe
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   workspaceIdFromUrl,
   refreshToken,
-  user,
-  authReady,
   onNavigateWorkspace,
   onNotify,
 }) => {
@@ -217,56 +207,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [activeWs, saveState]);
 
-  const cloudSyncedUidRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) {
-      cloudSyncedUidRef.current = null;
-      return;
-    }
-    if (cloudSyncedUidRef.current === user.uid) return;
-    cloudSyncedUidRef.current = user.uid;
-
-    let active = true;
-    (async () => {
-      try {
-        const [cloudList, localRes] = await Promise.all([
-          listCloudWorkspaces(user.uid),
-          api.listWorkspaces(),
-        ]);
-        if (!active) return;
-
-        const localIds = new Set(localRes.workspaces.map((w) => w.id));
-        let added = 0;
-        for (const cws of cloudList) {
-          if (!localIds.has(cws.id)) {
-            await api.createWorkspace({
-              id: cws.id,
-              name: cws.name,
-              canvas: cws.canvas,
-              blocks: cws.blocks,
-            });
-            added++;
-          }
-        }
-        if (added > 0 && active) {
-          await loadWorkspaceList();
-        }
-      } catch (err) {
-        if (active) {
-          onNotify(
-            err instanceof Error ? err.message : 'Failed to load cloud workspaces',
-            'error'
-          );
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [authReady, user, loadWorkspaceList, onNotify]);
-
   const mutateWorkspace = useCallback((mutator: (ws: WorkspaceConfig) => WorkspaceConfig, recordHistory = true) => {
     setActiveWs((prev) => {
       if (!prev) return prev;
@@ -283,9 +223,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const name = `Workspace ${workspaces.length + 1}`;
     try {
       const { workspace } = await api.createWorkspace({ name, blocks: [] });
-      if (authReady && user && user.emailVerified) {
-        await saveCloudWorkspace(user, workspace);
-      }
       await loadWorkspaceList();
       setActiveWs(workspace);
       setSaveState('saved');
@@ -307,9 +244,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         canvas: activeWs.canvas,
         blocks: JSON.parse(JSON.stringify(activeWs.blocks)),
       });
-      if (authReady && user && user.emailVerified) {
-        await saveCloudWorkspace(user, workspace);
-      }
       await loadWorkspaceList();
       setActiveWs(workspace);
       setSaveState('saved');
@@ -326,9 +260,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const deletedId = activeWs.id;
       await api.deleteWorkspace(deletedId);
       await clearWorkspaceDraft(deletedId);
-      if (authReady && user && user.emailVerified) {
-        await deleteCloudWorkspace(user.uid, deletedId);
-      }
       const remaining = await loadWorkspaceList();
       if (remaining.length > 0) {
         openWorkspace(remaining[0].id);
@@ -352,9 +283,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         canvas: activeWs.canvas,
         blocks: activeWs.blocks,
       });
-      if (authReady && user && user.emailVerified) {
-        await saveCloudWorkspace(user, workspace);
-      }
       await clearWorkspaceDraft(workspace.id);
       setActiveWs(workspace);
       setSaveState('saved');

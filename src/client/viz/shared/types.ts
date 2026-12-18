@@ -5,8 +5,21 @@ import type {
   VizEncodingConfig,
   VizPaletteId,
 } from '../../../shared/types.ts';
+import type { VizColorResolver } from '../color/resolver.ts';
 
 export type PresentationMode = 'compact' | 'standard' | 'expanded';
+
+export type VizColorStrategy = 'categorical' | 'sequential' | 'diverging' | 'series';
+
+export interface VizSemanticColors {
+  missing: string;
+  unavailable: string;
+  zero: string;
+  error: string;
+  other: string;
+  refLine: string;
+  edge: string;
+}
 
 export interface VizMinDimensions {
   minWidth: number;
@@ -16,6 +29,7 @@ export interface VizMinDimensions {
 export interface VizResolvedPalette {
   id: VizPaletteId;
   name: string;
+  algorithmVersion: string;
   colors: string[];
   ink: string;
   muted: string;
@@ -26,6 +40,7 @@ export interface VizResolvedPalette {
   missingStroke: string;
   refLine: string;
   isDark: boolean;
+  semantic: VizSemanticColors;
 }
 
 export interface VizTooltipData {
@@ -42,6 +57,7 @@ export interface VizModelProps {
   encoding: VizEncodingConfig;
   result: DataQueryResult;
   palette: VizResolvedPalette;
+  colorResolver?: VizColorResolver;
   accessibleDescription: string;
   svgRef?: React.Ref<SVGSVGElement>;
   onHover: (tip: VizTooltipData | null) => void;

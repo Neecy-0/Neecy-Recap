@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeSankeyLayout } from '../shared/geometry.ts';
 import { fitLabelToWidth } from '../shared/labels.ts';
@@ -9,13 +10,19 @@ const SankeyChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const maxLinks = mode === 'compact' ? 10 : mode === 'standard' ? 14 : 20;
   const links = result.links.slice(0, maxLinks);
 
@@ -47,7 +54,10 @@ const SankeyChart: React.FC<VizModelProps> = ({
       svgRef={svgRef}
     >
       {ribbons.map((rb, idx) => {
-        const col = palette.colors[rb.colorIdx % palette.colors.length];
+        const col = resolver.resolveFlowColor(
+          rb.sourceColorKey || rb.source,
+          resolver.primaryDimension
+        );
         const x1 = leftX + nodeWidth;
         const x2 = rightX;
         const d = [
@@ -82,7 +92,7 @@ const SankeyChart: React.FC<VizModelProps> = ({
       })}
 
       {leftNodes.map((n) => {
-        const col = palette.colors[n.colorIdx % palette.colors.length];
+        const col = resolver.resolveNodeColor(n.colorKey || n.name, resolver.primaryDimension);
         const cy = n.y + n.height / 2;
         const fontSize = mode === 'compact' ? 8.5 : 9.5;
         return (
@@ -117,6 +127,7 @@ const SankeyChart: React.FC<VizModelProps> = ({
       })}
 
       {rightNodes.map((n) => {
+        const col = resolver.resolveNodeColor(n.colorKey || n.name, resolver.secondaryDimension);
         const cy = n.y + n.height / 2;
         const fontSize = mode === 'compact' ? 8.5 : 9.5;
         return (
@@ -128,12 +139,12 @@ const SankeyChart: React.FC<VizModelProps> = ({
               onHover({
                 label: n.name,
                 detail: `${n.totalValue} incoming scrobbles`,
-                swatch: palette.ink,
+                swatch: col,
               })
             }
             onMouseLeave={() => onHover(null)}
           >
-            <rect x={n.x} y={n.y} width={nodeWidth} height={n.height} fill={palette.ink} />
+            <rect x={n.x} y={n.y} width={nodeWidth} height={n.height} fill={col} />
             {encoding.showLabels && n.height >= 8 && (
               <text
                 x={n.x + nodeWidth + 6}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeAxisTickSkip, fitLabelToWidth } from '../shared/labels.ts';
 import { computeNiceTicks, formatCompactNumber, linearScale, scaleValue } from '../shared/scales.ts';
@@ -9,13 +10,20 @@ const LineChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
+  const seriesColor = resolver.resolveSeriesColor();
   const rows = result.rows;
   const hasNegative = rows.some((r) => r.value < 0);
   const useLog = encoding.scaleType === 'log' && !hasNegative;
@@ -131,7 +139,7 @@ const LineChart: React.FC<VizModelProps> = ({
         <path
           d={pathD}
           fill="none"
-          stroke={palette.colors[0]}
+          stroke={seriesColor}
           strokeWidth={Math.max(1.5, encoding.strokeWidth)}
           strokeOpacity={encoding.opacity}
           strokeLinejoin="round"
@@ -145,7 +153,7 @@ const LineChart: React.FC<VizModelProps> = ({
           ? palette.bg
           : p.row.isZero
           ? palette.zeroFill
-          : palette.colors[0];
+          : seriesColor;
 
         return (
           <g
@@ -156,7 +164,7 @@ const LineChart: React.FC<VizModelProps> = ({
               onHover({
                 label: p.row.label,
                 detail: `${p.row.value} (${p.row.share}% · ${p.row.rawCount} raw)`,
-                swatch: palette.colors[0],
+                swatch: p.row.isMissing ? palette.missingStroke : p.row.isZero ? palette.zeroFill : seriesColor,
               })
             }
             onMouseLeave={() => onHover(null)}

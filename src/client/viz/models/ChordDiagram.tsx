@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeChordLayout } from '../shared/geometry.ts';
 import { fitLabelToWidth } from '../shared/labels.ts';
@@ -61,13 +62,19 @@ const ChordDiagram: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const maxLinks = mode === 'compact' ? 12 : 18;
   const { nodes, ribbons } = computeChordLayout(result.links.slice(0, maxLinks), mode === 'compact' ? 10 : 14);
 
@@ -87,7 +94,7 @@ const ChordDiagram: React.FC<VizModelProps> = ({
       svgRef={svgRef}
     >
       {ribbons.map((rb, i) => {
-        const col = palette.colors[rb.sourceIndex % palette.colors.length];
+        const col = resolver.resolveFlowColor(rb.sourceColorKey || rb.source);
         return (
           <path
             key={`${rb.source}-${rb.target}-${i}`}
@@ -112,7 +119,7 @@ const ChordDiagram: React.FC<VizModelProps> = ({
       })}
 
       {nodes.map((n) => {
-        const col = palette.colors[n.index % palette.colors.length];
+        const col = resolver.resolveNodeColor(n.colorKey || n.name);
         const lx = cx + Math.cos(n.midAngle) * (outerR + 8);
         const ly = cy + Math.sin(n.midAngle) * (outerR + 8);
         const cosA = Math.cos(n.midAngle);

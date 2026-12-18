@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { fitLabelToWidth } from '../shared/labels.ts';
 import { computeNiceTicks, formatCompactNumber, linearScale, scaleValue } from '../shared/scales.ts';
@@ -9,13 +10,19 @@ const LollipopChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const maxRowsByHeight = Math.max(4, Math.floor((height - 46) / (mode === 'compact' ? 18 : 21)));
   const displayRows = result.rows.slice(0, Math.min(20, maxRowsByHeight));
 
@@ -92,7 +99,7 @@ const LollipopChart: React.FC<VizModelProps> = ({
       {displayRows.map((r, i) => {
         const cy = pad.top + i * rowH + rowH / 2;
         const xEnd = xForValue(r.value);
-        const col = palette.colors[i % palette.colors.length];
+        const col = resolver.resolveRowColor(r);
         const fontSize = mode === 'compact' ? 9.5 : 10.5;
 
         return (
@@ -136,14 +143,17 @@ const LollipopChart: React.FC<VizModelProps> = ({
               x2={xEnd}
               y1={cy}
               y2={cy}
-              stroke={r.isZero ? palette.zeroFill : col}
+              stroke={r.isMissing ? palette.missingStroke : r.isZero ? palette.zeroFill : col}
+              strokeDasharray={r.isMissing ? '3 3' : undefined}
               strokeWidth={Math.max(1.5, encoding.strokeWidth)}
             />
             <circle
               cx={xEnd}
               cy={cy}
-              r={r.isZero ? 2.5 : dotR}
-              fill={r.isZero ? palette.zeroFill : col}
+              r={r.isZero || r.isMissing ? 2.5 : dotR}
+              fill={r.isMissing ? palette.bg : r.isZero ? palette.zeroFill : col}
+              stroke={r.isMissing ? palette.missingStroke : undefined}
+              strokeWidth={r.isMissing ? 1.2 : undefined}
               fillOpacity={encoding.opacity}
             />
 

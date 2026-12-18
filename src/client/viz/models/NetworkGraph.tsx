@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeForceLayout } from '../shared/geometry.ts';
 import { fitLabelToWidth, measureApproxTextWidth } from '../shared/labels.ts';
@@ -9,13 +10,19 @@ const NetworkGraph: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const maxLinks = mode === 'compact' ? 14 : mode === 'standard' ? 22 : 28;
   const links = result.links.slice(0, maxLinks);
 
@@ -56,13 +63,18 @@ const NetworkGraph: React.FC<VizModelProps> = ({
         const cy = my + (dx / len) * curveOffset;
         const weightRatio = l.value / maxLink;
 
+        const edgeCol = resolver.resolveFlowColor(
+          l.sourceColorKey || l.source,
+          resolver.primaryDimension
+        );
+
         return (
           <path
             key={`${l.source}-${l.target}-${idx}`}
             d={`M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`}
             fill="none"
-            stroke={palette.colors[1] || palette.muted}
-            strokeOpacity={0.28 + 0.52 * weightRatio}
+            stroke={edgeCol}
+            strokeOpacity={0.28 + 0.48 * weightRatio}
             strokeWidth={1 + 3.6 * weightRatio}
             className="cursor-pointer"
             onMouseEnter={() =>
@@ -70,7 +82,7 @@ const NetworkGraph: React.FC<VizModelProps> = ({
               onHover({
                 label: `${l.source} ↔ ${l.target}`,
                 detail: `${l.value} co-occurrences`,
-                swatch: palette.colors[1],
+                swatch: edgeCol,
               })
             }
             onMouseLeave={() => onHover(null)}
@@ -79,10 +91,10 @@ const NetworkGraph: React.FC<VizModelProps> = ({
       })}
 
       {layoutNodes.map((n, idx) => {
-        const col =
-          n.role === 'source'
-            ? palette.colors[0]
-            : palette.colors[Math.min(2, palette.colors.length - 1)];
+        const col = resolver.resolveNodeColor(
+          n.colorKey || n.id,
+          n.role === 'target' ? resolver.secondaryDimension : resolver.primaryDimension
+        );
         const radius = 4 + (n.weight / maxWeight) * (mode === 'compact' ? 3.5 : 5.5);
 
         let labelEl: React.ReactNode = null;

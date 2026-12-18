@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AppRoute, TopBar } from './client/components/TopBar.tsx';
 import { DashboardView } from './client/views/DashboardView.tsx';
 import { ExplorerView } from './client/views/ExplorerView.tsx';
@@ -7,12 +6,6 @@ import { WorkbenchView } from './client/views/WorkbenchView.tsx';
 import { BookletView } from './client/views/BookletView.tsx';
 import { SettingsView } from './client/views/SettingsView.tsx';
 import { api } from './client/lib/api.ts';
-import { auth, signInWithGoogle, signOutUser } from './client/lib/firebase.ts';
-import {
-  ensureUserDocuments,
-  fetchCloudSettings,
-  saveCloudSettings,
-} from './client/lib/firebaseSync.ts';
 
 function parseLocation(): { route: AppRoute; workspaceId: string | null } {
   const p = window.location.pathname;
@@ -36,10 +29,6 @@ export function App() {
   const [theme, setTheme] = useState<'light' | 'dark' | 'system'>(() => {
     return (localStorage.getItem('neecap_theme') as 'light' | 'dark' | 'system') || 'system';
   });
-
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const hydratedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -76,108 +65,6 @@ export function App() {
     const t = setTimeout(() => setToast(null), 4800);
     return () => clearTimeout(t);
   }, [toast]);
-
-  // Auth Readiness Gate
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setAuthReady(true);
-      if (!currentUser) {
-        hydratedUidRef.current = null;
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  // Bootstrap Firestore user docs and cloud preferences when verified user signs in
-  useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) return;
-    if (hydratedUidRef.current === user.uid) return;
-    hydratedUidRef.current = user.uid;
-
-    let active = true;
-    (async () => {
-      try {
-        await ensureUserDocuments(user);
-        const [cloudSettings, localRes] = await Promise.all([
-          fetchCloudSettings(user.uid),
-          api.getSettings().catch(() => null),
-        ]);
-        if (!active) return;
-
-        if (cloudSettings) {
-          setTheme(cloudSettings.theme);
-          if (
-            cloudSettings.listenbrainzUsername &&
-            (!localRes || !localRes.settings.listenbrainzUsername)
-          ) {
-            await api.updateSettings({
-              listenbrainzUsername: cloudSettings.listenbrainzUsername,
-              autoEnrichOnSync: cloudSettings.autoEnrichOnSync,
-            });
-            setRefreshToken((n) => n + 1);
-          }
-        } else {
-          await saveCloudSettings(user, {
-            theme,
-            listenbrainzUsername: localRes?.settings.listenbrainzUsername || '',
-            autoEnrichOnSync: Boolean(localRes?.settings.autoEnrichOnSync),
-          });
-        }
-      } catch (err) {
-        if (active) {
-          notify(
-            err instanceof Error ? err.message : 'Failed to sync cloud profile',
-            'error'
-          );
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [authReady, user, notify]);
-
-  // Debounced theme cloud sync (>= 1.2s) for signed-in verified user
-  useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) return;
-    const timer = setTimeout(async () => {
-      try {
-        const localRes = await api.getSettings().catch(() => null);
-        await saveCloudSettings(user, {
-          theme,
-          listenbrainzUsername: localRes?.settings.listenbrainzUsername || '',
-          autoEnrichOnSync: Boolean(localRes?.settings.autoEnrichOnSync),
-        });
-      } catch {
-        // Handled via Settings / ErrorBoundary on explicit user actions
-      }
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, [theme, authReady, user]);
-
-  const handleSignIn = useCallback(async () => {
-    try {
-      const signedInUser = await signInWithGoogle();
-      notify(`Signed in as ${signedInUser.displayName || signedInUser.email || 'Google user'}.`);
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return;
-      }
-      notify(err instanceof Error ? err.message : 'Google sign-in failed', 'error');
-    }
-  }, [notify]);
-
-  const handleSignOut = useCallback(async () => {
-    try {
-      await signOutUser();
-      notify('Signed out of cloud account.');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Sign-out failed', 'error');
-    }
-  }, [notify]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -240,10 +127,6 @@ export function App() {
         onNavigate={navigate}
         onQuickSync={handleQuickSync}
         isSyncing={isSyncing}
-        user={user}
-        authReady={authReady}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
       />
 
       {activeRoute === 'dashboard' && (
@@ -267,8 +150,6 @@ export function App() {
         <WorkbenchView
           workspaceIdFromUrl={workspaceId}
           refreshToken={refreshToken}
-          user={user}
-          authReady={authReady}
           onNavigateWorkspace={(id) => {
             const p = id ? `/workbench/${id}` : '/workbench';
             if (window.location.pathname !== p) {
@@ -292,10 +173,6 @@ export function App() {
         <SettingsView
           theme={theme}
           setTheme={setTheme}
-          user={user}
-          authReady={authReady}
-          onSignIn={handleSignIn}
-          onSignOut={handleSignOut}
           onDataChanged={() => setRefreshToken((n) => n + 1)}
           onNotify={notify}
         />

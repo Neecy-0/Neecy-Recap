@@ -7,6 +7,8 @@ import type {
   VizPaletteId,
 } from '../../shared/types.ts';
 
+import { CATALOG_PALETTES } from './color/palettes.ts';
+
 export interface VizModelSpec {
   id: VizModelId;
   name: string;
@@ -22,43 +24,7 @@ export interface VizModelSpec {
 export const VIZ_PALETTES: Record<
   VizPaletteId,
   { name: string; colors: string[]; ink: string; grid: string; bg: string }
-> = {
-  swiss_ink: {
-    name: 'Swiss Ink',
-    colors: ['#111111', '#454542', '#73736E', '#A1A19B', '#C9B37E', '#3D5A80'],
-    ink: '#111111',
-    grid: '#E4E4E0',
-    bg: '#FFFFFF',
-  },
-  warm_archival: {
-    name: 'Warm Archival',
-    colors: ['#26231F', '#7A5C38', '#B88B4A', '#D6B87A', '#5C6F68', '#944D3B'],
-    ink: '#1C1917',
-    grid: '#EAE5D8',
-    bg: '#FFFDF8',
-  },
-  cobalt_slate: {
-    name: 'Cobalt Slate',
-    colors: ['#1E3A5F', '#3B6998', '#6096BA', '#8B8C89', '#274C77', '#A3CEF1'],
-    ink: '#0F172A',
-    grid: '#E2E8F0',
-    bg: '#FFFFFF',
-  },
-  forest_mineral: {
-    name: 'Forest Mineral',
-    colors: ['#1B4332', '#2D6A4F', '#52B788', '#74C69D', '#495057', '#B5838D'],
-    ink: '#111111',
-    grid: '#E2E8E4',
-    bg: '#FFFFFF',
-  },
-  colorblind_safe: {
-    name: 'Okabe-Ito Safe',
-    colors: ['#0072B2', '#E69F00', '#009E73', '#D55E00', '#CC79A7', '#56B4E9'],
-    ink: '#111111',
-    grid: '#E4E4E0',
-    bg: '#FFFFFF',
-  },
-};
+> = CATALOG_PALETTES;
 
 export const VIZ_CATALOG: VizModelSpec[] = [
   {

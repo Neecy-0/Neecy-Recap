@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { fitLabelToWidth } from '../shared/labels.ts';
 import { formatCompactNumber } from '../shared/scales.ts';
@@ -9,13 +10,19 @@ const PieChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const rows = result.rows.filter((r) => r.value >= 0);
   const total = Math.max(
     1e-6,
@@ -72,7 +79,7 @@ const PieChart: React.FC<VizModelProps> = ({
       pct: Number((frac * 100).toFixed(1)),
       midAngle,
       d,
-      color: palette.colors[i % palette.colors.length],
+      color: resolver.resolveRowColor(r),
     };
   });
 
@@ -122,12 +129,17 @@ const PieChart: React.FC<VizModelProps> = ({
               stroke={palette.bg}
               strokeWidth={1.5}
             />
+            {(() => {
+              const sec = resolver.getSecondaryStyle(s.row.colorKey || s.row.key);
+              if (!sec.isOverflow || !sec.patternId) return null;
+              return <path d={s.d} fill={`url(#${sec.patternId})`} pointerEvents="none" />;
+            })()}
             {canPlaceLabel && (
               <text
                 x={lx}
                 y={ly + 3}
                 textAnchor="middle"
-                fill={palette.bg}
+                fill={resolver.getTextColorOn(s.color)}
                 fontFamily={VIZ_FONT_MONO}
                 fontSize={9}
                 fontWeight={600}

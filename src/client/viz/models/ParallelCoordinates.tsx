@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { fitLabelToWidth } from '../shared/labels.ts';
 import { VIZ_FONT_MONO } from '../shared/theme.ts';
@@ -8,13 +9,19 @@ const ParallelCoordinates: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const series = result.multidimensional.slice(0, mode === 'compact' ? 4 : 6);
   const axes = series[0]?.axes.map((a) => a.axis) ?? [];
 
@@ -94,8 +101,8 @@ const ParallelCoordinates: React.FC<VizModelProps> = ({
         );
       })}
 
-      {series.map((s, sIdx) => {
-        const col = palette.colors[sIdx % palette.colors.length];
+      {series.map((s) => {
+        const col = resolver.resolveSeriesColor(s.colorKey || s.label);
         const coords = s.axes.map((ax, i) => ({
           x: pad.left + i * step,
           y: pad.top + plotH - (Math.max(0, Math.min(100, ax.value)) / 100) * plotH,
@@ -140,7 +147,7 @@ const ParallelCoordinates: React.FC<VizModelProps> = ({
             const colW = plotW / legendCols;
             const colIdx = i % legendCols;
             const rowIdx = Math.floor(i / legendCols);
-            const col = palette.colors[i % palette.colors.length];
+            const col = resolver.resolveSeriesColor(s.colorKey || s.label);
             return (
               <g key={s.label} transform={`translate(${colIdx * colW}, ${rowIdx * 16})`}>
                 <rect x={0} y={2} width={9} height={9} fill={col} />

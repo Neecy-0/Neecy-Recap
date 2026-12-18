@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeAxisTickSkip, fitLabelToWidth } from '../shared/labels.ts';
 import { computeNiceTicks, formatCompactNumber, linearScale, scaleValue } from '../shared/scales.ts';
@@ -9,13 +10,19 @@ const BarChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const rows = result.rows;
   const hasNegative = rows.some((r) => r.value < 0);
   const useLog = encoding.scaleType === 'log' && !hasNegative;
@@ -112,7 +119,8 @@ const BarChart: React.FC<VizModelProps> = ({
         const topY = Math.min(zeroY, valY);
         const rawH = Math.abs(zeroY - valY);
         const barH = r.value === 0 ? 0 : Math.max(2, rawH);
-        const fill = palette.colors[i % palette.colors.length];
+        const fill = resolver.resolveRowColor(r);
+        const secStyle = resolver.getSecondaryStyle(r.colorKey || r.key);
 
         return (
           <g
@@ -154,14 +162,28 @@ const BarChart: React.FC<VizModelProps> = ({
                 fill={palette.zeroFill}
               />
             ) : (
-              <rect
-                x={cx - barW / 2}
-                y={r.value >= 0 ? zeroY - barH : zeroY}
-                width={barW}
-                height={barH}
-                fill={fill}
-                fillOpacity={encoding.opacity}
-              />
+              <>
+                <rect
+                  x={cx - barW / 2}
+                  y={r.value >= 0 ? zeroY - barH : zeroY}
+                  width={barW}
+                  height={barH}
+                  fill={fill}
+                  fillOpacity={encoding.opacity}
+                  stroke={secStyle.isOverflow ? secStyle.strokeColor : undefined}
+                  strokeWidth={secStyle.isOverflow ? 0.9 : undefined}
+                />
+                {secStyle.isOverflow && secStyle.patternId && barW >= 5 && barH >= 4 && (
+                  <rect
+                    x={cx - barW / 2}
+                    y={r.value >= 0 ? zeroY - barH : zeroY}
+                    width={barW}
+                    height={barH}
+                    fill={`url(#${secStyle.patternId})`}
+                    pointerEvents="none"
+                  />
+                )}
+              </>
             )}
 
             {showValueLabels && r.value !== 0 && !r.isZero && !r.isMissing && (

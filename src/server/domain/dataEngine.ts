@@ -19,6 +19,27 @@ import type {
 } from '../../shared/types.ts';
 import { store } from '../persistence/store.ts';
 import { deriveMainAndSubGenre } from './genreClassifier.ts';
+import {
+  buildFallbackColorKey,
+  buildScrobbleColorIdentity,
+} from '../../client/viz/color/identity.ts';
+
+function identityPriorityRank(idKey: string): number {
+  if (idKey.includes(':mbid:')) return 4;
+  if (idKey.includes(':id:')) return 3;
+  if (idKey.includes(':composite:') || idKey.includes(':name:')) return 2;
+  if (idKey.includes(':__unavailable__')) return 0;
+  return 1;
+}
+
+function pickPreferredIdentity(prev: string | undefined, next: string): string {
+  if (!prev) return next;
+  const rPrev = identityPriorityRank(prev);
+  const rNext = identityPriorityRank(next);
+  if (rNext > rPrev) return next;
+  if (rPrev > rNext) return prev;
+  return next < prev ? next : prev;
+}
 
 function safeTimeZone(tz?: string): string {
   if (!tz) return 'UTC';
@@ -770,6 +791,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   interface BucketAgg {
     key: string;
     label: string;
+    colorKey: string;
     scrobbles: NormalizedScrobble[];
     artists: Set<string>;
     albums: Set<string>;
@@ -789,6 +811,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       b = {
         key,
         label,
+        colorKey: buildFallbackColorKey(config.dimension, key, label),
         scrobbles: [],
         artists: new Set(),
         albums: new Set(),
@@ -825,6 +848,17 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     b.tracks.add(s.trackName);
 
     const dims = resolveScrobbleDimensions(s, lookups);
+    const albumEntity = s.albumId ? lookups.albums.get(s.albumId) : undefined;
+    const scrobbleColorId = buildScrobbleColorIdentity(
+      s,
+      config.dimension,
+      key,
+      label,
+      dims,
+      albumEntity?.mbid
+    );
+    b.colorKey = pickPreferredIdentity(b.colorKey, scrobbleColorId);
+
     if (dims.mainGenre) b.genres.add(dims.mainGenre);
     if (dims.area) b.areas.add(dims.area);
     if (dims.releaseYear) b.releaseYears.push(dims.releaseYear);
@@ -926,6 +960,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     return {
       key: b.key,
       label: b.label,
+      colorKey: b.colorKey,
       value,
       rawCount: b.scrobbles.length,
       share: totalMatched > 0 ? Number(((b.scrobbles.length / totalMatched) * 100).toFixed(1)) : 0,
@@ -997,42 +1032,92 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   // Secondary structures for Flow / Relationship / Hierarchy / Distribution / Multidimensional models
   const secDim = config.secondaryDimension || (config.dimension === 'artist' ? 'album' : 'artist');
   const linkCounts = new Map<string, number>();
+  const linkKeys = new Map<string, { sourceColorKey: string; targetColorKey: string }>();
+  const treeMap = new Map<string, Map<string, number>>();
+  const treeParentKeys = new Map<string, string>();
+  const treeChildKeys = new Map<string, Map<string, string>>();
+
   for (const s of scoped) {
-    const src = getBucketKey(s, config.dimension, lookups, timeZone).label;
-    const tgt = getBucketKey(s, secDim, lookups, timeZone).label;
-    if (src === tgt) continue;
-    const lk = `${src}|||${tgt}`;
-    linkCounts.set(lk, (linkCounts.get(lk) ?? 0) + 1);
+    const srcBucket = getBucketKey(s, config.dimension, lookups, timeZone);
+    const tgtBucket = getBucketKey(s, secDim, lookups, timeZone);
+    const src = srcBucket.label;
+    const tgt = tgtBucket.label;
+    const dims = resolveScrobbleDimensions(s, lookups);
+    const albumMbid = s.albumId ? lookups.albums.get(s.albumId)?.mbid : undefined;
+    const srcColorKey = buildScrobbleColorIdentity(
+      s,
+      config.dimension,
+      srcBucket.key,
+      srcBucket.label,
+      dims,
+      albumMbid
+    );
+    const tgtColorKey = buildScrobbleColorIdentity(
+      s,
+      secDim,
+      tgtBucket.key,
+      tgtBucket.label,
+      dims,
+      albumMbid
+    );
+
+    if (src !== tgt) {
+      const lk = `${src}|||${tgt}`;
+      linkCounts.set(lk, (linkCounts.get(lk) ?? 0) + 1);
+      const existing = linkKeys.get(lk);
+      linkKeys.set(lk, {
+        sourceColorKey: pickPreferredIdentity(existing?.sourceColorKey, srcColorKey),
+        targetColorKey: pickPreferredIdentity(existing?.targetColorKey, tgtColorKey),
+      });
+    }
+
+    if (!treeMap.has(src)) {
+      treeMap.set(src, new Map());
+      treeChildKeys.set(src, new Map());
+    }
+    const cm = treeMap.get(src)!;
+    const ck = treeChildKeys.get(src)!;
+    cm.set(tgt, (cm.get(tgt) ?? 0) + 1);
+    treeParentKeys.set(src, pickPreferredIdentity(treeParentKeys.get(src), srcColorKey));
+    ck.set(tgt, pickPreferredIdentity(ck.get(tgt), tgtColorKey));
   }
   const links: FlowLink[] = Array.from(linkCounts.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 28)
     .map(([lk, value]) => {
       const [source, target] = lk.split('|||');
-      return { source, target, value };
+      const ids = linkKeys.get(lk);
+      return {
+        source,
+        target,
+        sourceColorKey: ids?.sourceColorKey,
+        targetColorKey: ids?.targetColorKey,
+        value,
+      };
     });
 
   // Hierarchy (Primary -> Secondary)
-  const treeMap = new Map<string, Map<string, number>>();
-  for (const s of scoped) {
-    const parent = getBucketKey(s, config.dimension, lookups, timeZone).label;
-    const child = getBucketKey(s, secDim, lookups, timeZone).label;
-    if (!treeMap.has(parent)) treeMap.set(parent, new Map());
-    const cm = treeMap.get(parent)!;
-    cm.set(child, (cm.get(child) ?? 0) + 1);
-  }
   const hierarchy: HierarchyNode = {
     name: 'Listening Scope',
+    colorKey: 'scope:root',
     value: totalMatched,
     children: Array.from(treeMap.entries())
-      .map(([name, children]) => ({
-        name,
-        value: Array.from(children.values()).reduce((a, b) => a + b, 0),
-        children: Array.from(children.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 6)
-          .map(([cName, cVal]) => ({ name: cName, value: cVal })),
-      }))
+      .map(([name, children]) => {
+        const ckMap = treeChildKeys.get(name);
+        return {
+          name,
+          colorKey: treeParentKeys.get(name),
+          value: Array.from(children.values()).reduce((a, b) => a + b, 0),
+          children: Array.from(children.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6)
+            .map(([cName, cVal]) => ({
+              name: cName,
+              colorKey: ckMap?.get(cName),
+              value: cVal,
+            })),
+        };
+      })
       .sort((a, b) => b.value - a.value)
       .slice(0, 8),
   };
@@ -1053,6 +1138,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       };
       return {
         category: b.label,
+        colorKey: b.colorKey,
         values: vals,
         min: vals[0] ?? 0,
         q1: q(0.25),
@@ -1075,6 +1161,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
 
   const multidimensional: MultidimensionalSeries[] = topBuckets.map((b) => ({
     label: b.label,
+    colorKey: b.colorKey,
     axes: [
       { axis: 'Scrobbles', value: Number(((b.scrobbles.length / maxScrobbles) * 100).toFixed(1)) },
       { axis: 'Unique Tracks', value: Number(((b.tracks.size / maxTracks) * 100).toFixed(1)) },

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createColorResolver } from '../color/resolver.ts';
 import { VizSvgFrame } from '../shared/VizSvgFrame.tsx';
 import { computeBoxStats } from '../shared/geometry.ts';
 import { fitLabelToWidth } from '../shared/labels.ts';
@@ -10,13 +11,19 @@ const BoxPlotChart: React.FC<VizModelProps> = ({
   width,
   height,
   mode,
+  query,
   encoding,
   result,
   palette,
+  colorResolver,
   accessibleDescription,
   svgRef,
   onHover,
 }) => {
+  const resolver = React.useMemo(
+    () => colorResolver ?? createColorResolver(palette, query, result),
+    [colorResolver, palette, query, result]
+  );
   const dists = result.distributions.slice(0, mode === 'compact' ? 6 : 8);
   const computed = dists.map((d) => ({
     raw: d,
@@ -93,7 +100,7 @@ const BoxPlotChart: React.FC<VizModelProps> = ({
         const yMed = yFor(stats.median);
         const yQ3 = yFor(stats.q3);
         const yWHigh = yFor(stats.whiskerHigh);
-        const col = palette.colors[i % palette.colors.length];
+        const col = resolver.resolveEntityColor(raw.colorKey || raw.category);
 
         return (
           <g
