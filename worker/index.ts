@@ -10,6 +10,16 @@
  * Workers forbid async I/O, timers and random-value generation in global scope, so the Express
  * app and its Node handler are created lazily inside `fetch()` on the first request.
  *
+ * Subrequests: the scope limit comes from `SUBREQUEST_BUDGET` (default 40, capped at 50) and a
+ * slice of it is reserved for AI features (`resolveAiReserve`). Background jobs started by API
+ * handlers (scrobble sync, metadata enrichment) stay inside the same scope and use the same
+ * Postgres client; the response is returned right away and `ctx.waitUntil` keeps the invocation
+ * alive until those jobs settle, after which the scope closes and releases the client.
+ *
+ * Cron: no Cron Trigger is declared here. Scheduled sync and enrichment run in GitHub Actions
+ * (`.github/workflows/*.yml`), so scheduled work does not spend Worker subrequests. The exported
+ * `scheduled()` handler stays available if a trigger is ever added back to `wrangler.jsonc`.
+ *
  * Required configuration: `wrangler.jsonc` at the repository root.
  * Environment: `DATABASE_URL` (Neon PostgreSQL connection string) should be provided as a Worker
  * secret; without it the app runs in its (ephemeral, non-persistent) fallback mode.
@@ -20,12 +30,18 @@ import { createApp } from '../src/server/app.ts';
 import { handleScheduled } from './scheduled.ts';
 import { runWithWorkerBindings, type ArtworkR2Bucket } from '../src/server/platform/workerBindings.ts';
 import {
+  createInvocationScope,
+  resolveAiReserve,
   resolveBudgetLimit,
-  runWithSubrequestBudget,
+  runWithInvocationScope,
 } from '../src/server/platform/subrequestBudget.ts';
 
 interface StaticAssetsBinding {
   fetch(request: Request): Promise<Response>;
+}
+
+interface WorkerExecutionContext {
+  waitUntil?(promise: Promise<unknown>): void;
 }
 
 export interface WorkerEnv {
@@ -50,21 +66,38 @@ function getNodeHandler(): NodeHandler {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv, ctx: unknown): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv, ctx: WorkerExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       const nodeHandler = getNodeHandler();
-      return runWithSubrequestBudget(
-        () => runWithWorkerBindings(env, () => nodeHandler.fetch(request, env, ctx)),
-        resolveBudgetLimit(env.SUBREQUEST_BUDGET)
-      );
+      const limit = resolveBudgetLimit(env.SUBREQUEST_BUDGET);
+      // General work may spend `limit - reserve`; the reserve is kept for AI features.
+      const scope = createInvocationScope(limit, resolveAiReserve(limit));
+      let response: Response;
+      try {
+        response = await runWithInvocationScope(scope, () =>
+          runWithWorkerBindings(env, () => nodeHandler.fetch(request, env, ctx))
+        );
+      } catch (err) {
+        await scope.close();
+        throw err;
+      }
+      // The response goes out now. Background jobs tracked by the scope keep their budget and DB
+      // client until they settle; closing only then, under waitUntil, keeps the invocation alive.
+      const finished = scope.close();
+      if (typeof ctx?.waitUntil === 'function') {
+        ctx.waitUntil(finished);
+      } else {
+        void finished;
+      }
+      return response;
     }
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
     return new Response('Not found', { status: 404 });
   },
-  /** Cron Trigger: serves jobs queued by the API within one subrequest budget. */
+  /** Cron Trigger handler, kept for an optional trigger in `wrangler.jsonc` (none is declared today). */
   async scheduled(_controller: unknown, env: WorkerEnv): Promise<void> {
     await handleScheduled(env);
   },

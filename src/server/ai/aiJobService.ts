@@ -84,12 +84,13 @@ export async function runAiBatch(task: string, inputs: string[], deps: AiBatchDe
   let budgetStopped = false;
   for (let start = 0; start < misses.length && !budgetStopped; start += AI_CHUNK_SIZE) {
     const chunk = misses.slice(start, start + AI_CHUNK_SIZE);
-    if (!canSpendSubrequests(AI_CHUNK_RESERVE)) {
+    // AI work may use the part of the invocation budget reserved for it (see subrequestBudget.ts).
+    if (!canSpendSubrequests(AI_CHUNK_RESERVE, { allowReserved: true })) {
       budgetStopped = true;
       break;
     }
     try {
-      spendSubrequests(AI_CHUNK_RESERVE);
+      spendSubrequests(AI_CHUNK_RESERVE, { allowReserved: true });
       const outputs = await deps.provider.run(
         task,
         chunk.map((index) => inputs[index])

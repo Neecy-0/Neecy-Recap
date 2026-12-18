@@ -2,7 +2,8 @@
   // Cloudflare Worker configuration for the Neecap Music app.
   // (Wrangler reads TOML, JSON and JSONC; this workspace's Worker tooling uses wrangler.jsonc.)
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "neecap-music",
+  // Must match the Worker in the Cloudflare dashboard (the deployed Worker is `music-studio`).
+  "name": "music-studio",
   "main": "worker/index.ts",
   // node:http server + node:fs + process.env + pg-cloudflare sockets require nodejs_compat.
   "compatibility_date": "2025-11-01",
@@ -17,17 +18,21 @@
   "observability": {
     "enabled": true
   },
-  // Cron Trigger: serves jobs queued by the API on Workers (every 15 minutes, UTC).
-  // Free plan: one invocation = one 50-subrequest budget, shared by the sync and enrichment slices.
-  "triggers": {
-    "crons": ["*/15 * * * *"]
-  },
+  // No Cron Trigger on purpose: scheduled sync + enrichment run in GitHub Actions
+  // (`.github/workflows/scrobble-sync.yml`, `metadata-enrichment.yml`), so scheduled work spends no
+  // Worker subrequests. Per-request work is capped by `SUBREQUEST_BUDGET` (default 40, max 50) and
+  // the AI reserve inside that budget (see src/server/platform/subrequestBudget.ts).
   // Neon PostgreSQL connection string for the relational persistence layer.
   // Provide it as a Worker secret (Project Secrets / `wrangler secret put DATABASE_URL`).
   // Without it the app starts in its ephemeral fallback mode (no durable storage in a Worker).
   "secrets": {
     "required": ["DATABASE_URL"]
   },
+  // R2 artwork cache + AI result cache (batch F/G). `ARTWORK_STORAGE` is the binding name the Worker
+  // code reads (env.ARTWORK_STORAGE). R2 bucket names must be lowercase letters, digits and hyphens,
+  // so the bucket itself is `neecap-r2` (the name from the baseline); change `bucket_name` if the
+  // bucket connected to the `music-studio` Worker is named differently.
+  // The code treats the binding as optional, so a deployment without the bucket falls back to the provider.
   "r2_buckets": [
     {
       "binding": "ARTWORK_STORAGE",

@@ -31,7 +31,7 @@ import {
 import { generateSampleArchive } from './integrations/listenbrainz.ts';
 import { runScrobbleSync } from './domain/scrobbleSyncService.ts';
 import { getNeonStatus } from './persistence/neonSync.ts';
-import { budgetedFetch } from '../platform/budgetedFetch.ts';
+import { budgetedFetch } from './platform/budgetedFetch.ts';
 import {
   artworkObjectKey,
   cacheArtwork,
@@ -39,6 +39,22 @@ import {
   readCachedArtwork,
 } from './domain/artworkCache.ts';
 import { isCloudflareWorkersRuntime } from './db/runtime.ts';
+import { runInBackground } from './platform/background.ts';
+
+/**
+ * Workers run sync/enrichment inside the request's own subrequest budget (Free plan: 50 per
+ * invocation, part of it reserved for AI), so the in-request job is capped to a short slice.
+ * Whatever is left continues with the GitHub Actions automation — cron lives there, not in the
+ * Worker — and the job message says so. On Node.js (server.ts, scripts) nothing is capped.
+ */
+const WORKER_SYNC_MAX_PAGES = 2;
+const WORKER_ENRICH_MAX_JOBS = 5;
+const WORKER_ENRICH_BATCH_SIZE = 5;
+const WORKER_ENRICH_MAX_DURATION_MS = 15_000;
+const WORKER_SYNC_CONTINUATION_NOTE =
+  'Remaining pages continue with the GitHub Actions scrobble-sync automation.';
+const WORKER_ENRICH_CONTINUATION_NOTE =
+  'Remaining jobs continue with the GitHub Actions metadata-enrichment automation.';
 
 export function createApp(): express.Express {
   const app = express();
@@ -149,27 +165,23 @@ export function createApp(): express.Express {
         `Starting ${mode.replace('_', ' ')} sync for ${username}...`
       );
 
-      if (isCloudflareWorkersRuntime()) {
-        // Workers: the subrequest budget belongs to this request and would be spent before a background
-        // run finished. The job stays 'queued' and is executed by the scheduled runner.
-        await store.updateJobAsync(job.id, {
-          status: 'queued',
-          message: `Queued ${mode.replace('_', ' ')} sync for ${username}; it runs in the scheduled automation.`,
-        });
-        return res.status(202).json({ job: { ...job, status: 'queued' } });
-      }
+      // The job runs in the background of this invocation. On Workers it shares the request's
+      // subrequest budget, so it is capped to a short slice; the rest continues with the GitHub
+      // Actions scrobble-sync automation. On Node.js the full requested range runs as before.
+      const workers = isCloudflareWorkersRuntime();
+      const sliceMaxPages = workers ? Math.min(maxPages, WORKER_SYNC_MAX_PAGES) : maxPages;
 
       // Sync only fetches Raw listens, normalizes them and advances checkpoints.
       // Metadata enrichment is decoupled and runs via the persistent enrichment queue.
       let latest = { processed: 0, inserted: 0, duplicates: 0, errors: 0 };
 
-      (async () => {
+      runInBackground(async () => {
         try {
           const result = await runScrobbleSync(store, {
             username,
             mode,
             pageSize,
-            maxPages,
+            maxPages: sliceMaxPages,
             jobId: job.id,
             onPage: (p) => {
               latest = {
@@ -181,6 +193,9 @@ export function createApp(): express.Express {
             },
           });
 
+          // On Workers a stopped or capped slice is honest about being partial: the job row is
+          // closed (nothing would pick a 'queued' job up any more) and points at the automation.
+          const partial = workers && (result.budgetStopped || sliceMaxPages < maxPages);
           await store.updateJobAsync(job.id, {
             status: 'completed',
             progress: 100,
@@ -188,7 +203,9 @@ export function createApp(): express.Express {
             insertedCount: result.totalInserted,
             duplicateCount: result.totalDuplicates,
             errorCount: result.totalErrors,
-            message: result.message,
+            message: partial
+              ? `[partial] ${result.message} ${WORKER_SYNC_CONTINUATION_NOTE}`
+              : result.message,
             completedAt: result.completedAt,
           });
         } catch (err) {
@@ -203,7 +220,7 @@ export function createApp(): express.Express {
             completedAt: new Date().toISOString(),
           });
         }
-      })();
+      });
 
       res.status(202).json({ job });
     } catch (err) {
@@ -368,20 +385,24 @@ export function createApp(): express.Express {
         'Seeding enrichment backlog and processing queued metadata & artwork jobs...'
       );
 
-      if (isCloudflareWorkersRuntime()) {
-        // Workers: enrichment is drained by the scheduled runner, not inside this request's budget.
-        await store.updateJobAsync(job.id, {
-          status: 'queued',
-          message: 'Queued for the scheduled enrichment runner.',
-        });
-        return res.status(202).json({ job: { ...job, status: 'queued' } });
-      }
+      // Workers: the run shares this invocation's subrequest budget, so it drains a bounded slice
+      // (few jobs, short wall clock). The rest of the backlog continues with the GitHub Actions
+      // metadata-enrichment automation. Node.js keeps the unbounded cycle as before.
+      const workers = isCloudflareWorkersRuntime();
 
-      (async () => {
+      runInBackground(async () => {
         let settled = false;
         try {
           const cycle = await store.runEnrichmentCycle({
             worker: {
+              ...(workers
+                ? {
+                    maxJobs: WORKER_ENRICH_MAX_JOBS,
+                    batchSize: WORKER_ENRICH_BATCH_SIZE,
+                    maxDurationMs: WORKER_ENRICH_MAX_DURATION_MS,
+                    leaseSeconds: 120,
+                  }
+                : {}),
               onProgress: (summary) => {
                 if (settled) return;
                 const applied = summary.completed + summary.unavailable;
@@ -418,16 +439,18 @@ export function createApp(): express.Express {
             ? ` Backlog scan seeded ${seed.jobsEnqueued} job(s) across ${seed.batchesScanned} batch(es) (${seed.stoppedReason}).`
             : '';
 
+          const partial = workers && worker.stoppedReason !== 'drained';
+          const summary =
+            `Enrichment run finished: ${worker.completed} available, ${worker.unavailable} unavailable, ` +
+            `${worker.retried} retried, ${worker.deadLettered} dead-lettered, ${worker.deferred} deferred ` +
+            `(stopped: ${worker.stoppedReason}).${seedNote}`;
           await store.updateJobAsync(job.id, {
             status: 'completed',
             progress: 100,
             processedCount: worker.claimed,
             insertedCount: applied,
             errorCount: errors,
-            message:
-              `Enrichment run finished: ${worker.completed} available, ${worker.unavailable} unavailable, ` +
-              `${worker.retried} retried, ${worker.deadLettered} dead-lettered, ${worker.deferred} deferred ` +
-              `(stopped: ${worker.stoppedReason}).${seedNote}`,
+            message: partial ? `[partial] ${summary} ${WORKER_ENRICH_CONTINUATION_NOTE}` : summary,
             completedAt: new Date().toISOString(),
           });
         } catch (err) {
@@ -438,7 +461,7 @@ export function createApp(): express.Express {
             completedAt: new Date().toISOString(),
           });
         }
-      })();
+      });
 
       res.status(202).json({ job });
     } catch (err) {

@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026-12-20 — Worker: in-request background jobs, AI subrequest reserve, cron only in GitHub Actions
+
+### Context
+- Cron now lives entirely in GitHub Actions (`scrobble-sync.yml`, `metadata-enrichment.yml`; workflows unchanged)
+  so scheduled work spends no Worker subrequests. The Worker no longer declares a Cron Trigger.
+- Deploy had been failing on `src/server/app.ts`: its baseline import `../platform/budgetedFetch.ts` pointed to a
+  non-existent path (the module is `src/server/platform/budgetedFetch.ts`), which broke typecheck and bundling.
+
+### Fixed
+- `src/server/app.ts`: import path corrected to `./platform/budgetedFetch.ts`.
+- `wrangler.jsonc`: `name = "music-studio"`, R2 binding `ARTWORK_STORAGE` -> bucket `neecap-r2` (R2 bucket names cannot contain uppercase letters or underscores, so `ARTWORK_STORAGE` is only the binding name),
+  `triggers.crons` removed (cron in GitHub Actions only). `secrets.required = ["DATABASE_URL"]` kept.
+
+### Changed
+- `src/server/app.ts`: `POST /api/v1/scrobbles/sync` and `POST /api/v1/scrobbles/enrich` run their job in the
+  background again on Workers (202 + job row) through `runInBackground()` instead of parking it as `queued` for a
+  cron runner that no longer exists. On Workers the job is capped to a short slice so it fits one invocation's
+  subrequest budget (`WORKER_SYNC_MAX_PAGES = 2`, `WORKER_ENRICH_MAX_JOBS = 5`, `WORKER_ENRICH_BATCH_SIZE = 5`,
+  `WORKER_ENRICH_MAX_DURATION_MS = 15000`); a stopped/capped run is recorded as `completed` with a `[partial]`
+  message pointing at the GitHub Actions automation. Node.js behaviour is unchanged (full range, no cap).
+- `src/server/platform/background.ts` (new): `runInBackground(task)` — tracked by the invocation budget scope when
+  one is active, plain fire-and-forget (with error logging) on Node.
+- `src/server/platform/subrequestBudget.ts`: budget scopes gain an optional `reserve` (`AI_SUBREQUEST_RESERVE = 8`,
+  `resolveAiReserve(limit) = min(8, floor(limit / 5))`). General work may spend `limit - reserve`; only callers with
+  `{ allowReserved: true }` may use the reserve. The hard limit is never above the Free-plan ceiling (50). Scopes
+  also track background tasks: `trackBackground()` / `close()` waits for them before running cleanup, so they keep
+  their budget and shared pg client. New helpers: `createInvocationScope`, `runWithInvocationScope`,
+  `remainingSubrequests`, `trackBackground`.
+- `worker/index.ts`: creates the scope with `resolveBudgetLimit(env.SUBREQUEST_BUDGET)` and `resolveAiReserve`,
+  returns the response immediately, and hands `scope.close()` to `ctx.waitUntil`. Imports
+  `src/server/platform/subrequestBudget.ts` instead of `runWithSubrequestBudget` wrapping only the fetch call.
+- `src/server/ai/aiJobService.ts`, `src/server/ai/aiCache.ts`: AI provider calls and cache reads/writes spend with
+  `{ allowReserved: true }`, so the reserve is actually available to the AI implementation.
+- Tests: `workerRuntime.test.ts` W-1/W-6 updated (worker name, R2 bucket, no cron trigger, AI reserve, waitUntil
+  close); `subrequestBudget.test.ts` adds SB-11..SB-13 (reserve ceiling, `resolveAiReserve`, deferred close).
+
 ## 2026-12-19 — Batch G: AI batch runner and result cache (infrastructure, no provider yet)
 
 ### Context

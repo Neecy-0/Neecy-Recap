@@ -14,6 +14,8 @@ import { getWorkerBindings } from '../platform/workerBindings.ts';
 
 export const AI_CACHE_MAX_BYTES = 64 * 1024;
 const TASK_PATTERN = /^[a-z0-9_-]{1,40}$/;
+/** Cache reads/writes are AI work, so they may spend the AI reserve of the invocation budget. */
+const AI_SPEND = { allowReserved: true } as const;
 
 export interface AiCacheDeps {
   get(key: string): Promise<string | null>;
@@ -34,7 +36,7 @@ export async function getCachedAiResult(key: string, deps: AiCacheDeps): Promise
 /** Stores a result if the budget allows it and it is within the size limit. */
 export async function putCachedAiResult(key: string, value: string, deps: AiCacheDeps): Promise<boolean> {
   if (Buffer.byteLength(value, 'utf8') > AI_CACHE_MAX_BYTES) return false;
-  if (!canSpendSubrequests(1)) return false;
+  if (!canSpendSubrequests(1, AI_SPEND)) return false;
   await deps.put(key, value);
   return true;
 }
@@ -45,13 +47,13 @@ export function liveAiCacheDeps(): AiCacheDeps | null {
   if (!bucket) return null;
   return {
     get: async (key) => {
-      spendSubrequests(1);
+      spendSubrequests(1, AI_SPEND);
       const obj = await bucket.get(key);
       if (!obj) return null;
       return new TextDecoder().decode(await obj.arrayBuffer());
     },
     put: async (key, value) => {
-      spendSubrequests(1);
+      spendSubrequests(1, AI_SPEND);
       await bucket.put(key, new TextEncoder().encode(value), {
         httpMetadata: { contentType: 'application/json' },
       });

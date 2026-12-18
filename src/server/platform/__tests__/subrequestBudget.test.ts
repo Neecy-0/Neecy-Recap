@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { WorkersPgClientTransportAdapter } from '../../db/connection.ts';
 import {
+  AI_SUBREQUEST_RESERVE,
   DEFAULT_INVOCATION_BUDGET,
   FREE_PLAN_SUBREQUEST_LIMIT,
   SubrequestBudgetExceeded,
   canSpendSubrequests,
+  createInvocationScope,
   getInvocationScope,
+  resolveAiReserve,
   resolveBudgetLimit,
+  runWithInvocationScope,
   runWithSubrequestBudget,
   spendSubrequests,
 } from '../subrequestBudget.ts';
@@ -93,6 +97,100 @@ test('SB-6: budgetedFetch rejects before the network call once the budget is exh
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('SB-11: the AI reserve is kept inside the limit: general work stops before it, AI may spend it', async () => {
+  await runWithSubrequestBudget(async () => {
+    const scope = getInvocationScope()!;
+    assert.equal(scope.limit, 10);
+    assert.equal(scope.reserve, 3);
+    assert.equal(scope.remaining(), 7);
+    assert.equal(scope.remaining({ allowReserved: true }), 10);
+
+    spendSubrequests(7);
+    // General work is done: 3 subrequests are still unused, but reserved for AI.
+    assert.equal(canSpendSubrequests(1), false);
+    assert.equal(scope.remaining(), 0);
+    assert.throws(() => spendSubrequests(1), SubrequestBudgetExceeded);
+    assert.equal(scope.used, 7);
+
+    // AI work may spend the reserve, but never more than the hard limit.
+    assert.equal(canSpendSubrequests(1, { allowReserved: true }), true);
+    spendSubrequests(3, { allowReserved: true });
+    assert.equal(scope.used, 10);
+    assert.equal(scope.remaining({ allowReserved: true }), 0);
+    assert.equal(canSpendSubrequests(1, { allowReserved: true }), false);
+    assert.throws(() => spendSubrequests(1, { allowReserved: true }), SubrequestBudgetExceeded);
+  }, 10, 3);
+});
+
+test('SB-12: resolveAiReserve stays small for small budgets and never eats general headroom', () => {
+  assert.equal(resolveAiReserve(DEFAULT_INVOCATION_BUDGET), AI_SUBREQUEST_RESERVE);
+  assert.equal(resolveAiReserve(5), 1);
+  assert.equal(resolveAiReserve(2), 0);
+  const workerLimit = resolveBudgetLimit('500'); // capped at the Free-plan ceiling
+  assert.ok(workerLimit <= FREE_PLAN_SUBREQUEST_LIMIT);
+  const reserve = resolveAiReserve(workerLimit);
+  assert.ok(reserve >= 1 && reserve <= AI_SUBREQUEST_RESERVE);
+  // General work + AI reserve together never exceed the Free-plan ceiling.
+  assert.ok(workerLimit <= FREE_PLAN_SUBREQUEST_LIMIT);
+});
+
+test('SB-13: close() waits for tracked background work, which keeps its budget and shared resources', async () => {
+  const scope = createInvocationScope(10, 0);
+  let resourceCreated = 0;
+  let cleanupRan = false;
+  let backgroundUsedBudget = -1;
+  const order: string[] = [];
+
+  let releaseBackground: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    releaseBackground = resolve;
+  });
+
+  await runWithInvocationScope(scope, () => {
+    const resources = scope.resource('k', () => {
+      resourceCreated += 1;
+      scope.onClose(() => {
+        cleanupRan = true;
+        order.push('cleanup');
+      });
+      return 'shared-client';
+    });
+    assert.equal(resources, 'shared-client');
+
+    scope.trackBackground(
+      (async () => {
+        await gate;
+        spendSubrequests(2);
+        backgroundUsedBudget = scope.used;
+        order.push('background');
+      })()
+    );
+  });
+
+  // The response has been produced and close() has started, but background work is still running:
+  // cleanup (for example pg client.end()) must not run yet, and the scope is still usable.
+  const closing = scope.close();
+  await delay(10);
+  assert.equal(cleanupRan, false);
+  assert.equal(scope.closed, false);
+  const inBackground = runWithInvocationScope(scope, () => {
+    spendSubrequests(1);
+    return scope.used;
+  });
+  assert.equal(inBackground, 1);
+
+  releaseBackground();
+  await closing;
+  assert.equal(backgroundUsedBudget, 3);
+  assert.equal(cleanupRan, true);
+  assert.equal(scope.closed, true);
+  assert.equal(resourceCreated, 1);
+  assert.deepEqual(order, ['background', 'cleanup']);
+  // close() is idempotent.
+  await scope.close();
+  assert.deepEqual(order, ['background', 'cleanup']);
 });
 
 // --- Workers Postgres adapter: one client per invocation -------------------------------------
