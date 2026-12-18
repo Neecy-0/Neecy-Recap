@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-18 — Neon Schema Dependency Finalization (Raw Archive Protection & External Identity Validation)
+
+### Changed
+- **Raw Archive Policy (`src/server/db/rawArchivePolicy.ts`, `src/server/db/repositories/listeningRepository.ts`, `src/server/persistence/store.ts`, `server.ts`, `src/client/views/SettingsView.tsx`, `src/client/lib/api.ts`)**:
+  - Added an explicit Raw archive policy: immutable source columns (`id`, `raw_payload`, `source_id`, `source_event_id`, `payload_hash`, `received_at`) can never be updated and only operational columns may change.
+  - Removed the ability to clear listening data in local fallback mode and dropped the `ALLOW_RAW_LISTENING_DELETE` escape hatch; `PersistenceStore.clearListeningData()` now always refuses and `DELETE /api/v1/scrobbles` responds `403`. The Settings UI no longer offers a "Delete Listening Data" action.
+- **External Entity Identity (`src/server/db/externalEntityPolicy.ts`, `src/server/db/repositories/musicEntityRepository.ts`)**:
+  - `linkExternalId()` now validates `entity_type` → target table (`artist→artists`, `album→albums`, `track→tracks`, `release→albums`, `recording→tracks`), requires a real internal UUID that exists in that table, rejects provider IDs / internal UUIDs being mixed, and rejects `release_group` (no internal target table in the Neon schema). Stored identities are never reassigned on conflict.
+- **App Settings (`src/server/db/repositories/applicationRepository.ts`)**: preferences read/write strictly through `app_settings.key = 'app_preferences'` via an exported `APP_SETTINGS_PREFERENCES_KEY` constant; no legacy-column fallback exists.
+- **Tests (`src/server/db/__tests__/neonSchemaFinalization.test.ts`)**: added FINAL-001…FINAL-007 covering key-value settings, ListenBrainz config + checkpoint hydration, Raw deletion refusal, Raw source-field immutability, Normalized↔Raw linkage with idempotent recovery, external entity identity validation, and a static scan for legacy dependencies. Added `npm test`; `testPostgresAdapter` now simulates the `trg_raw_scrobbles_immutable` trigger for all immutable columns.
+
 ## 2026-12-18 — Schema Reconciliation Dependency Ordering, `app_settings` Compatibility & Real PostgreSQL Verification
 
 ### Fixed

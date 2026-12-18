@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build": "vite build --base=./",
     "start": "NODE_ENV=production tsx server.ts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/server/db/__tests__/unit.test.ts src/server/db/__tests__/integration.test.ts src/server/db/__tests__/recoveryAndConcurrency.test.ts src/server/db/__tests__/schemaAdoption.test.ts src/server/db/__tests__/realPostgresReconciliation.test.ts src/server/db/__tests__/neonSchemaFinalization.test.ts src/server/domain/booklet/__tests__/booklet.test.ts"
   },
   "dependencies": {
     "@types/pg": "^8.23.1",

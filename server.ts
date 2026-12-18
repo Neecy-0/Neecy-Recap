@@ -733,19 +733,17 @@ app.post('/api/v1/scrobbles/enrich', async (_req, res) => {
   }
 });
 
-// Controlled deletion of listening data (guarded by permanent Raw retention rule in Neon mode)
-app.delete('/api/v1/scrobbles', (req, res) => {
+// Raw listening archive is permanent: deleting Raw scrobbles is not supported by the application.
+app.delete('/api/v1/scrobbles', (_req, res) => {
   try {
-    const explicitApproval =
-      typeof req.body?.explicitApproval === 'string' ? req.body.explicitApproval : undefined;
-    store.clearListeningData(explicitApproval);
-    res.json({ ok: true, dataStatus: computeDataStatus() });
+    store.clearListeningData();
+    res.status(500).json({ error: 'Unreachable: Raw archive deletion is not supported.' });
   } catch (err) {
     res.status(403).json({
       error:
         err instanceof Error
           ? err.message
-          : 'Deletion of permanent listening data is prohibited without explicit approval.',
+          : 'Raw scrobble archive is permanent; deletion is not permitted.',
     });
   }
 });
