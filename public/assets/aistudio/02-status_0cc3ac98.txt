@@ -1,0 +1,726 @@
+{
+  "historyState": "legacy_only",
+  "schemaVerified": false,
+  "trackingTableExists": true,
+  "trackingColumns": [
+    "version",
+    "applied_at"
+  ],
+  "hasLegacyHistory": true,
+  "legacyRecords": [
+    {
+      "version": "001_initial_cf_neon",
+      "name": "001_initial_cf_neon",
+      "checksum": "legacy:001_initial_cf_neon",
+      "status": "legacy_applied",
+      "applied_at": "2026-12-09T08:33:49.167Z",
+      "execution_ms": null,
+      "error_message": null,
+      "is_legacy": true
+    }
+  ],
+  "conflicts": [],
+  "available": [
+    {
+      "version": "0001",
+      "name": "initial_schema",
+      "checksum": "d7ac013d3345869ff49dbfa974e47c9927f24e66ba8f8a0722494fd841a0eea5"
+    },
+    {
+      "version": "0002",
+      "name": "operational_indexes_and_audit",
+      "checksum": "3cd311c766c66a649bbb00c1d0f44ab1265322f185e0f97e67440c87c44a8f3c"
+    }
+  ],
+  "applied": [
+    {
+      "version": "001_initial_cf_neon",
+      "name": "001_initial_cf_neon",
+      "status": "legacy_applied",
+      "is_legacy": true,
+      "applied_at": "2026-12-09T08:33:49.167Z"
+    }
+  ],
+  "pending": [
+    {
+      "version": "0001",
+      "name": "initial_schema"
+    },
+    {
+      "version": "0002",
+      "name": "operational_indexes_and_audit"
+    }
+  ],
+  "preflight": {
+    "inspectedAt": "2026-12-18T11:42:28.306Z",
+    "existingTables": [
+      "app_settings",
+      "neecap_storage",
+      "normalized_scrobbles",
+      "raw_scrobbles",
+      "schema_migrations",
+      "sources",
+      "sync_jobs",
+      "workspaces"
+    ],
+    "missingTables": [
+      "areas",
+      "genres",
+      "artists",
+      "albums",
+      "tracks",
+      "external_entity_ids",
+      "artist_genres",
+      "ingestion_batches",
+      "entity_metadata",
+      "metadata_provenance",
+      "metadata_refresh_logs",
+      "sync_checkpoints",
+      "enrichment_jobs",
+      "enrichment_attempts",
+      "workspace_revisions",
+      "booklets",
+      "booklet_revisions",
+      "storage_objects",
+      "media_asset_links",
+      "legacy_migration_runs",
+      "legacy_migration_dead_letter"
+    ],
+    "missingColumns": [
+      {
+        "table": "raw_scrobbles",
+        "column": "ingestion_batch_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "source_event_id",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "payload_hash",
+        "targetType": "VARCHAR(64)",
+        "nullable": false,
+        "defaultExpr": null
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "received_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": false,
+        "defaultExpr": "NOW()"
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "listened_at_hint",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "processing_status",
+        "targetType": "TEXT",
+        "nullable": false,
+        "defaultExpr": "'Unprocessed'"
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "normalization_attempts",
+        "targetType": "INTEGER",
+        "nullable": false,
+        "defaultExpr": "0"
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "last_error",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "last_normalized_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "artist_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "album_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "track_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "normalization_version",
+        "targetType": "TEXT",
+        "nullable": false,
+        "defaultExpr": "'norm-v1'"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "main_genre_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "sub_genre_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "area_id",
+        "targetType": "UUID",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "main_genre_name",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "sub_genre_name",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "area_name",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "error_message",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "updated_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": false,
+        "defaultExpr": "NOW()"
+      },
+      {
+        "table": "sync_jobs",
+        "column": "worker_id",
+        "targetType": "TEXT",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "sync_jobs",
+        "column": "locked_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "sync_jobs",
+        "column": "lease_expires_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "sync_jobs",
+        "column": "last_error",
+        "targetType": "JSONB",
+        "nullable": true,
+        "defaultExpr": null
+      },
+      {
+        "table": "sync_jobs",
+        "column": "updated_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": false,
+        "defaultExpr": "NOW()"
+      },
+      {
+        "table": "app_settings",
+        "column": "key",
+        "targetType": "TEXT",
+        "nullable": false,
+        "defaultExpr": null
+      },
+      {
+        "table": "app_settings",
+        "column": "value",
+        "targetType": "JSONB",
+        "nullable": false,
+        "defaultExpr": null
+      },
+      {
+        "table": "app_settings",
+        "column": "updated_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": false,
+        "defaultExpr": "NOW()"
+      },
+      {
+        "table": "workspaces",
+        "column": "canvas",
+        "targetType": "JSONB",
+        "nullable": false,
+        "defaultExpr": null
+      },
+      {
+        "table": "workspaces",
+        "column": "blocks",
+        "targetType": "JSONB",
+        "nullable": false,
+        "defaultExpr": "'[]'::jsonb"
+      },
+      {
+        "table": "workspaces",
+        "column": "deleted_at",
+        "targetType": "TIMESTAMPTZ",
+        "nullable": true,
+        "defaultExpr": null
+      }
+    ],
+    "preservedLegacyColumns": [
+      {
+        "table": "raw_scrobbles",
+        "column": "source_scrobble_id",
+        "dataType": "text"
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "ingested_at",
+        "dataType": "timestamp with time zone"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "recording_mbid",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "artist_mbid",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "release_mbid",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "main_genre",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "sub_genre",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "area",
+        "dataType": "text"
+      },
+      {
+        "table": "app_settings",
+        "column": "id",
+        "dataType": "text"
+      },
+      {
+        "table": "app_settings",
+        "column": "listenbrainz_username",
+        "dataType": "text"
+      },
+      {
+        "table": "app_settings",
+        "column": "last_sync_at",
+        "dataType": "timestamp with time zone"
+      },
+      {
+        "table": "app_settings",
+        "column": "auto_enrich_on_sync",
+        "dataType": "boolean"
+      },
+      {
+        "table": "app_settings",
+        "column": "sync_checkpoints",
+        "dataType": "jsonb"
+      },
+      {
+        "table": "workspaces",
+        "column": "config",
+        "dataType": "jsonb"
+      }
+    ],
+    "missingIndexes": [
+      {
+        "name": "uq_raw_scrobbles_source_event",
+        "table": "raw_scrobbles"
+      },
+      {
+        "name": "uq_raw_scrobbles_source_payload_hash_no_event",
+        "table": "raw_scrobbles"
+      },
+      {
+        "name": "uq_normalized_scrobbles_raw_scrobble_id",
+        "table": "normalized_scrobbles"
+      },
+      {
+        "name": "idx_raw_scrobbles_status_received",
+        "table": "raw_scrobbles"
+      },
+      {
+        "name": "idx_raw_scrobbles_source_received",
+        "table": "raw_scrobbles"
+      },
+      {
+        "name": "idx_normalized_scrobbles_listened_at",
+        "table": "normalized_scrobbles"
+      },
+      {
+        "name": "idx_normalized_scrobbles_artist_id",
+        "table": "normalized_scrobbles"
+      },
+      {
+        "name": "idx_normalized_scrobbles_album_id",
+        "table": "normalized_scrobbles"
+      },
+      {
+        "name": "idx_normalized_scrobbles_track_id",
+        "table": "normalized_scrobbles"
+      },
+      {
+        "name": "idx_normalized_scrobbles_metadata_status",
+        "table": "normalized_scrobbles"
+      },
+      {
+        "name": "idx_artists_normalized_name",
+        "table": "artists"
+      },
+      {
+        "name": "idx_albums_artist_title",
+        "table": "albums"
+      },
+      {
+        "name": "idx_tracks_artist_title",
+        "table": "tracks"
+      },
+      {
+        "name": "idx_external_entity_ids_uuid",
+        "table": "external_entity_ids"
+      },
+      {
+        "name": "idx_metadata_provenance_entity",
+        "table": "metadata_provenance"
+      },
+      {
+        "name": "idx_enrichment_jobs_fair_queue",
+        "table": "enrichment_jobs"
+      },
+      {
+        "name": "idx_workspaces_active_updated",
+        "table": "workspaces"
+      },
+      {
+        "name": "idx_media_asset_links_entity",
+        "table": "media_asset_links"
+      }
+    ],
+    "constraintValidations": [
+      {
+        "name": "app_settings_key_migration",
+        "table": "app_settings",
+        "kind": "check",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Single legacy app_settings row can be deterministically mapped to key=app_preferences while preserving legacy columns.",
+        "action": "create"
+      },
+      {
+        "name": "workspaces_canvas_backfill",
+        "table": "workspaces",
+        "kind": "check",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "1 legacy workspaces row(s) can be deterministically backfilled from config.canvas (and 1 from config.blocks) while preserving legacy config.",
+        "action": "create"
+      },
+      {
+        "name": "uq_raw_scrobbles_source_event",
+        "table": "raw_scrobbles",
+        "kind": "unique_index",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Validated clean against existing rows.",
+        "action": "create"
+      },
+      {
+        "name": "uq_raw_scrobbles_source_payload_hash_no_event",
+        "table": "raw_scrobbles",
+        "kind": "unique_index",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Pending payload_hash column addition and deterministic backfill before index creation.",
+        "action": "create"
+      },
+      {
+        "name": "uq_normalized_scrobbles_raw_scrobble_id",
+        "table": "normalized_scrobbles",
+        "kind": "unique_index",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Validated clean against existing rows.",
+        "action": "create"
+      },
+      {
+        "name": "fk_albums_artist_id",
+        "table": "albums",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_tracks_artist_id",
+        "table": "tracks",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_tracks_album_id",
+        "table": "tracks",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_raw_scrobbles_batch",
+        "table": "raw_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_normalized_scrobbles_raw",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_normalized_scrobbles_artist",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_normalized_scrobbles_album",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_normalized_scrobbles_track",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_enrichment_attempts_job",
+        "table": "enrichment_attempts",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_workspace_revisions_ws",
+        "table": "workspace_revisions",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_booklet_revisions_booklet",
+        "table": "booklet_revisions",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_media_asset_links_storage",
+        "table": "media_asset_links",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "fk_legacy_migration_dl_run",
+        "table": "legacy_migration_dead_letter",
+        "kind": "foreign_key",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Parent or child table will be created cleanly.",
+        "action": "create"
+      },
+      {
+        "name": "trg_raw_scrobbles_immutable",
+        "table": "raw_scrobbles",
+        "kind": "trigger",
+        "alreadyPresent": false,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Raw immutability trigger will be installed after adoption backfill.",
+        "action": "create"
+      }
+    ],
+    "appSettingsCompatibility": {
+      "tableExists": true,
+      "mode": "single_legacy_mappable",
+      "rowCount": 1,
+      "presentColumns": [
+        "id",
+        "listenbrainz_username",
+        "last_sync_at",
+        "auto_enrich_on_sync",
+        "sync_checkpoints"
+      ],
+      "legacyColumns": [
+        "id",
+        "listenbrainz_username",
+        "last_sync_at",
+        "auto_enrich_on_sync",
+        "sync_checkpoints"
+      ],
+      "hasKeyColumn": false,
+      "hasValueColumn": false,
+      "hasUpdatedAtColumn": false,
+      "nullKeyCount": 1,
+      "duplicateKeyCount": 0,
+      "hasUniqueKeyIndex": false,
+      "hasPrimaryKey": true,
+      "canMapDeterministically": true,
+      "targetKey": "app_preferences",
+      "unmappedLegacyColumns": [],
+      "conflictReason": null
+    },
+    "workspacesCompatibility": {
+      "tableExists": true,
+      "rowCount": 1,
+      "hasConfigColumn": true,
+      "hasCanvasColumn": false,
+      "hasBlocksColumn": false,
+      "configIsNotNull": true,
+      "nullCanvasCount": 1,
+      "backfillableCanvasFromConfigCount": 1,
+      "backfillableBlocksFromConfigCount": 1,
+      "unmappableCanvasCount": 0,
+      "unmappableBlocksCount": 0,
+      "canMapDeterministically": true,
+      "conflictReason": null
+    },
+    "legacyArchive": {
+      "neecapStorageExists": true,
+      "masterStoreExists": true,
+      "masterStoreBytes": 3675703
+    },
+    "dataSnapshot": {
+      "rawScrobblesCount": 3866,
+      "normalizedScrobblesCount": 3824,
+      "unmatchedRawCount": 42,
+      "rawMissingSourceEventIdFromLegacyCount": 3866,
+      "rawMissingPayloadHashCount": 3866,
+      "rawMissingReceivedAtCount": 3866
+    },
+    "backfillPlan": {
+      "sourceEventIdFromSourceScrobbleId": 3866,
+      "receivedAtFromIngestedAt": 3866,
+      "payloadHashToCompute": 3866
+    },
+    "readyForOperationalCutover": false,
+    "blockingReasons": [
+      "Missing tables (21): areas, genres, artists, albums, tracks, external_entity_ids, artist_genres, ingestion_batches, entity_metadata, metadata_provenance, metadata_refresh_logs, sync_checkpoints, enrichment_jobs, enrichment_attempts, workspace_revisions, booklets, booklet_revisions, storage_objects, media_asset_links, legacy_migration_runs, legacy_migration_dead_letter",
+      "Missing columns (32): raw_scrobbles.ingestion_batch_id, raw_scrobbles.source_event_id, raw_scrobbles.payload_hash, raw_scrobbles.received_at, raw_scrobbles.listened_at_hint, raw_scrobbles.processing_status, raw_scrobbles.normalization_attempts, raw_scrobbles.last_error, raw_scrobbles.last_normalized_at, normalized_scrobbles.artist_id, normalized_scrobbles.album_id, normalized_scrobbles.track_id, normalized_scrobbles.normalization_version, normalized_scrobbles.main_genre_id, normalized_scrobbles.sub_genre_id, normalized_scrobbles.area_id, normalized_scrobbles.main_genre_name, normalized_scrobbles.sub_genre_name, normalized_scrobbles.area_name, normalized_scrobbles.error_message, normalized_scrobbles.updated_at, sync_jobs.worker_id, sync_jobs.locked_at, sync_jobs.lease_expires_at, sync_jobs.last_error, sync_jobs.updated_at, app_settings.key, app_settings.value, app_settings.updated_at, workspaces.canvas, workspaces.blocks, workspaces.deleted_at",
+      "app_settings contains legacy configuration awaiting deterministic migration to key=app_preferences.",
+      "Pending raw_scrobbles compatibility backfills (source_event_id=3866, payload_hash=3866, received_at=3866).",
+      "Missing indexes (18): uq_raw_scrobbles_source_event, uq_raw_scrobbles_source_payload_hash_no_event, uq_normalized_scrobbles_raw_scrobble_id, idx_raw_scrobbles_status_received, idx_raw_scrobbles_source_received, idx_normalized_scrobbles_listened_at, idx_normalized_scrobbles_artist_id, idx_normalized_scrobbles_album_id, idx_normalized_scrobbles_track_id, idx_normalized_scrobbles_metadata_status, idx_artists_normalized_name, idx_albums_artist_title, idx_tracks_artist_title, idx_external_entity_ids_uuid, idx_metadata_provenance_entity, idx_enrichment_jobs_fair_queue, idx_workspaces_active_updated, idx_media_asset_links_entity",
+      "workspaces contains 1 row(s) awaiting deterministic config.canvas backfill."
+    ]
+  }
+}

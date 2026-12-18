@@ -7,6 +7,7 @@ import { MigrationManager } from '../migrationManager.ts';
 import { ApplicationRepository } from '../repositories/applicationRepository.ts';
 import { SchemaReconciler, TARGET_TABLES } from '../schemaReconciler.ts';
 import { parseMigrateCliArgs } from '../scripts/migrate.ts';
+import { parseMigrateLegacyCliArgs } from '../scripts/migrateLegacy.ts';
 import { RawRecoveryService } from '../services/rawRecoveryService.ts';
 import { NeonPersistenceGateway } from '../../persistence/neonPersistenceGateway.ts';
 import { PglitePostgresAdapter } from './pgliteAdapter.ts';
@@ -987,4 +988,48 @@ test('REALPG-008: Live Neon workspaces(config JSONB NOT NULL) deterministically 
       await adapter.close();
     }
   }
+});
+
+test('REALPG-009: migrateLegacy.ts rejects invalid CLI flags and always emits structured JSON diagnostics on stdout alongside stderr on failure', async () => {
+  assert.equal(parseMigrateLegacyCliArgs(['--source=neon', '--dry-run']).ok, true);
+  assert.equal(parseMigrateLegacyCliArgs(['--source=file', '--file=.neecap-store.json', '--execute']).ok, true);
+  assert.equal(parseMigrateLegacyCliArgs(['--dry-run', '--execute']).ok, false);
+  assert.equal(parseMigrateLegacyCliArgs(['--source=invalid']).ok, false);
+  assert.equal(parseMigrateLegacyCliArgs(['--unknown-flag']).ok, false);
+
+  const cliMissingDb = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'src/server/db/scripts/migrateLegacy.ts', '--source=neon', '--dry-run'],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: '' },
+      encoding: 'utf-8',
+    }
+  );
+  assert.notEqual(cliMissingDb.status, 0);
+  assert.match(cliMissingDb.stderr, /DATABASE_URL is not configured/i);
+  const parsedStdout = JSON.parse(cliMissingDb.stdout);
+  assert.equal(parsedStdout.mode, 'dry_run_simulation');
+  assert.equal(parsedStdout.dryRun, true);
+  assert.equal(parsedStdout.source, 'neon');
+  assert.equal(parsedStdout.status, 'failed');
+  assert.equal(parsedStdout.databaseMutated, false);
+  assert.equal(parsedStdout.gate.allowed, false);
+  assert.match(parsedStdout.failureReason, /DATABASE_URL is not configured/i);
+
+  const cliConflict = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'src/server/db/scripts/migrateLegacy.ts', '--source=neon', '--dry-run', '--execute'],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: '' },
+      encoding: 'utf-8',
+    }
+  );
+  assert.notEqual(cliConflict.status, 0);
+  assert.match(cliConflict.stderr, /Conflicting execution flags/i);
+  const parsedConflict = JSON.parse(cliConflict.stdout);
+  assert.equal(parsedConflict.status, 'failed');
+  assert.equal(parsedConflict.databaseMutated, false);
+  assert.match(parsedConflict.failureReason, /--dry-run cannot be combined with --execute/i);
 });
