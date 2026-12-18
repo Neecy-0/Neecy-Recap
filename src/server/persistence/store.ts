@@ -17,6 +17,7 @@ import type {
 } from '../../shared/types.ts';
 import { computePayloadSha256 } from '../db/repositories/listeningRepository.ts';
 import { assertRawArchiveDeletionBlocked } from '../db/rawArchivePolicy.ts';
+import { getInvocationScope } from '../platform/subrequestBudget.ts';
 import type { DbHealthStatus } from '../db/types.ts';
 import { deriveMainAndSubGenre } from '../domain/genreClassifier.ts';
 import type { RecordingDimensionMetadata } from '../integrations/listenbrainz.ts';
@@ -46,6 +47,16 @@ interface PersistedSnapshot {
 
 const DATA_FILE = path.resolve(process.cwd(), '.neecap-store.json');
 
+/**
+ * On Workers, the in-memory projection is re-read from Neon at most this often, so rows written by
+ * other processes (GitHub Actions sync/enrichment, another isolate) show up in the app without an
+ * isolate restart. Every read reuses the invocation's single Postgres client (one subrequest).
+ */
+export const WORKER_REFRESH_TTL_MS = 30_000;
+/** Invocation-scope resource keys: initialization/refresh are shared inside one request only. */
+const INIT_RESOURCE_KEY = 'store:neon-init';
+const REFRESH_RESOURCE_KEY = 'store:neon-refresh';
+
 export class PersistenceStore {
   private state: PersistedSnapshot = {
     rawScrobbles: [],
@@ -65,7 +76,16 @@ export class PersistenceStore {
 
   private dedupIndex = new Set<string>();
   private readonly neonGateway: NeonPersistenceGateway;
+  /**
+   * Node.js/scripts only: memoized initialization of this process. Never shared with Workers
+   * requests — see ensureInitialized().
+   */
   private initPromise: Promise<void> | null = null;
+  /** True once a bootstrap completed in this isolate/process and the projection is hydrated. */
+  private neonReady = false;
+  /** Timestamp (ms) of the last successful projection refresh from Neon. */
+  private lastNeonSyncAt = 0;
+  /** Node.js/scripts only: serializes detached writes (see enqueueNeonWrite). */
   private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(gateway?: NeonPersistenceGateway) {
@@ -82,10 +102,35 @@ export class PersistenceStore {
 
   public async ensureInitialized(): Promise<void> {
     if (!this.neonGateway.isConfigured()) return;
-    if (!this.initPromise) {
-      this.initPromise = this.bootstrapRelationalNeon();
+
+    const scope = getInvocationScope();
+    if (scope && !scope.closed) {
+      // Cloudflare Workers: a promise created by a request that has since ended can no longer
+      // settle (handle_cross_request_promise_resolution), and any socket opened from that
+      // promise's context stays tied to the finished request. So initialization never lives in a
+      // module-level promise that another request could await: it runs in THIS invocation's
+      // context and is shared only with the async work of the same invocation (scope.resource).
+      // Sharing the *result* (neonReady + hydrated state) across invocations is safe.
+      if (!this.neonReady || !this.neonGateway.isConnected()) {
+        await scope.resource(INIT_RESOURCE_KEY, () => this.bootstrapRelationalNeon());
+        return;
+      }
+      if (Date.now() - this.lastNeonSyncAt >= WORKER_REFRESH_TTL_MS) {
+        await scope.resource(REFRESH_RESOURCE_KEY, () => this.refreshQuietly());
+      }
+      return;
     }
-    await this.initPromise;
+
+    // Node.js / scripts / tests: initialize once per process; a failed attempt is retried by the
+    // next caller instead of being cached forever.
+    if (!this.neonReady || !this.neonGateway.isConnected()) {
+      if (!this.initPromise) {
+        this.initPromise = this.bootstrapRelationalNeon().finally(() => {
+          if (!this.neonReady) this.initPromise = null;
+        });
+      }
+      await this.initPromise;
+    }
   }
 
   public getDbHealthStatus(): DbHealthStatus {
@@ -99,9 +144,25 @@ export class PersistenceStore {
   private async bootstrapRelationalNeon(): Promise<void> {
     const ok = await this.neonGateway.initializeAndVerify();
     if (!ok) {
+      this.neonReady = false;
       return;
     }
     await this.refreshFromNeon();
+    this.neonReady = true;
+  }
+
+  /** Best-effort periodic refresh: a failure keeps the last known projection. */
+  private async refreshQuietly(): Promise<void> {
+    try {
+      await this.refreshFromNeon();
+    } catch (err) {
+      console.error(
+        '[PersistenceStore] Neon refresh failed:',
+        err instanceof Error ? err.message : String(err)
+      );
+      // Back off until the next TTL window instead of retrying on every request.
+      this.lastNeonSyncAt = Date.now();
+    }
   }
 
   public async refreshFromNeon(): Promise<void> {
@@ -109,6 +170,7 @@ export class PersistenceStore {
     const projection = await this.neonGateway.loadHydratedProjection();
     this.applyParsedSnapshot(projection);
     this.rebuildDedupIndex();
+    this.lastNeonSyncAt = Date.now();
   }
 
   private applyParsedSnapshot(parsed: Partial<PersistedSnapshot>) {
@@ -159,6 +221,20 @@ export class PersistenceStore {
 
   private enqueueNeonWrite(fn: () => Promise<void>): void {
     if (!this.neonGateway.isConnected()) return;
+    const logError = (err: unknown) => {
+      console.error(
+        '[PersistenceStore] Async relational persistence error:',
+        err instanceof Error ? err.message : String(err)
+      );
+    };
+    const scope = getInvocationScope();
+    if (scope && !scope.closed) {
+      // Workers: a module-level promise chain would belong to whichever request last used it.
+      // Run the write inside this invocation instead, tracked by the scope so the shared Postgres
+      // client stays open until the write settles.
+      scope.trackBackground(fn().catch(logError));
+      return;
+    }
     this.writeQueue = this.writeQueue
       .then(fn)
       .catch((err) => {

@@ -11,6 +11,11 @@
   On Workers the job is capped to a short slice (`WORKER_SYNC_MAX_PAGES = 2`, `WORKER_ENRICH_MAX_JOBS = 5`,
   `WORKER_ENRICH_MAX_DURATION_MS = 15000`) and reported as `[partial] ... continues with GitHub Actions`.
   Node path (`server.ts`, scripts) stays uncapped.
+- Workers cross-request rule (`handle_cross_request_promise_resolution`): never await a promise created by an
+  earlier request. `PersistenceStore.ensureInitialized()` runs its bootstrap per invocation via
+  `scope.resource(...)` (never a module-level `initPromise`); only the hydrated result is shared across requests.
+  Projection is re-read from Neon every `WORKER_REFRESH_TTL_MS` (30 s, once per invocation). `enqueueNeonWrite()`
+  uses `scope.trackBackground()` in Workers; the module-level `writeQueue` is Node-only.
 - Subrequest budget (`src/server/platform/subrequestBudget.ts`): Free plan = 50/invocation. `SUBREQUEST_BUDGET`
   default 40, capped at 50. `AI_SUBREQUEST_RESERVE = 8` is kept inside the limit: general work stops at
   `limit - reserve`; only callers passing `{ allowReserved: true }` (aiJobService, aiCache) may spend the reserve.
@@ -18,7 +23,7 @@
   outbound calls; DB queries reuse one pg client per invocation (costs 1 subrequest).
 - Install: `npm ci` (canonical here). Workers Builds runs `bun install --frozen-lockfile`, so keep
   `bun.lock` in sync. Override `iconv-lite@^0.6.3` is required.
-- Tests: `npm test` (17 files). `realPostgresReconciliation.test.ts` is heavy (PGlite) and can flake
+- Tests: `npm test` (18 files, includes `storeNeonLifecycle.test.ts`). `realPostgresReconciliation.test.ts` is heavy (PGlite) and can flake
   when run in parallel on a loaded box; re-run the file alone before treating it as a real failure.
 - Preview runs without `DATABASE_URL` → `local_fallback`, which loads `.neecap-store.json` (legacy fixture).
   With `DATABASE_URL` set the store uses Neon and never touches that file. Tests may mutate `.neecap-store.json`;

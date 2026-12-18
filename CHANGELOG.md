@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-12-20 — Fix: cross-request promise in store init ("promise was created by a request that has since ended")
+
+### Context
+- Saving the username on the Worker failed with "This promise was created by a request that has since ended,
+  so it can never settle" (`handle_cross_request_promise_resolution`), and Neon data did not appear in the app.
+- Cause: `PersistenceStore.ensureInitialized()` memoized ONE `initPromise` on the module-level singleton. The first
+  request of an isolate created it (Postgres connect + schema checks + hydration); every other request — including
+  concurrent page-load calls and the later `PUT /api/v1/settings` — awaited that promise. Once the creating request
+  had ended, the promise could no longer settle, and a failed bootstrap stayed cached forever (`connected = false`),
+  so the store never hydrated. `writeQueue` had the same cross-request shape for detached writes.
+
+### Fixed
+- `src/server/persistence/store.ts` — initialization is now owned by the invocation that needs it:
+  - Inside a Worker invocation (`getInvocationScope()`), `ensureInitialized()` runs the bootstrap in the current
+    request's context and shares it only within that invocation (`scope.resource`). No module-level promise is
+    awaited across requests. Only the result (`neonReady` + hydrated state) is reused by later requests.
+  - A failed bootstrap is not cached: the next request retries in its own context.
+  - After a successful init the projection is re-read from Neon at most every `WORKER_REFRESH_TTL_MS` (30 s, once
+    per invocation) so rows written by GitHub Actions or another isolate show up in the app without a restart. A
+    refresh failure keeps the last projection and backs off to the next TTL window.
+  - Node.js / scripts keep the memoized init, now cleared on failure so a transient error is retried.
+  - `enqueueNeonWrite()` runs detached writes inside the invocation scope (`scope.trackBackground`) instead of
+    chaining on the module-level `writeQueue`, so the shared Postgres client stays open until they settle.
+- `src/server/persistence/__tests__/storeNeonLifecycle.test.ts` (ST-1..ST-3, registered in `npm test`): pending
+  bootstrap from an ended request is never awaited by the next one; init/refresh shared per invocation, failure
+  retried, TTL refresh; detached writes finish before the scope closes.
+
 ## 2026-12-20 — Worker: in-request background jobs, AI subrequest reserve, cron only in GitHub Actions
 
 ### Context
