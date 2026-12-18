@@ -1,0 +1,776 @@
+{
+  "migrationStatus": {
+    "historyState": "mixed_adopted",
+    "schemaVerified": true,
+    "legacyRecords": [
+      {
+        "version": "001_initial_cf_neon",
+        "name": "001_initial_cf_neon",
+        "checksum": "legacy:001_initial_cf_neon",
+        "status": "legacy_applied",
+        "applied_at": "2026-12-09T08:33:49.167Z",
+        "execution_ms": null,
+        "error_message": null,
+        "is_legacy": true
+      }
+    ],
+    "conflicts": [],
+    "pendingVersions": []
+  },
+  "preflight": {
+    "inspectedAt": "2026-12-18T12:05:15.258Z",
+    "existingTables": [
+      "albums",
+      "app_settings",
+      "areas",
+      "artist_genres",
+      "artists",
+      "booklet_revisions",
+      "booklets",
+      "enrichment_attempts",
+      "enrichment_jobs",
+      "entity_metadata",
+      "external_entity_ids",
+      "genres",
+      "ingestion_batches",
+      "legacy_migration_dead_letter",
+      "legacy_migration_runs",
+      "media_asset_links",
+      "metadata_provenance",
+      "metadata_refresh_logs",
+      "neecap_storage",
+      "normalized_scrobbles",
+      "raw_scrobbles",
+      "schema_migrations",
+      "sources",
+      "storage_objects",
+      "sync_checkpoints",
+      "sync_jobs",
+      "tracks",
+      "workspace_revisions",
+      "workspaces"
+    ],
+    "missingTables": [],
+    "missingColumns": [],
+    "preservedLegacyColumns": [
+      {
+        "table": "raw_scrobbles",
+        "column": "source_scrobble_id",
+        "dataType": "text"
+      },
+      {
+        "table": "raw_scrobbles",
+        "column": "ingested_at",
+        "dataType": "timestamp with time zone"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "recording_mbid",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "artist_mbid",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "release_mbid",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "main_genre",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "sub_genre",
+        "dataType": "text"
+      },
+      {
+        "table": "normalized_scrobbles",
+        "column": "area",
+        "dataType": "text"
+      },
+      {
+        "table": "app_settings",
+        "column": "id",
+        "dataType": "text"
+      },
+      {
+        "table": "app_settings",
+        "column": "listenbrainz_username",
+        "dataType": "text"
+      },
+      {
+        "table": "app_settings",
+        "column": "last_sync_at",
+        "dataType": "timestamp with time zone"
+      },
+      {
+        "table": "app_settings",
+        "column": "auto_enrich_on_sync",
+        "dataType": "boolean"
+      },
+      {
+        "table": "app_settings",
+        "column": "sync_checkpoints",
+        "dataType": "jsonb"
+      },
+      {
+        "table": "workspaces",
+        "column": "config",
+        "dataType": "jsonb"
+      }
+    ],
+    "missingIndexes": [],
+    "constraintValidations": [
+      {
+        "name": "uq_raw_scrobbles_source_event",
+        "table": "raw_scrobbles",
+        "kind": "unique_index",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Validated clean against existing rows.",
+        "action": "none"
+      },
+      {
+        "name": "uq_raw_scrobbles_source_payload_hash_no_event",
+        "table": "raw_scrobbles",
+        "kind": "unique_index",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Validated clean against existing rows.",
+        "action": "none"
+      },
+      {
+        "name": "uq_normalized_scrobbles_raw_scrobble_id",
+        "table": "normalized_scrobbles",
+        "kind": "unique_index",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Validated clean against existing rows.",
+        "action": "none"
+      },
+      {
+        "name": "fk_albums_artist_id",
+        "table": "albums",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_tracks_artist_id",
+        "table": "tracks",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_tracks_album_id",
+        "table": "tracks",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_raw_scrobbles_batch",
+        "table": "raw_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_normalized_scrobbles_raw",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_normalized_scrobbles_artist",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_normalized_scrobbles_album",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_normalized_scrobbles_track",
+        "table": "normalized_scrobbles",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_enrichment_attempts_job",
+        "table": "enrichment_attempts",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_workspace_revisions_ws",
+        "table": "workspace_revisions",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_booklet_revisions_booklet",
+        "table": "booklet_revisions",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_media_asset_links_storage",
+        "table": "media_asset_links",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "fk_legacy_migration_dl_run",
+        "table": "legacy_migration_dead_letter",
+        "kind": "foreign_key",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Zero orphan references detected.",
+        "action": "none"
+      },
+      {
+        "name": "trg_raw_scrobbles_immutable",
+        "table": "raw_scrobbles",
+        "kind": "trigger",
+        "alreadyPresent": true,
+        "valid": true,
+        "violationCount": 0,
+        "detail": "Raw immutability trigger is active.",
+        "action": "none"
+      }
+    ],
+    "appSettingsCompatibility": {
+      "tableExists": true,
+      "mode": "v2_ready",
+      "rowCount": 1,
+      "presentColumns": [
+        "id",
+        "listenbrainz_username",
+        "last_sync_at",
+        "auto_enrich_on_sync",
+        "sync_checkpoints",
+        "key",
+        "value",
+        "updated_at"
+      ],
+      "legacyColumns": [
+        "id",
+        "listenbrainz_username",
+        "last_sync_at",
+        "auto_enrich_on_sync",
+        "sync_checkpoints"
+      ],
+      "hasKeyColumn": true,
+      "hasValueColumn": true,
+      "hasUpdatedAtColumn": true,
+      "nullKeyCount": 0,
+      "duplicateKeyCount": 0,
+      "hasUniqueKeyIndex": true,
+      "hasPrimaryKey": true,
+      "canMapDeterministically": true,
+      "targetKey": null,
+      "unmappedLegacyColumns": [],
+      "conflictReason": null
+    },
+    "workspacesCompatibility": {
+      "tableExists": true,
+      "rowCount": 1,
+      "hasConfigColumn": true,
+      "hasCanvasColumn": true,
+      "hasBlocksColumn": true,
+      "configIsNotNull": false,
+      "nullCanvasCount": 0,
+      "backfillableCanvasFromConfigCount": 0,
+      "backfillableBlocksFromConfigCount": 0,
+      "unmappableCanvasCount": 0,
+      "unmappableBlocksCount": 0,
+      "canMapDeterministically": true,
+      "conflictReason": null
+    },
+    "legacyArchive": {
+      "neecapStorageExists": true,
+      "masterStoreExists": true,
+      "masterStoreBytes": 3675703
+    },
+    "dataSnapshot": {
+      "rawScrobblesCount": 3866,
+      "normalizedScrobblesCount": 3824,
+      "unmatchedRawCount": 42,
+      "rawMissingSourceEventIdFromLegacyCount": 0,
+      "rawMissingPayloadHashCount": 0,
+      "rawMissingReceivedAtCount": 0
+    },
+    "backfillPlan": {
+      "sourceEventIdFromSourceScrobbleId": 0,
+      "receivedAtFromIngestedAt": 0,
+      "payloadHashToCompute": 0
+    },
+    "readyForOperationalCutover": true,
+    "blockingReasons": []
+  },
+  "unmatchedRawBreakdown": {
+    "totalRaw": 3866,
+    "totalNormalized": 3824,
+    "unmatchedRawCount": 42,
+    "byProcessingStatus": {
+      "Unprocessed": 42
+    },
+    "bySourceId": {
+      "listenbrainz": 42
+    },
+    "sourceScrobbleIdOnlyCount": 0,
+    "recoverableCount": 42,
+    "unparseableCount": 0,
+    "sampleUnmatched": [
+      {
+        "rawId": "00b4befc-afc2-4edb-9133-b139dc7d7f88",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807099:8b13bf77-fa94-40e6-972d-90c8ff3efc3b",
+        "sourceEventId": "Neecy:1796807099:8b13bf77-fa94-40e6-972d-90c8ff3efc3b",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "0ad7b86b-2886-4543-91aa-9b397121a8f3",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796806687:bf51bd83-5a9d-44b3-b7ba-85bda38c71f1",
+        "sourceEventId": "Neecy:1796806687:bf51bd83-5a9d-44b3-b7ba-85bda38c71f1",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "0ed72649-3b45-471a-bbf4-a6bfd478278e",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807676:08d842ff-a4a2-4e51-a5a8-d3ff7f6236a1",
+        "sourceEventId": "Neecy:1796807676:08d842ff-a4a2-4e51-a5a8-d3ff7f6236a1",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "1239dfd5-8f84-481c-8637-5da2c59fdc57",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796810263:e106c70d-bb6b-44cc-ae0b-17101b6c0d9b",
+        "sourceEventId": "Neecy:1796810263:e106c70d-bb6b-44cc-ae0b-17101b6c0d9b",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "18d81858-a8e2-4be2-93b6-f2c44091a0b7",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807409:13fcfa89-e7cf-4da4-8833-9d53609a7221",
+        "sourceEventId": "Neecy:1796807409:13fcfa89-e7cf-4da4-8833-9d53609a7221",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "1dea8e8e-6f02-4e66-a3a2-5bc0701ca6a1",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808804:8ed07b13-d3aa-4951-8f48-53338fd5213c",
+        "sourceEventId": "Neecy:1796808804:8ed07b13-d3aa-4951-8f48-53338fd5213c",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "2331268b-a865-450d-8915-f2df26825cd9",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809549:6e6f3b2c-de39-445a-8c58-670674a0e289",
+        "sourceEventId": "Neecy:1796809549:6e6f3b2c-de39-445a-8c58-670674a0e289",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "2756ad77-0c60-4923-8b04-100f8f1df448",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808270:1358990c-f838-4253-8aea-9e5e968cd538",
+        "sourceEventId": "Neecy:1796808270:1358990c-f838-4253-8aea-9e5e968cd538",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "32ea0ac7-023c-4594-87ff-de5befc0b751",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796806895:19a59dac-18fb-470a-b1d1-f0e459936af0",
+        "sourceEventId": "Neecy:1796806895:19a59dac-18fb-470a-b1d1-f0e459936af0",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "3974aca8-b5f7-4915-9f41-2d47f6e298d3",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796812120:5e5a2ce7-eef4-4c32-9e92-a7945499f673",
+        "sourceEventId": "Neecy:1796812120:5e5a2ce7-eef4-4c32-9e92-a7945499f673",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "397db443-0ea5-4fe5-ae14-5c73cb835e8d",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809713:b3597236-b270-4b8c-9298-85df08cccda1",
+        "sourceEventId": "Neecy:1796809713:b3597236-b270-4b8c-9298-85df08cccda1",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "3e3442d1-1d6f-4a67-bbe2-727b65c6d3e0",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808547:25f790ad-f959-4146-842c-0193c12cc9e4",
+        "sourceEventId": "Neecy:1796808547:25f790ad-f959-4146-842c-0193c12cc9e4",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "400c1d67-3117-4b62-8346-d8e7ef4fa4c5",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808804:27ffe251-2039-4138-92c7-c16484790d5e",
+        "sourceEventId": "Neecy:1796808804:27ffe251-2039-4138-92c7-c16484790d5e",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "419cde3a-efd6-49d5-b2d9-aba15fb5e1bf",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807912:50ae65a6-369f-4725-8fb0-062613260921",
+        "sourceEventId": "Neecy:1796807912:50ae65a6-369f-4725-8fb0-062613260921",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "43367634-ca10-4fd6-bc88-fe3da858d581",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808115:de6b760d-0721-4d72-98f8-3fb5f9f0e0a3",
+        "sourceEventId": "Neecy:1796808115:de6b760d-0721-4d72-98f8-3fb5f9f0e0a3",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "4a16306c-1536-49bd-bebe-7cbfa2765c9b",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809182:2b3e6575-6b98-4bfb-a882-4200d6e79829",
+        "sourceEventId": "Neecy:1796809182:2b3e6575-6b98-4bfb-a882-4200d6e79829",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "4dc42381-f669-4612-8bf6-de177f4fd4b4",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808270:775e7f10-9504-41e5-8af9-5cf89766441d",
+        "sourceEventId": "Neecy:1796808270:775e7f10-9504-41e5-8af9-5cf89766441d",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "52057242-4106-4f65-ba78-939238bc3b9b",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796810464:b2e728a8-03d9-4809-94a6-9435eea56c41",
+        "sourceEventId": "Neecy:1796810464:b2e728a8-03d9-4809-94a6-9435eea56c41",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "52ff0a84-6096-4ea5-8aec-ff446a3ae780",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808115:f5f9e7f1-0c2c-4bba-8573-099c7e909728",
+        "sourceEventId": "Neecy:1796808115:f5f9e7f1-0c2c-4bba-8573-099c7e909728",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "5b383854-7e8c-44b7-afdf-df3b955ccb14",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796810464:db117da3-99fd-4a88-9650-c94d40480b2b",
+        "sourceEventId": "Neecy:1796810464:db117da3-99fd-4a88-9650-c94d40480b2b",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "5e0109fb-53af-45b9-93d4-7983fc53a643",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811778:1717b1b3-e227-4e9b-97a5-16f9f713f7b2",
+        "sourceEventId": "Neecy:1796811778:1717b1b3-e227-4e9b-97a5-16f9f713f7b2",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "6cc123bb-06ec-4736-b767-d49b8a38c4fb",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796806687:518f696f-12c9-466c-a8e1-b0f772b5c1a4",
+        "sourceEventId": "Neecy:1796806687:518f696f-12c9-466c-a8e1-b0f772b5c1a4",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "724441b2-48ac-4df5-ad80-c0b79d6fe015",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796806895:2b8e9c57-6ce2-4bf8-a72b-9dafe619d203",
+        "sourceEventId": "Neecy:1796806895:2b8e9c57-6ce2-4bf8-a72b-9dafe619d203",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "72e29a71-afbd-49ef-bb6c-a08dffca1151",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796810263:d2be0777-5dcf-4050-998a-f4ad88b673c5",
+        "sourceEventId": "Neecy:1796810263:d2be0777-5dcf-4050-998a-f4ad88b673c5",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "8a48f873-8838-4d5e-9bf7-c7f63ac4f8af",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809891:247f8077-67f8-45f4-a1bc-45644eb97f78",
+        "sourceEventId": "Neecy:1796809891:247f8077-67f8-45f4-a1bc-45644eb97f78",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "8f8e4754-8ad1-4b98-a39c-5cfb88931260",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796808547:4a711b7e-bab5-43a2-be0c-4b93b2f93285",
+        "sourceEventId": "Neecy:1796808547:4a711b7e-bab5-43a2-be0c-4b93b2f93285",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "9e920381-74cf-4ca1-93bd-045f964dde7e",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811014:357f53b9-9389-4ede-88ce-7bf01bd88df6",
+        "sourceEventId": "Neecy:1796811014:357f53b9-9389-4ede-88ce-7bf01bd88df6",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "a3c93f1c-2cab-4ca1-a393-2bfbfe5148b8",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811536:d08f059e-87ee-4459-9370-6a53d3ae71fc",
+        "sourceEventId": "Neecy:1796811536:d08f059e-87ee-4459-9370-6a53d3ae71fc",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "a8aef701-0938-4a53-989a-17863770ed97",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811778:3f183fec-0c31-444d-963c-93d97ce0a4c8",
+        "sourceEventId": "Neecy:1796811778:3f183fec-0c31-444d-963c-93d97ce0a4c8",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "b60f8fd7-4564-48a4-9793-186a5ead94e7",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811232:5f5d4c6b-51ea-4a76-a9b6-4eb295928feb",
+        "sourceEventId": "Neecy:1796811232:5f5d4c6b-51ea-4a76-a9b6-4eb295928feb",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "bfa52385-131d-4628-9d3d-1d7debe4f7c1",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807409:0be667c9-931e-4b12-b039-83f973875041",
+        "sourceEventId": "Neecy:1796807409:0be667c9-931e-4b12-b039-83f973875041",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "c503e673-04fd-48d5-be4e-0a010c6a16cc",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807099:b81ffec8-8a54-49be-b024-f5449e8bfe10",
+        "sourceEventId": "Neecy:1796807099:b81ffec8-8a54-49be-b024-f5449e8bfe10",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "d168a217-1769-4ef2-88b0-8a675502e0eb",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796812120:762ac9f9-f998-48fe-a12a-03a782299691",
+        "sourceEventId": "Neecy:1796812120:762ac9f9-f998-48fe-a12a-03a782299691",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "d1a437d1-29be-45ed-be45-355f88b22fee",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796810745:240b7805-0ff5-4772-9001-df9f22ca154a",
+        "sourceEventId": "Neecy:1796810745:240b7805-0ff5-4772-9001-df9f22ca154a",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "e3ec85ea-dd11-4416-9147-6439ecb0a794",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809182:01f9736f-53ea-448b-b31c-10c698907172",
+        "sourceEventId": "Neecy:1796809182:01f9736f-53ea-448b-b31c-10c698907172",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "e5c9d4aa-d3e6-448a-8df4-5d15401b4132",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796807912:15c910cc-ac71-4a8d-afb3-9bc75dff6992",
+        "sourceEventId": "Neecy:1796807912:15c910cc-ac71-4a8d-afb3-9bc75dff6992",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "eaca05c3-8e8d-4787-87db-a3a849257adb",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811014:a848a035-aff4-49c7-972a-10f1113b8213",
+        "sourceEventId": "Neecy:1796811014:a848a035-aff4-49c7-972a-10f1113b8213",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "eae0de84-c1fb-42ee-8acd-a2434dc76adb",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811536:aab288f9-7b19-4725-9fcb-d020e725cb92",
+        "sourceEventId": "Neecy:1796811536:aab288f9-7b19-4725-9fcb-d020e725cb92",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "eefa7ddb-6c77-4980-8d64-6e462ec22625",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796811232:676bc3ad-055f-4155-a42b-2a23e7cfa022",
+        "sourceEventId": "Neecy:1796811232:676bc3ad-055f-4155-a42b-2a23e7cfa022",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "f5218705-30cc-4bb3-b027-ac22ab18fa79",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796810745:1b7791c2-0e1e-4328-a5ba-c74e6f3863ac",
+        "sourceEventId": "Neecy:1796810745:1b7791c2-0e1e-4328-a5ba-c74e6f3863ac",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "f5df741b-d464-4c7f-a7c8-fe4020bb36e3",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809891:269983ed-c3f0-4396-ba7e-ec5fe662a14e",
+        "sourceEventId": "Neecy:1796809891:269983ed-c3f0-4396-ba7e-ec5fe662a14e",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      },
+      {
+        "rawId": "f96c0d02-ec35-4243-9747-b8dadddabe7d",
+        "sourceId": "listenbrainz",
+        "sourceScrobbleId": "Neecy:1796809713:2d746460-bec5-463f-96d4-26023a2615b1",
+        "sourceEventId": "Neecy:1796809713:2d746460-bec5-463f-96d4-26023a2615b1",
+        "processingStatus": "Unprocessed",
+        "parseable": true,
+        "parseError": null
+      }
+    ],
+    "foreignKeyViolations": {
+      "normalizedMissingRaw": 0,
+      "normalizedMissingArtist": 0,
+      "normalizedMissingTrack": 0
+    },
+    "duplicateDiagnostics": {
+      "rawDuplicateSourceEventIds": 0,
+      "rawDuplicatePayloadHashes": 0,
+      "normalizedDuplicateRawIds": 0
+    },
+    "schemaReadyForRecovery": true,
+    "inspectedWithPartialSchema": false,
+    "recoveryPrerequisitesMissing": []
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "dryRun": true,
+  "mode": "dry_run_simulation",
+  "databaseMutated": false,
+  "prerequisiteCheck": {
+    "status": "passed",
+    "passed": true,
+    "missing": []
+  },
+  "simulation": {
+    "status": "completed_rolled_back",
+    "executed": true,
+    "rolledBack": true,
+    "wouldRecoverCount": 42,
+    "wouldFailCount": 0
+  },
+  "execution": {
+    "status": "not_run",
+    "executed": false,
+    "committed": false,
+    "recoveredCount": 0,
+    "failedCount": 0
+  },
+  "inspectedCount": 42,
+  "attemptedCount": 42,
+  "recoveredCount": 42,
+  "failedCount": 0,
+  "rawTotalBefore": 3866,
+  "rawTotalAfter": 3866,
+  "normalizedTotalBefore": 3824,
+  "normalizedTotalAfter": 3824,
+  "remainingUnmatchedCount": 0,
+  "errors": []
+}

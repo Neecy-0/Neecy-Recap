@@ -1,0 +1,37 @@
+{
+  "runId": "9b5b2d84-64cf-4016-bc4c-cba0f029dd23",
+  "sourceKey": "neon:neecap_storage:master_store",
+  "dryRun": true,
+  "startedAt": "2026-12-18T12:05:23.613Z",
+  "completedAt": "2026-12-18T12:06:35.208Z",
+  "status": "completed",
+  "sourceCounts": {
+    "rawScrobbles": 1769,
+    "normalizedScrobbles": 1769,
+    "artists": 106,
+    "albums": 222,
+    "tracks": 644,
+    "externalEntityIds": 693,
+    "syncCheckpoints": 1,
+    "syncJobs": 24,
+    "workspaces": 1,
+    "booklets": 0
+  },
+  "migratedCounts": {
+    "rawScrobbles": 543,
+    "normalizedScrobbles": 565,
+    "artists": 100,
+    "albums": 221,
+    "tracks": 644,
+    "externalEntityIds": 686,
+    "syncCheckpoints": 1,
+    "syncJobs": 24,
+    "workspaces": 1,
+    "booklets": 0
+  },
+  "skippedDuplicates": 2437,
+  "conflictCount": 0,
+  "conflicts": [],
+  "deadLetterCount": 0,
+  "deadLetters": []
+}
