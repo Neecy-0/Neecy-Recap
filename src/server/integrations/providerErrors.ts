@@ -10,6 +10,8 @@
  *    "no data" (Unavailable) results and are returned by the integration as empty results.
  */
 
+import { SubrequestBudgetExceeded } from '../platform/subrequestBudget.ts';
+
 export class ProviderTransientError extends Error {
   public readonly retryable = true;
   public readonly status?: number;
@@ -41,6 +43,15 @@ export class ProviderPermanentError extends Error {
 
 export function isTransientHttpStatus(status: number): boolean {
   return status === 429 || status === 408 || status >= 500;
+}
+
+/**
+ * Subrequest budget exhaustion is neither a provider failure nor "no data". Catch blocks that
+ * would otherwise turn an error into an empty or null result must call this first, so the error
+ * reaches the worker, which defers the job without consuming an attempt.
+ */
+export function rethrowIfBudgetExhausted(err: unknown): void {
+  if (err instanceof SubrequestBudgetExceeded) throw err;
 }
 
 export function isPermanentProviderError(err: unknown): err is ProviderPermanentError {

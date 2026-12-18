@@ -1,3 +1,5 @@
+import { budgetedFetch } from '../platform/budgetedFetch.ts';
+import { rethrowIfBudgetExhausted } from './providerErrors.ts';
 import type { MetadataStatus, NormalizedScrobble } from '../../shared/types.ts';
 import { deriveMainAndSubGenre, type RawGenreTag } from '../domain/genreClassifier.ts';
 import {
@@ -54,7 +56,7 @@ export async function lookupCoverArt(
   try {
     const url = `https://coverartarchive.org/release/${encodeURIComponent(releaseMbid)}`;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const res = await fetch(url, { headers, signal: providerTimeoutSignal() });
+      const res = await budgetedFetch(url, { headers, signal: providerTimeoutSignal() });
       if (!res.ok) {
         // 404 = Cover Art Archive has no art for this release (definitive "no data").
         const classified = providerErrorForHttpStatus('Cover Art Archive', res.status);
@@ -87,6 +89,7 @@ export async function lookupCoverArt(
       return artUrl;
     }
   } catch (err) {
+    rethrowIfBudgetExhausted(err);
     if (err instanceof ProviderTransientError || err instanceof ProviderPermanentError) {
       if (options.throwOnTransient) throw err;
       return null;
@@ -161,7 +164,7 @@ export async function lookupMusicBrainzRecording(
     if (!recordingMbid || !releaseYear) {
       const query = `recording:"${scrobble.trackName.replace(/"/g, '')}" AND artist:"${scrobble.artistName.replace(/"/g, '')}"`;
       const url = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(query)}&limit=1&fmt=json`;
-      const res = await fetch(url, { headers, signal: providerTimeoutSignal() });
+      const res = await budgetedFetch(url, { headers, signal: providerTimeoutSignal() });
 
       if (!res.ok) {
         // 429/5xx/408 -> retryable Error; 401/403/400 -> permanent Error; 404 -> no match.
@@ -214,7 +217,7 @@ export async function lookupMusicBrainzRecording(
     if (artistMbid && (!area || !scrobble.mainGenre)) {
       await new Promise((r) => setTimeout(r, 1100));
       const artistUrl = `https://musicbrainz.org/ws/2/artist/${encodeURIComponent(artistMbid)}?inc=genres+tags&fmt=json`;
-      const aRes = await fetch(artistUrl, { headers, signal: providerTimeoutSignal() });
+      const aRes = await budgetedFetch(artistUrl, { headers, signal: providerTimeoutSignal() });
       if (!aRes.ok) {
         const classified = providerErrorForHttpStatus('MusicBrainz', aRes.status);
         if (classified) return errorState(classified);
@@ -251,6 +254,7 @@ export async function lookupMusicBrainzRecording(
       coverArtUrl,
     };
   } catch (err) {
+    rethrowIfBudgetExhausted(err);
     // Network failure / timeout (and other unexpected upstream failures) are retryable Error states.
     return errorState(err instanceof ProviderPermanentError ? err : null);
   }

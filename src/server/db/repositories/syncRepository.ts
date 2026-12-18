@@ -158,6 +158,15 @@ export class SyncRepository {
     return res.rows;
   }
 
+  /** Jobs queued by the API (Workers) and waiting for the scheduled runner, oldest first. */
+  public async listQueuedSyncJobs(db: DbQueryable, limit = 10): Promise<SyncJobRow[]> {
+    const res = await db.query<SyncJobRow>(
+      `SELECT * FROM sync_jobs WHERE status = 'queued' ORDER BY started_at ASC LIMIT $1;`,
+      [limit]
+    );
+    return res.rows;
+  }
+
   /**
    * Requeues stalled sync jobs whose worker lease expired.
    */

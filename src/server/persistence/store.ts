@@ -25,6 +25,7 @@ import {
   type BatchIngestItem,
 } from './neonPersistenceGateway.ts';
 import type { RawBatchCheckpointAdvance } from '../db/services/rawIngestionService.ts';
+import type { RegisterR2ObjectInput } from '../db/repositories/storageRepository.ts';
 import type {
   EnrichmentBacklogSeedOptions,
   EnrichmentBacklogSeedSummary,
@@ -1020,6 +1021,26 @@ export class PersistenceStore {
 
   public getJob(id: string): SyncJob | null {
     return this.state.syncJobs.find((j) => j.id === id) ?? null;
+  }
+
+  /** Artwork registry lookup (storage_objects). Null without Neon. */
+  public async findStorageObject(bucket: string, objectKey: string): Promise<{ contentType: string } | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.findStorageObject(bucket, objectKey);
+  }
+
+  public async registerStorageObject(input: RegisterR2ObjectInput): Promise<unknown> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.registerStorageObject(input);
+  }
+
+  /** Jobs queued for the scheduled runner. Empty when Neon is not connected (no durable queue). */
+  public async listQueuedSyncJobs(limit = 10): Promise<SyncJob[]> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return [];
+    return this.neonGateway.listQueuedSyncJobs(limit);
   }
 
   public getJobs(): SyncJob[] {

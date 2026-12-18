@@ -4,6 +4,10 @@ import {
   type ListenBrainzPageResult,
 } from '../integrations/listenbrainz.ts';
 import type { RawBatchCheckpointAdvance } from '../db/services/rawIngestionService.ts';
+import {
+  canSpendSubrequests,
+  SubrequestBudgetExceeded,
+} from '../platform/subrequestBudget.ts';
 import type { BatchIngestItem } from '../persistence/neonPersistenceGateway.ts';
 
 /**
@@ -61,8 +65,32 @@ export interface ScrobbleSyncResult {
   forwardPages: number;
   backwardPages: number;
   historyExhausted: boolean;
+  /** True when the invocation's subrequest budget stopped the run early; the next run resumes from checkpoints. */
+  budgetStopped: boolean;
   message: string;
   completedAt: string;
+}
+
+/** Worst case for one page: the page request plus its retries (fetchListenBrainzListens makes up to 3 attempts). */
+const PAGE_SUBREQUEST_RESERVE = 3;
+
+/**
+ * Fetches one page only if the invocation budget can cover it. Returns `null` (never throws) when the
+ * budget is short, so the caller can stop between pages. The checkpoint already reflects every page
+ * ingested so far, so stopping here is resumable.
+ */
+async function fetchPageWithinBudget(
+  fetchListens: NonNullable<ScrobbleSyncOptions['fetchListens']>,
+  username: string,
+  params: Parameters<NonNullable<ScrobbleSyncOptions['fetchListens']>>[1]
+): Promise<ListenBrainzPageResult | null> {
+  if (!canSpendSubrequests(PAGE_SUBREQUEST_RESERVE)) return null;
+  try {
+    return await fetchListens(username, params);
+  } catch (err) {
+    if (err instanceof SubrequestBudgetExceeded) return null;
+    throw err;
+  }
 }
 
 function defaultPace(page: ListenBrainzPageResult): Promise<void> {
@@ -112,6 +140,7 @@ export async function runScrobbleSync(
   let totalErrors = 0;
   let forwardPages = 0;
   let backwardPages = 0;
+  let budgetStopped = false;
 
   let checkpoint = store.getSyncCheckpoint(username);
 
@@ -124,11 +153,16 @@ export async function runScrobbleSync(
       forwardPages++;
       if (forwardMaxTs !== undefined && forwardMaxTs <= minTs) break;
 
-      const page = await fetchListens(username, {
+      const page = await fetchPageWithinBudget(fetchListens, username, {
         count: 500,
         minTs,
         maxTs: forwardMaxTs,
       });
+      if (!page) {
+        budgetStopped = true;
+        forwardPages--;
+        break;
+      }
 
       if (page.rawCount === 0) break;
 
@@ -186,15 +220,20 @@ export async function runScrobbleSync(
     ((mode === 'smart' || mode === 'older_batch' || mode === 'full_history') &&
       !checkpoint.historyExhausted);
 
-  if (shouldPaginateBackward) {
+  if (shouldPaginateBackward && !budgetStopped) {
     let cursorMaxTs: number | undefined = checkpoint.oldestTs ?? undefined;
 
     while (backwardPages < maxPages) {
       backwardPages++;
-      const page = await fetchListens(username, {
+      const page = await fetchPageWithinBudget(fetchListens, username, {
         count: pageSize,
         maxTs: cursorMaxTs,
       });
+      if (!page) {
+        budgetStopped = true;
+        backwardPages--;
+        break;
+      }
 
       if (page.rawCount === 0) {
         checkpoint = store.updateSyncCheckpoint(username, { historyExhausted: true });
@@ -273,10 +312,14 @@ export async function runScrobbleSync(
   const historyNote = checkpoint.historyExhausted
     ? 'History complete.'
     : 'More older history available.';
+  const budgetNote = budgetStopped
+    ? ' Stopped by the subrequest budget; the next run resumes from the checkpoint.'
+    : '';
   const message =
-    totalProcessed === 0
+    (totalProcessed === 0
       ? `Up to date for ${username} (0 new listens). ${historyNote}`
-      : `Synced ${totalProcessed} listens (${totalInserted} new, ${totalDuplicates} duplicates skipped). ${historyNote}`;
+      : `Synced ${totalProcessed} listens (${totalInserted} new, ${totalDuplicates} duplicates skipped). ${historyNote}`) +
+    budgetNote;
 
   return {
     username,
@@ -288,6 +331,7 @@ export async function runScrobbleSync(
     forwardPages,
     backwardPages,
     historyExhausted: Boolean(checkpoint.historyExhausted),
+    budgetStopped,
     message,
     completedAt,
   };

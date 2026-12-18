@@ -1,3 +1,7 @@
+import { canSpendSubrequests, SubrequestBudgetExceeded } from '../../platform/subrequestBudget.ts';
+
+/** Worst-case subrequests per job: provider request plus up to two retries. Used as the pre-claim reserve. */
+export const SUBREQUEST_PER_JOB_RESERVE = 3;
 import { hostname } from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
 import type { NormalizedScrobble } from '../../../shared/types.ts';
@@ -128,7 +132,7 @@ export interface EnrichmentWorkerSummary {
   skipped: number;
   /** Failures while persisting entity metadata/provenance after the job transition succeeded. */
   stateUpdateErrors: number;
-  stoppedReason: 'drained' | 'max_jobs' | 'max_duration';
+  stoppedReason: 'drained' | 'max_jobs' | 'max_duration' | 'subrequest_budget';
   durationMs: number;
   errors: EnrichmentWorkerErrorEntry[];
 }
@@ -881,6 +885,11 @@ export async function runEnrichmentWorker(
         );
       }
     } catch (err) {
+      if (err instanceof SubrequestBudgetExceeded) {
+        // Invocation budget is spent: leave the claim for lease-expiry recovery. Attempts are untouched.
+        summary.deferred++;
+        return;
+      }
       if (err instanceof LeaseLostError) {
         // Ownership was lost before persisting: never touch the job or entity state again.
         recordLostClaim();
@@ -946,6 +955,11 @@ export async function runEnrichmentWorker(
       break;
     }
     const claimLimit = Math.min(batchSize, maxJobs - summary.claimed);
+    // Never claim more than the invocation budget can finish: claimed-but-unfinished jobs wait for lease expiry.
+    if (!canSpendSubrequests(claimLimit * SUBREQUEST_PER_JOB_RESERVE)) {
+      stop = 'subrequest_budget';
+      break;
+    }
     const batch = await service.claimBatch(workerId, claimLimit, leaseSeconds);
     if (batch.length === 0) {
       stop = 'drained';
@@ -972,6 +986,12 @@ export async function runEnrichmentWorker(
         summary.deferred += batch.length - i;
         summary.skipped += batch.length - i;
         stop = 'max_duration';
+        break;
+      }
+      if (!canSpendSubrequests(SUBREQUEST_PER_JOB_RESERVE)) {
+        summary.deferred += batch.length - i;
+        summary.skipped += batch.length - i;
+        stop = 'subrequest_budget';
         break;
       }
       const job = batch[i];

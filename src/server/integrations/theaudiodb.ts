@@ -1,3 +1,5 @@
+import { budgetedFetch } from '../platform/budgetedFetch.ts';
+import { rethrowIfBudgetExhausted } from './providerErrors.ts';
 import {
   providerErrorForHttpStatus,
   providerTimeoutSignal,
@@ -92,7 +94,7 @@ export async function lookupTheAudioDbArtistImage(
 
     const url = `${TADB_BASE}/search.php?s=${encodeURIComponent(artistName.trim())}`;
 
-    const res = await fetch(url, {
+    const res = await budgetedFetch(url, {
       headers: {
         Accept: 'application/json',
         'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
@@ -149,6 +151,7 @@ export async function lookupTheAudioDbArtistImage(
     artistCache.set(key, result);
     return result;
   } catch (err) {
+    rethrowIfBudgetExhausted(err);
     if (options?.throwOnTransient) {
       throw err instanceof ProviderTransientError || err instanceof ProviderPermanentError
         ? err
@@ -184,7 +187,7 @@ export async function lookupTheAudioDbAlbumCover(
       artistName.trim()
     )}&a=${encodeURIComponent(albumName.trim())}`;
 
-    const res = await fetch(url, {
+    const res = await budgetedFetch(url, {
       headers: {
         Accept: 'application/json',
         'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
@@ -219,6 +222,7 @@ export async function lookupTheAudioDbAlbumCover(
     albumCache.set(key, result);
     return result;
   } catch (err) {
+    rethrowIfBudgetExhausted(err);
     if (options?.throwOnTransient) {
       throw err instanceof ProviderTransientError || err instanceof ProviderPermanentError
         ? err

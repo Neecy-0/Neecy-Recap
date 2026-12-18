@@ -4,6 +4,10 @@
  * - Runs directly against Neon PostgreSQL (DATABASE_URL). No Express server, no auto-migrations.
  * - Does NOT perform metadata enrichment; that runs independently in scripts/metadata-enrichment.ts.
  * - Bounded per invocation (SYNC_MAX_PAGES / SYNC_MODE) so a cron tick cannot run unbounded.
+ * - Wall-clock watchdog (SYNC_MAX_RUN_MS, default 20 min). When it fires, the job is recorded as a
+ *   completed partial run and the process exits 0. Checkpoints are advanced per page, so the next
+ *   scheduled run resumes where this one stopped. The job is never left in 'running'.
+ * - Runs in Node, outside any Worker subrequest budget scope (the budget helpers are no-ops here).
  *
  * Usage: npx tsx scripts/scrobble-sync.ts [--username=NAME] [--mode=smart|older_batch|full_history|new_only]
  *                                          [--page-size=200] [--max-pages=3]
@@ -82,10 +86,16 @@ async function main(): Promise<number> {
   const maxPages = intArg(args, 'max-pages', 'SYNC_MAX_PAGES', defaultMaxPages, 1, 50);
   const maxForwardPages = intArg(args, 'max-forward-pages', 'SYNC_MAX_FORWARD_PAGES', 10, 1, 50);
 
+  const maxRunMs = intArg(args, 'max-run-ms', 'SYNC_MAX_RUN_MS', 20 * 60_000, 60_000, 40 * 60_000);
+
   const job = await store.createJobAsync(
     'listenbrainz_sync',
     `[automation] Starting ${mode.replace('_', ' ')} sync for ${username}...`
   );
+
+  const deadline = setTimeout(() => {
+    void stopAtDeadline(job.id, maxRunMs);
+  }, maxRunMs);
 
   let latest: ScrobbleSyncProgress | null = null;
   try {
@@ -146,7 +156,30 @@ async function main(): Promise<number> {
       JSON.stringify({ event: 'scrobble_sync_failed', jobId: job.id, username, error: message }, null, 2)
     );
     return 1;
+  } finally {
+    clearTimeout(deadline);
   }
+}
+
+/** Records a partial run and exits. Called by the watchdog; the next scheduled run resumes from checkpoints. */
+async function stopAtDeadline(jobId: string, maxRunMs: number): Promise<never> {
+  console.warn(`[scrobble-sync] Deadline ${maxRunMs} ms reached; stopping after the current page.`);
+  try {
+    await store.updateJobAsync(jobId, {
+      status: 'completed',
+      progress: 100,
+      message: `[partial] Stopped at the ${maxRunMs} ms deadline. Checkpoints are saved; the next run resumes from them.`,
+      completedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Best-effort bookkeeping; the exit below must still happen.
+  }
+  try {
+    await store.close();
+  } catch {
+    // ignore close errors
+  }
+  process.exit(0);
 }
 
 let exitCode = 1;

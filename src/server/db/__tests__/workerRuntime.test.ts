@@ -163,3 +163,14 @@ test('W-5: worker entry bridges /api/* through cloudflare:node and falls back to
   const serverSrc = fs.readFileSync(path.resolve(root(), 'server.ts'), 'utf-8');
   assert.ok(serverSrc.includes("from './src/server/app.ts'"));
 });
+
+test('W-6: wrangler.jsonc declares a cron trigger and worker/index.ts exports scheduled()', () => {
+  const raw = fs.readFileSync(path.resolve(root(), 'wrangler.jsonc'), 'utf-8');
+  const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as { triggers?: { crons?: string[] } };
+  assert.ok(Array.isArray(config.triggers?.crons), 'triggers.crons must be declared');
+  assert.ok(config.triggers!.crons!.length >= 1);
+  assert.ok(config.triggers!.crons!.every((c) => c.trim().split(/\s+/).length === 5), 'crons must be 5-field expressions');
+  const src = fs.readFileSync(path.resolve(root(), 'worker/index.ts'), 'utf-8');
+  assert.ok(src.includes('async scheduled('), 'worker must export a scheduled() handler');
+  assert.ok(src.includes("from './scheduled.ts'"));
+});

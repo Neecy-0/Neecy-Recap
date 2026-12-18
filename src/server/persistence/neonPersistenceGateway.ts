@@ -14,6 +14,7 @@ import type {
 } from '../../shared/types.ts';
 import type { RecordingDimensionMetadata } from '../integrations/listenbrainz.ts';
 import { DatabaseConnection } from '../db/connection.ts';
+import { StorageRepository, type RegisterR2ObjectInput } from '../db/repositories/storageRepository.ts';
 import { MigrationManager } from '../db/migrationManager.ts';
 import { SchemaReconciler } from '../db/schemaReconciler.ts';
 import {
@@ -125,6 +126,7 @@ export class NeonPersistenceGateway {
   private readonly entityRepo = new MusicEntityRepository();
   private readonly metadataRepo = new MetadataRepository();
   private readonly syncRepo = new SyncRepository();
+  private readonly storageRepo = new StorageRepository();
   private readonly appRepo = new ApplicationRepository();
   private readonly entityService: EntityResolutionService;
   private readonly rawService: RawIngestionService;
@@ -644,6 +646,31 @@ export class NeonPersistenceGateway {
     const row = await this.syncRepo.createSyncJob(this.connection, { type, message });
     this.lastWriteAt = new Date().toISOString();
     return toSyncJob(row);
+  }
+
+  /** Registry lookup in storage_objects. Returns null when not connected or not registered. */
+  public async findStorageObject(bucket: string, objectKey: string): Promise<{ contentType: string } | null> {
+    if (!this.isConnected()) return null;
+    const res = await this.connection.query<{ content_type: string }>(
+      `SELECT content_type FROM storage_objects
+       WHERE bucket = $1 AND object_key = $2 AND is_deleted_soft = FALSE
+       LIMIT 1;`,
+      [bucket, objectKey]
+    );
+    const row = res.rows[0];
+    return row ? { contentType: row.content_type } : null;
+  }
+
+  public async registerStorageObject(input: RegisterR2ObjectInput): Promise<unknown> {
+    if (!this.isConnected()) return null;
+    const row = await this.storageRepo.registerStorageObject(this.connection, input);
+    this.lastWriteAt = new Date().toISOString();
+    return row;
+  }
+
+  public async listQueuedSyncJobs(limit = 10): Promise<SyncJob[]> {
+    const rows = await this.syncRepo.listQueuedSyncJobs(this.connection, limit);
+    return rows.map(toSyncJob);
   }
 
   public async updateSyncJob(jobId: string, patch: Partial<SyncJob>): Promise<SyncJob | null> {

@@ -1,7 +1,9 @@
 import type { MetadataStatus } from '../../shared/types.ts';
 import { deriveMainAndSubGenre, type RawGenreTag } from '../domain/genreClassifier.ts';
+import { budgetedFetch } from '../platform/budgetedFetch.ts';
 import { lookupCoverArt } from './musicbrainz.ts';
 import {
+  rethrowIfBudgetExhausted,
   providerErrorForHttpStatus,
   providerTimeoutSignal,
   ProviderPermanentError,
@@ -82,7 +84,7 @@ export async function fetchListenBrainzListens(
 
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await fetch(url, {
+    const response = await budgetedFetch(url, {
       headers: {
         Accept: 'application/json',
         'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
@@ -245,7 +247,7 @@ export async function fetchListenBrainzMetadataBatch(
     const url = `https://api.listenbrainz.org/1/metadata/recording/?${params.toString()}`;
 
     try {
-      const response = await fetch(url, {
+      const response = await budgetedFetch(url, {
         headers: {
           Accept: 'application/json',
           'User-Agent': 'NeecapMusic/2.0 (personal-scrobble-explorer)',
@@ -283,13 +285,16 @@ export async function fetchListenBrainzMetadataBatch(
       // a failing artwork request must not discard the recording metadata of the whole chunk
       // (partial result isolation) and must not fail the jobs of the other recordings.
       const coverArtMap = new Map<string, string | null>();
-      await mapWithConcurrency(releaseMbidsToFetch, 4, async (rMbid) => {
+      // Concurrency 2 (was 4): caps the number of in-flight Cover Art Archive requests per invocation
+      // so one chunk cannot exhaust the request time budget. The total subrequest count is unchanged.
+      await mapWithConcurrency(releaseMbidsToFetch, 2, async (rMbid) => {
         try {
           const art = await lookupCoverArt(rMbid, {
             throwOnTransient: options.throwOnTransient === true,
           });
           coverArtMap.set(rMbid, art);
-        } catch {
+        } catch (err) {
+          rethrowIfBudgetExhausted(err);
           coverArtMap.set(rMbid, null);
         }
       });
@@ -336,6 +341,7 @@ export async function fetchListenBrainzMetadataBatch(
         });
       }
     } catch (err) {
+      rethrowIfBudgetExhausted(err);
       if (options.throwOnTransient) {
         throw err instanceof ProviderTransientError || err instanceof ProviderPermanentError
           ? err

@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { v4 as uuidv4 } from 'uuid';
 import pg from 'pg';
 import { isCloudflareWorkersRuntime } from './runtime.ts';
+import { getInvocationScope, spendSubrequests } from '../platform/subrequestBudget.ts';
 import type {
   DbConnectionConfig,
   DbQueryResult,
@@ -34,6 +36,11 @@ export interface PooledClient extends DbQueryable {
 export interface ConnectionTransportAdapter extends DbQueryable {
   readonly transportKind: DbTransportKind;
   connectClient(): Promise<PooledClient>;
+  /**
+   * Optional: runs `fn` with one client that is exclusive for the duration of the call
+   * (used for BEGIN ... COMMIT). Adapters without it fall back to `connectClient()`.
+   */
+  withExclusiveClient?<T>(fn: (client: PooledClient) => Promise<T>): Promise<T>;
   ping(): Promise<boolean>;
   close(): Promise<void>;
 }
@@ -95,13 +102,36 @@ export class PgPoolTransportAdapter implements ConnectionTransportAdapter {
   }
 }
 
+/** Per-invocation Postgres session: one client shared by every statement of one Worker request. */
+interface WorkersPgSession {
+  client: pg.Client | null;
+  connecting: Promise<pg.Client> | null;
+  /** Resolves when no transaction currently holds this session. */
+  idle: Promise<void>;
+}
+
+const SESSION_RESOURCE_KEY = 'pg:session';
+
 /**
- * Cloudflare Workers transport: no socket can be reused across requests ("Cannot perform I/O on
- * behalf of a different request"), so instead of a long-lived Pool every query / transaction opens
- * a short-lived `pg.Client` and closes it when finished. `pg` detects the Workers runtime and uses
- * `pg-cloudflare`'s socket implementation, so the same SQL runs unchanged on Neon PostgreSQL.
- * Use Neon's pooled endpoint (`-pooler`) or Hyperdrive in front of the database to keep connection
- * setup cheap.
+ * Set while code runs inside a transaction on a session. Statements issued from that code go
+ * straight to the client; statements from anywhere else wait until the transaction has finished.
+ */
+const transactionContext = new AsyncLocalStorage<WorkersPgSession>();
+
+/** SQLSTATE codes are five characters; anything else is a transport-level failure. */
+function isSqlStateError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code);
+}
+
+/**
+ * Cloudflare Workers transport.
+ *
+ * Workers cannot reuse sockets across requests, and every outbound connection counts against the
+ * per-invocation subrequest budget (Free plan: 50). Inside a budget scope this adapter therefore
+ * opens ONE `pg.Client` per invocation and reuses it for all queries and transactions; the client
+ * is closed when the invocation scope closes. Outside a scope it falls back to a short-lived client
+ * per operation. `pg` detects the Workers runtime and uses `pg-cloudflare` sockets.
  */
 export class WorkersPgClientTransportAdapter implements ConnectionTransportAdapter {
   public readonly transportKind: DbTransportKind = 'pg_workers';
@@ -118,27 +148,124 @@ export class WorkersPgClientTransportAdapter implements ConnectionTransportAdapt
   }
 
   private async openClient(): Promise<pg.Client> {
+    spendSubrequests(1);
     const client = new pg.Client(this.clientConfig);
     await client.connect();
     return client;
+  }
+
+  private sessionFor(scope: NonNullable<ReturnType<typeof getInvocationScope>>): WorkersPgSession {
+    return scope.resource<WorkersPgSession>(SESSION_RESOURCE_KEY, () => {
+      const session: WorkersPgSession = {
+        client: null,
+        connecting: null,
+        idle: Promise.resolve(),
+      };
+      scope.onClose(async () => {
+        const client = session.client;
+        session.client = null;
+        await client?.end().catch(() => undefined);
+      });
+      return session;
+    });
+  }
+
+  private async sessionClient(session: WorkersPgSession): Promise<pg.Client> {
+    if (session.client) return session.client;
+    if (!session.connecting) {
+      session.connecting = this.openClient().then(
+        (client) => {
+          session.client = client;
+          session.connecting = null;
+          return client;
+        },
+        (err: unknown) => {
+          session.connecting = null;
+          throw err;
+        }
+      );
+    }
+    return session.connecting;
+  }
+
+  private async runOnSession<T extends DbQueryResultRow>(
+    session: WorkersPgSession,
+    sql: string,
+    params?: readonly unknown[]
+  ): Promise<DbQueryResult<T>> {
+    const client = await this.sessionClient(session);
+    try {
+      const res = await client.query<T>(sql, params ? [...params] : undefined);
+      return { rows: res.rows, rowCount: res.rowCount };
+    } catch (err) {
+      // A dropped socket must not stay cached for the rest of the invocation.
+      if (!isSqlStateError(err) && session.client === client) {
+        session.client = null;
+        await client.end().catch(() => undefined);
+      }
+      throw err;
+    }
   }
 
   public async query<T extends DbQueryResultRow = DbQueryResultRow>(
     sql: string,
     params?: readonly unknown[]
   ): Promise<DbQueryResult<T>> {
-    const client = await this.openClient();
+    const scope = getInvocationScope();
+    if (!scope || scope.closed) {
+      const client = await this.openClient();
+      try {
+        const res = await client.query<T>(sql, params ? [...params] : undefined);
+        return { rows: res.rows, rowCount: res.rowCount };
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    }
+
+    const session = this.sessionFor(scope);
+    if (transactionContext.getStore() !== session) {
+      await session.idle;
+    }
+    return this.runOnSession<T>(session, sql, params);
+  }
+
+  public async withExclusiveClient<T>(fn: (client: PooledClient) => Promise<T>): Promise<T> {
+    const scope = getInvocationScope();
+    if (!scope || scope.closed) {
+      const client = await this.connectClient();
+      try {
+        return await fn(client);
+      } finally {
+        client.release();
+      }
+    }
+
+    const session = this.sessionFor(scope);
+    const previous = session.idle;
+    let releaseSession: () => void = () => undefined;
+    session.idle = new Promise<void>((resolve) => {
+      releaseSession = resolve;
+    });
+    await previous;
+
+    const client: PooledClient = {
+      query: <R extends DbQueryResultRow = DbQueryResultRow>(
+        sql: string,
+        params?: readonly unknown[]
+      ) => this.runOnSession<R>(session, sql, params),
+      release: () => undefined,
+    };
     try {
-      const res = await client.query<T>(sql, params ? [...params] : undefined);
-      return {
-        rows: res.rows,
-        rowCount: res.rowCount,
-      };
+      return await transactionContext.run(session, () => fn(client));
     } finally {
-      await client.end().catch(() => undefined);
+      releaseSession();
     }
   }
 
+  /**
+   * Single-use client for callers that do not use `withExclusiveClient`. Opens a fresh connection
+   * (counted against the budget) and closes it on `release()`.
+   */
   public async connectClient(): Promise<PooledClient> {
     const client = await this.openClient();
     return {
@@ -164,7 +291,7 @@ export class WorkersPgClientTransportAdapter implements ConnectionTransportAdapt
   }
 
   public async close(): Promise<void> {
-    // Nothing is kept open between operations.
+    // Sessions are owned by their invocation scope and closed there.
   }
 }
 
@@ -280,7 +407,22 @@ export class DatabaseConnection implements DbQueryable {
 
   public async withTransaction<T>(fn: (tx: DbTransaction) => Promise<T>): Promise<T> {
     const adapter = await this.ensureConnected();
+    const run = (client: PooledClient): Promise<T> => this.runTransaction(client, fn);
+    if (adapter.withExclusiveClient) {
+      return adapter.withExclusiveClient(run);
+    }
     const client = await adapter.connectClient();
+    try {
+      return await run(client);
+    } finally {
+      client.release();
+    }
+  }
+
+  private async runTransaction<T>(
+    client: PooledClient,
+    fn: (tx: DbTransaction) => Promise<T>
+  ): Promise<T> {
     const txId = uuidv4();
     const tx: DbTransaction = {
       transactionId: txId,
@@ -303,8 +445,6 @@ export class DatabaseConnection implements DbQueryable {
         // Preserve original failure rather than masking it with rollback error
       }
       throw err;
-    } finally {
-      client.release();
     }
   }
 

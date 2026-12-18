@@ -1,5 +1,170 @@
 # Changelog
 
+## 2026-12-19 — Batch G: AI batch runner and result cache (infrastructure, no provider yet)
+
+### Context
+- The repository has no AI provider, no AI binding, and no defined AI task. Choosing a model and a task is a product decision, so this batch builds the runner and the cache, and leaves the provider as an interface.
+
+### Added
+- `src/server/ai/aiJobService.ts`: `runAiBatch(task, inputs, { provider, cache })`. Per item, in order:
+  1. cache hit: `cached`, no provider call;
+  2. no provider configured: `not_configured`, no network call;
+  3. provider call in chunks of `AI_CHUNK_SIZE = 10` (one request per chunk, charged as `AI_CHUNK_RESERVE = 1` subrequest before the call): `completed`, and the output is cached when the budget allows;
+  4. provider error: `error` for that chunk only;
+  5. budget too small: the remaining items stay `pending` and `budgetStopped` is set.
+  A provider that returns the wrong number of outputs is treated as an error, never guessed.
+- `src/server/ai/aiCache.ts`: content-addressed keys `ai/<task>/<sha256(input)>` (task names restricted to `[a-z0-9_-]{1,40}`), 64 KB value limit, budget-aware writes. The live adapter reuses the artwork bucket under the `ai/` prefix.
+- `src/server/ai/__tests__/aiJobService.test.ts` (AI-1..AI-7): no provider means no call, cache hits skip the provider, chunking with caching, budget stop with pending items, chunk-level errors, output-count mismatch, task-scoped keys.
+- Registered in `npm test`.
+
+### Not changed (deliberate)
+- `wrangler.jsonc`: no AI binding. Add it once the provider is chosen.
+- No DB table for results: persisting results needs a schema decision (a migration), which is out of scope for this batch.
+- No queue entry type: `sync_jobs.job_type` has no CHECK constraint in 0001, so a new type could be added without DDL when the task is defined.
+
+### Verified
+- Stubbed copy: 38 of 38 tests pass, covering budget, integrations, stops, scheduled, artwork cache, and AI batch.
+- `typescript` syntax check passes for all new files.
+- Not yet run: `npm test` with real dependencies.
+
+## 2026-12-19 — Batch F: R2 artwork cache for the image proxy (registry first)
+
+### Context
+- Before this batch nothing wrote artwork to R2. The `ARTWORK_STORAGE` binding was declared but unused, and `StorageRepository.registerStorageObject` had no callers. Every image-proxy request went to the provider.
+
+### Added
+- `src/server/domain/artworkCache.ts`: cache logic with injected dependencies, plus the live adapter.
+  - Keys are `artwork/proxy/<sha256(url)>`, so the raw URL never reaches the bucket.
+  - Read path: the `storage_objects` registry is checked first. An unregistered key never touches R2. A registered key is read from R2, and a registry/R2 mismatch falls back to the provider.
+  - Write path: `cacheArtwork` runs only after the proxy's validation (host, content type, size). It stores only when the budget covers the R2 put, and only for artwork up to 2 MB. It registers the object with size and SHA-256.
+  - `liveArtworkCacheDeps()` returns `null` without the R2 binding, which turns caching off (Node path).
+- `src/server/platform/workerBindings.ts`: per-request Worker bindings via `AsyncLocalStorage`, so Express routes can reach `ARTWORK_STORAGE`.
+- `src/server/domain/__tests__/artworkCache.test.ts` (AC-1..AC-7): registry-first reads, mismatch fallback, checksum and size registration, size limit, no-budget bypass, deterministic keys.
+
+### Changed
+- `src/server/app.ts`: `GET /api/v1/booklet/image-proxy` checks the cache before the provider and sends `X-Artwork-Cache: HIT`. Misses are stored after validation and sent with `X-Artwork-Cache: MISS`. With no binding the header is `BYPASS`. Every cache step is best-effort and cannot fail the request.
+- `worker/index.ts`: each API request runs inside `runWithWorkerBindings(env, ...)`, nested in the budget scope. `WorkerEnv` gains `ARTWORK_STORAGE`. The W-5 literals are kept.
+- `src/server/persistence/neonPersistenceGateway.ts`, `store.ts`: `findStorageObject` (registry lookup) and `registerStorageObject` (wrapper around the existing repository method). Both return `null` without Neon.
+
+### Not changed (deliberate)
+- `src/server/db/repositories/storageRepository.ts`: the existing `registerStorageObject` is used as is.
+
+### Behaviour and limits
+- Each R2 operation is charged as one subrequest in the budget. This is a conservative assumption. Check in the dashboard whether bindings count toward the Free limit.
+- Entries never expire and nothing evicts them. Keys are per URL, so repeated artwork is stored once, but `storage_objects` grows. An eviction policy is a follow-up.
+- Express handlers do not receive `env`. The bindings come from `AsyncLocalStorage`. If that context were lost, the cache would silently turn into `BYPASS`, which is why the header is there. Check it after deploy.
+
+### Verified
+- Stubbed copy: 31 of 31 tests pass, covering budget, integrations, stops, scheduled, and artwork cache.
+- W-5 literals still present in `worker/index.ts`. `typescript` syntax check passes for all changed files.
+- Not yet run: `npm test` with real dependencies, `wrangler dev` with R2 (miss, then hit, then check `X-Artwork-Cache`), and a real Neon registry round trip.
+
+## 2026-12-19 — Batch D: Cron Trigger slice for queued jobs (Workers)
+
+### Added
+- `worker/scheduled.ts`: the Cron Trigger handler. Every tick (`*/15 * * * *`, UTC) it runs in ONE subrequest budget scope and serves jobs that the API queued on Workers:
+  - a queued `listenbrainz_sync` runs with `maxPages = 2` (`SLICE_SYNC_MAX_PAGES`). If the budget stops it, the job goes back to `queued` with a `[partial]` message and continues on the next tick, resuming from the checkpoint. A finished sync is `completed`. A missing username fails the job with a clear message.
+  - a queued `metadata_enrichment` runs one worker slice (`maxJobs = 25`, `maxDurationMs = 20 s`, optional seed of up to 2 batches). If the budget cannot cover one job's reserve, the job is left `queued` as `skipped_budget`.
+  - `handleScheduled` never throws. It logs one JSON line per tick.
+- `worker/__tests__/scheduled.test.ts` (SD-1..SD-6): no database means no writes, budget stop returns the sync to `queued`, a finished sync is `completed`, a missing username fails, enrichment is skipped (not started) when the budget is too small, and a normal enrichment slice completes.
+- `listQueuedSyncJobs` across the layers: `syncRepository` (`status = 'queued'`, oldest first), `neonPersistenceGateway`, and `store` (returns `[]` without Neon).
+
+### Changed
+- `worker/index.ts`: exports `scheduled()`, which calls `handleScheduled`. The `fetch` path is unchanged, and the W-5 literals are kept.
+- `wrangler.jsonc`: `triggers.crons = ["*/15 * * * *"]`.
+- `src/server/db/__tests__/workerRuntime.test.ts`: W-6 checks that the cron expression is a valid 5-field expression and that `worker/index.ts` exports `scheduled()`.
+- `package.json`: the scheduled tests run in `npm test`.
+
+### Behaviour and limits
+- Periodic syncs and the enrichment backlog stay on GitHub Actions. The cron only serves jobs queued by the API.
+- A queued sync always runs in `smart` mode with `maxPages = 2`. The `mode` and `maxPages` sent to the endpoint are not stored on the job, so they are ignored on Workers.
+- A job that is `running` when the isolate is killed has no watchdog on Workers and stays `running`. Recovery is not implemented yet.
+- GitHub Actions and the cron can run a sync or enrichment at the same time. Ingest is idempotent (duplicates are counted), and enrichment claims use `FOR UPDATE SKIP LOCKED`, so this should be safe, but it has not been tested under load.
+- Free plan CPU limit: about 10 ms of CPU per invocation (wall-clock waiting does not count). Normalizing two pages of 200 listens may exceed this. Check the cron's CPU time in the dashboard, and lower `SLICE_SYNC_MAX_PAGES` to 1 if it is exceeded.
+
+### Verified
+- Stubbed copy: 24 of 24 budget, integration, stop, and scheduled tests pass.
+- W-5 and W-6 wiring conditions checked directly (the full `workerRuntime.test.ts` needs Express, which is not installed here).
+- `typescript` syntax check passes for all changed TypeScript files.
+- Not yet run: `npm test` with real dependencies, `wrangler dev` with `--test-scheduled` (`curl "http://localhost:8787/__scheduled?cron=*/15+*+*+*+*"`), and a real Neon queued-job round trip.
+
+## 2026-12-19 — Batch C: budget-aware stopping and checkpoints
+
+### Changed
+- `src/server/domain/scrobbleSyncService.ts`: before each page (forward and backward) the run checks that the invocation budget covers 3 subrequests (one page request plus its retries). If it does not, the run stops between pages. A `SubrequestBudgetExceeded` raised mid-fetch is handled the same way. The checkpoint already reflects every ingested page, so the next run resumes from it. The backward pass is skipped after a budget stop. The result gains `budgetStopped`, and the message says so.
+- `src/server/db/services/enrichmentWorker.ts`: before claiming a batch, the worker checks that the budget covers `claimLimit * 3` subrequests (`SUBREQUEST_PER_JOB_RESERVE`). If not, it stops with `stoppedReason: 'subrequest_budget'` and does not claim. Before each job, if the budget no longer covers one job, the remaining claimed jobs are counted as deferred and left to lease-expiry recovery. `stoppedReason` gains the new value.
+- `.env.example`: documents `SUBREQUEST_BUDGET`, `SYNC_MAX_RUN_MS`, and `ENRICHMENT_MAX_RUN_MS` (all optional).
+
+### Not changed (deliberate)
+- `src/server/db/services/enrichmentBacklog.ts`: seeding only issues Postgres statements over the invocation's single connection. Those do not count as subrequests, so no budget gate is needed there.
+- `src/server/db/__tests__/unit.test.ts`: the new tests live in `src/server/domain/__tests__/budgetStop.test.ts`, which keeps the budget tests together and avoids growing the large existing suite.
+
+### Added
+- `src/server/domain/__tests__/budgetStop.test.ts`:
+  - SC-1 to SC-3: the sync run stops after the pages the budget covers, the checkpoint matches the ingested pages, and behaviour outside a scope is unchanged.
+  - EW-1 and EW-2: the enrichment worker does not claim when the budget cannot cover the batch, and drains normally outside a scope.
+- Registered in `npm test`.
+
+### Verified
+- Stubbed copy (`pg`/`uuid` stubs): 18 of 18 budget, integration, and stop tests pass.
+- `typescript` syntax check passes for all changed TypeScript files.
+- Not yet tested: the per-job mid-batch stop inside the worker (it needs a fuller service fake), and the sync stop against real Neon data.
+
+## 2026-12-19 — Batch B: budgeted provider calls & queue-only Workers endpoints
+
+### Changed
+- `src/server/integrations/musicbrainz.ts`, `listenbrainz.ts`, `theaudiodb.ts`: all 7 provider `fetch` calls go through `budgetedFetch`. In Node the budget is a no-op.
+- Catch blocks that could turn an error into an empty or null result now call `rethrowIfBudgetExhausted` first: `lookupCoverArt`, the recording and artist lookups, the ListenBrainz bulk metadata chunk loop and per-release cover art, and TheAudioDB artist and album lookups. Budget exhaustion never becomes "no data" (Unavailable) or missing artwork.
+- `src/server/integrations/listenbrainz.ts`: Cover Art Archive concurrency per bulk chunk lowered from 4 to 2. This limits in-flight requests and request time per invocation; it does not change the total subrequest count.
+- `src/server/db/services/enrichmentWorker.ts`: `SubrequestBudgetExceeded` defers the claim (`summary.deferred`) and leaves it to lease-expiry recovery. Attempts are not consumed, so budget exhaustion cannot dead-letter a job. This is a small change outside the original Batch B list, pulled forward because the provider change would otherwise cause dead-letters.
+- `src/server/app.ts`: the artwork proxy uses `budgetedFetch`. On Workers, `POST /api/v1/scrobbles/sync` and `POST /api/v1/scrobbles/enrich` create the job, set it to `queued`, and return `202` without running work in the request. In Node the background run is unchanged.
+- `src/server/integrations/providerErrors.ts`: new helper `rethrowIfBudgetExhausted`.
+
+### Behaviour change to note
+- On Workers, sync and enrich jobs stay `queued` until the scheduled runner (Batch D) is deployed. Until then, a job started from the API will not run. GitHub Actions does not pick up `queued` rows from the database, because its scripts run their own sync and enrichment.
+
+### Added
+- `src/server/integrations/__tests__/budgetErrors.test.ts` (BI-1..BI-3): the helper rethrows only budget exhaustion; cover art lookup surfaces budget exhaustion instead of returning null and makes no network call; outside a scope a 404 still returns null.
+- Registered in `npm test`.
+
+### Verified
+- Stubbed copy (`pg`/`uuid` stubs): 13 of 13 budget and integration tests pass (SB-1..SB-10, BI-1..BI-3).
+- `typescript` syntax check passes for all changed TypeScript files.
+- Not yet run: full `npm test` with real dependencies, `tsc --noEmit`, `wrangler dev`, and an end-to-end enrichment run that checks deferred claims are not dead-lettered.
+
+## 2026-12-19 — Batch E: GitHub Actions as the primary heavy path (watchdog & timeouts)
+
+### Changed
+- `scripts/scrobble-sync.ts`: wall-clock watchdog (`SYNC_MAX_RUN_MS` / `--max-run-ms`, default 20 min, bounds 1–40 min). On deadline the job is recorded as a completed partial run (`[partial]`) and the process exits 0. Checkpoints are advanced per page, so the next run resumes. The job is no longer left in `running`.
+- `scripts/metadata-enrichment.ts`: same watchdog (`ENRICHMENT_MAX_RUN_MS` / `--max-run-ms`). Claimed jobs are not lost: their leases expire and lease-expiry recovery picks them up.
+- `.github/workflows/scrobble-sync.yml`, `.github/workflows/metadata-enrichment.yml`: pass `SYNC_MAX_RUN_MS` / `ENRICHMENT_MAX_RUN_MS` = 1200000 and document that the 25 min job timeout covers `npm ci` plus the 20 min watchdog. Cron schedules (every 6 h at :00, every 3 h at :30) are unchanged.
+
+### Not changed (deliberate)
+- Scripts do not open a budget scope. They run in Node, where subrequest budgeting is a no-op. Integrations may keep calling `budgetedFetch`.
+- No schedule change: the Free-plan pressure comes from Worker HTTP runs, which Batches B–D address. Changing GitHub schedules without measurements would be guesswork.
+
+### Verified
+- `typescript` syntax check passes for both scripts. Both workflow files parse as YAML with `timeout-minutes: 25`.
+- Not yet run: the watchdog end-to-end against Neon (needs `DATABASE_URL`), `npm test`, and a manual `workflow_dispatch` run.
+
+## 2026-12-19 — Batch A: Subrequest budget & single Workers Postgres session (Free plan)
+
+### Added
+- `src/server/platform/subrequestBudget.ts`: per-invocation subrequest budget (`AsyncLocalStorage` scope). `runWithSubrequestBudget`, `spendSubrequests`, `canSpendSubrequests`, `getInvocationScope`, `resolveBudgetLimit` (`SUBREQUEST_BUDGET`, default 40, capped at the Free limit 50). Outside a scope every helper is a no-op (Node path unchanged).
+- `src/server/platform/budgetedFetch.ts`: `fetch` wrapper that spends one subrequest and rejects with `SubrequestBudgetExceeded` before any network call when the budget is exhausted.
+- `src/server/platform/__tests__/subrequestBudget.test.ts` (SB-1..SB-10): budget limits, no-op outside scope, isolation of concurrent scopes, cleanup on close, limit parsing, budgeted fetch, one client per invocation, transactions not interleaving with other statements, per-operation clients outside a scope, and late work after scope close.
+
+### Changed
+- `src/server/db/connection.ts` (Workers transport): one `pg.Client` per invocation is reused for all queries and transactions. It is opened through the budget (1 subrequest) and closed when the scope closes. Transactions run through the optional `withExclusiveClient` adapter method; statements from outside a transaction wait until it finishes. A dropped connection is discarded and reopened on the next statement. Work that runs after its scope has closed uses a short-lived client instead of the closed scope's client. Node `PgPoolTransportAdapter` and test adapters are unchanged (they use the `connectClient` fallback).
+- `worker/index.ts`: each `/api/*` request runs inside `runWithSubrequestBudget` (limit from `env.SUBREQUEST_BUDGET`). The lazy handler creation from the previous fix is kept, and the literal `nodeHandler.fetch(request, env, ctx)` is restored (W-5 regression).
+- `src/server/persistence/store.ts` (from the global-scope fix): bootstrap runs lazily from `ensureInitialized()`.
+- `package.json`: `npm test` also runs `subrequestBudget.test.ts`.
+
+### Verified
+- Budget tests (SB-1..SB-10) pass with `tsx` against the source, using stub `pg`/`uuid` packages for the connection cases.
+- `typescript` syntax check passes for all changed TypeScript files.
+- Not yet run: full `npm test` (needs `npm install`), `tsc --noEmit`, `wrangler dev`, and the existing DB suites against the new `withTransaction` path.
+
 ## 2026-12-18 — Cloudflare Worker Deployment (wrangler.jsonc, Worker entry, Node-compat runtime)
 
 ### Added

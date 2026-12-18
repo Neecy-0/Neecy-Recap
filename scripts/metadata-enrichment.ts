@@ -9,6 +9,10 @@
  *   backoff on transient errors, dead-letter on permanent/exhausted failures).
  * - Dead-lettered jobs are only requeued when explicitly requested (--requeue-dead-letter or
  *   ENRICHMENT_REQUEUE_DEAD_LETTER=true); cron never resets them silently.
+ * - Wall-clock watchdog (ENRICHMENT_MAX_RUN_MS, default 20 min). When it fires, the job is recorded as
+ *   a completed partial run and the process exits 0. Jobs claimed by this run are not lost: their
+ *   leases expire and the next run recovers them through lease-expiry recovery.
+ * - Runs in Node, outside any Worker subrequest budget scope (the budget helpers are no-ops here).
  *
  * Usage: npx tsx scripts/metadata-enrichment.ts [--skip-seed] [--requeue-dead-letter]
  *        [--requeue-limit=100] [--max-jobs=25] [--batch-size=5] [--max-duration-ms=120000]
@@ -107,10 +111,16 @@ async function main(): Promise<number> {
     leaseSeconds: intArg(args, 'lease-seconds', 'ENRICHMENT_LEASE_SECONDS', 120, 30, 3600),
   };
 
+  const maxRunMs = intArg(args, 'max-run-ms', 'ENRICHMENT_MAX_RUN_MS', 20 * 60_000, 60_000, 40 * 60_000);
+
   const job = await store.createJobAsync(
     'metadata_enrichment',
     '[automation] Seeding enrichment backlog and processing queued metadata & artwork jobs...'
   );
+
+  const deadline = setTimeout(() => {
+    void stopAtDeadline(job.id, maxRunMs);
+  }, maxRunMs);
 
   try {
     let requeuedIds: string[] = [];
@@ -232,7 +242,30 @@ async function main(): Promise<number> {
       JSON.stringify({ event: 'metadata_enrichment_failed', jobId: job.id, exitCode: 2, error: message }, null, 2)
     );
     return 2;
+  } finally {
+    clearTimeout(deadline);
   }
+}
+
+/** Records a partial run and exits. Called by the watchdog; unclaimed and expired-lease jobs stay queued. */
+async function stopAtDeadline(jobId: string, maxRunMs: number): Promise<never> {
+  console.warn(`[metadata-enrichment] Deadline ${maxRunMs} ms reached; stopping this run.`);
+  try {
+    await store.updateJobAsync(jobId, {
+      status: 'completed',
+      progress: 100,
+      message: `[partial] Stopped at the ${maxRunMs} ms deadline. Remaining jobs stay queued; leases of claimed jobs expire and are recovered by the next run.`,
+      completedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Best-effort bookkeeping; the exit below must still happen.
+  }
+  try {
+    await store.close();
+  } catch {
+    // ignore close errors
+  }
+  process.exit(0);
 }
 
 let exitCode = 2;

@@ -2,7 +2,7 @@
   // Cloudflare Worker configuration for the Neecap Music app.
   // (Wrangler reads TOML, JSON and JSONC; this workspace's Worker tooling uses wrangler.jsonc.)
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "music-studio",
+  "name": "neecap-music",
   "main": "worker/index.ts",
   // node:http server + node:fs + process.env + pg-cloudflare sockets require nodejs_compat.
   "compatibility_date": "2025-11-01",
@@ -16,6 +16,11 @@
   },
   "observability": {
     "enabled": true
+  },
+  // Cron Trigger: serves jobs queued by the API on Workers (every 15 minutes, UTC).
+  // Free plan: one invocation = one 50-subrequest budget, shared by the sync and enrichment slices.
+  "triggers": {
+    "crons": ["*/15 * * * *"]
   },
   // Neon PostgreSQL connection string for the relational persistence layer.
   // Provide it as a Worker secret (Project Secrets / `wrangler secret put DATABASE_URL`).

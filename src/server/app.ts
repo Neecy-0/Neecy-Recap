@@ -31,6 +31,14 @@ import {
 import { generateSampleArchive } from './integrations/listenbrainz.ts';
 import { runScrobbleSync } from './domain/scrobbleSyncService.ts';
 import { getNeonStatus } from './persistence/neonSync.ts';
+import { budgetedFetch } from '../platform/budgetedFetch.ts';
+import {
+  artworkObjectKey,
+  cacheArtwork,
+  liveArtworkCacheDeps,
+  readCachedArtwork,
+} from './domain/artworkCache.ts';
+import { isCloudflareWorkersRuntime } from './db/runtime.ts';
 
 export function createApp(): express.Express {
   const app = express();
@@ -140,6 +148,16 @@ export function createApp(): express.Express {
         'listenbrainz_sync',
         `Starting ${mode.replace('_', ' ')} sync for ${username}...`
       );
+
+      if (isCloudflareWorkersRuntime()) {
+        // Workers: the subrequest budget belongs to this request and would be spent before a background
+        // run finished. The job stays 'queued' and is executed by the scheduled runner.
+        await store.updateJobAsync(job.id, {
+          status: 'queued',
+          message: `Queued ${mode.replace('_', ' ')} sync for ${username}; it runs in the scheduled automation.`,
+        });
+        return res.status(202).json({ job: { ...job, status: 'queued' } });
+      }
 
       // Sync only fetches Raw listens, normalizes them and advances checkpoints.
       // Metadata enrichment is decoupled and runs via the persistent enrichment queue.
@@ -349,6 +367,15 @@ export function createApp(): express.Express {
         'metadata_enrichment',
         'Seeding enrichment backlog and processing queued metadata & artwork jobs...'
       );
+
+      if (isCloudflareWorkersRuntime()) {
+        // Workers: enrichment is drained by the scheduled runner, not inside this request's budget.
+        await store.updateJobAsync(job.id, {
+          status: 'queued',
+          message: 'Queued for the scheduled enrichment runner.',
+        });
+        return res.status(202).json({ job: { ...job, status: 'queued' } });
+      }
 
       (async () => {
         let settled = false;
@@ -608,10 +635,27 @@ export function createApp(): express.Express {
       return res.status(403).json({ error: 'Artwork host not allowlisted' });
     }
 
+    // Read path first: registry lookup, then R2. Any cache error falls through to the provider.
+    const cacheDeps = liveArtworkCacheDeps();
+    const cacheKey = artworkObjectKey(parsed.toString());
+    if (cacheDeps) {
+      try {
+        const cached = await readCachedArtwork(cacheKey, cacheDeps);
+        if (cached) {
+          res.setHeader('Content-Type', cached.contentType);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('X-Artwork-Cache', 'HIT');
+          return res.send(Buffer.from(cached.bytes));
+        }
+      } catch {
+        // Best-effort cache: serve from the provider instead.
+      }
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const upstream = await fetch(parsed.toString(), {
+      const upstream = await budgetedFetch(parsed.toString(), {
         signal: controller.signal,
         redirect: 'follow',
         headers: { 'User-Agent': 'NeecapMusic/2.0 (Booklet Export)' },
@@ -637,8 +681,18 @@ export function createApp(): express.Express {
         return res.status(413).json({ error: 'Artwork exceeds 2MB limit' });
       }
 
+      // Write path: only validated artwork is stored, and only when the budget allows it.
+      if (cacheDeps) {
+        try {
+          await cacheArtwork(cacheKey, new Uint8Array(buf), contentType, cacheDeps);
+        } catch {
+          // Best-effort: the response below does not depend on the cache write.
+        }
+      }
+
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Artwork-Cache', cacheDeps ? 'MISS' : 'BYPASS');
       res.send(buf);
     } catch {
       res.status(502).json({ error: 'Failed to fetch artwork' });

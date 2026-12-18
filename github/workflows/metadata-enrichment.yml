@@ -1,0 +1,64 @@
+name: Metadata Enrichment
+
+# Independent automation #2: persistent enrichment_jobs queue backlog seeding + bounded worker.
+# Does NOT run scrobble sync and is not chained to it via workflow_run.
+
+on:
+  schedule:
+    # Every 3 hours at minute 30 (UTC). GitHub Actions cron is always UTC.
+    - cron: '30 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      max_jobs:
+        description: 'Maximum enrichment jobs to claim in this run (1-500)'
+        required: false
+        default: '25'
+      requeue_dead_letter:
+        description: 'Explicitly requeue dead-lettered jobs before processing'
+        required: false
+        default: false
+        type: boolean
+      skip_seed:
+        description: 'Skip backlog seeding and only drain queued jobs'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metadata-enrichment
+  cancel-in-progress: false
+
+jobs:
+  metadata-enrichment:
+    name: Run metadata enrichment
+    runs-on: ubuntu-latest
+    # 25 min job timeout: npm ci (~2 min) + 20 min watchdog + margin.
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run metadata enrichment entry point
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LISTENBRAINZ_TOKEN: ${{ secrets.LISTENBRAINZ_TOKEN }}
+          MUSICBRAINZ_USER: ${{ secrets.MUSICBRAINZ_USER }}
+          ENRICHMENT_MAX_JOBS: ${{ inputs.max_jobs || '25' }}
+          # Watchdog (ENRICHMENT_MAX_RUN_MS, 20 min) stops the script cleanly before the 25 min job timeout
+          # below; claimed jobs' leases expire and are recovered by the next run.
+          ENRICHMENT_MAX_RUN_MS: '1200000'
+          ENRICHMENT_REQUEUE_DEAD_LETTER: ${{ inputs.requeue_dead_letter || 'false' }}
+          ENRICHMENT_SKIP_SEED: ${{ inputs.skip_seed || 'false' }}
+        run: npx tsx scripts/metadata-enrichment.ts
