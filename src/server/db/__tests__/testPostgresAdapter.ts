@@ -1346,6 +1346,18 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       const c = state.rawScrobbles.filter((r) => !r.payload_hash).length;
       return { rows: [{ c }] as unknown as T[], rowCount: 1 };
     }
+    if (clean.startsWith('SELECT') && clean.includes('WHERE received_at IS NULL AND ingested_at IS NOT NULL')) {
+      const c = state.rawScrobbles.filter(
+        (r) => !r.received_at && Boolean(state.rawLegacyFields[r.id]?.ingested_at)
+      ).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+    if (clean.startsWith('SELECT') && clean.includes('WHERE ingested_at IS NOT NULL') && !clean.includes('received_at')) {
+      const c = state.rawScrobbles.filter(
+        (r) => Boolean(state.rawLegacyFields[r.id]?.ingested_at)
+      ).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
     if (clean.startsWith('SELECT') && clean.includes('WHERE received_at IS NULL')) {
       const c = state.rawScrobbles.filter((r) => !r.received_at).length;
       return { rows: [{ c }] as unknown as T[], rowCount: 1 };
@@ -1447,8 +1459,9 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       if (clean.includes('SET received_at =')) {
         if (hasTrigger) throw new Error('raw_scrobbles immutable trigger active');
         for (const r of state.rawScrobbles) {
-          if (!r.received_at) {
-            r.received_at = state.rawLegacyFields[r.id]?.ingested_at ?? new Date().toISOString();
+          const legacyIngested = state.rawLegacyFields[r.id]?.ingested_at;
+          if (!r.received_at && legacyIngested) {
+            r.received_at = legacyIngested;
           }
         }
         return { rows: [] as T[], rowCount: state.rawScrobbles.length };
@@ -2634,7 +2647,32 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       };
     }
 
-    const genericNullCountMatch = /^SELECT COUNT\(\*\) AS c FROM ([a-z_]+) WHERE ([a-z_]+) IS NULL;$/i.exec(clean);
+    const genericBlankOrNullCountMatch =
+      /^SELECT COUNT\(\*\) AS c FROM ([a-z0-9_]+) WHERE (?:([a-z0-9_]+) IS NULL OR )?BTRIM\(([a-z0-9_]+)\) = '';$/i.exec(clean);
+    if (genericBlankOrNullCountMatch) {
+      const [, tbl, nullCol, trimCol] = genericBlankOrNullCountMatch;
+      this.assertTableExists(state, tbl);
+      const getTableRows = (t: string): Array<Record<string, unknown>> => {
+        if (t === 'normalized_scrobbles') return state.normalizedScrobbles;
+        if (t === 'raw_scrobbles') return state.rawScrobbles;
+        if (t === 'app_settings') return state.appSettings;
+        if (t === 'sync_checkpoints') return state.syncCheckpoints;
+        if (t === 'sync_jobs') return state.syncJobs;
+        if (t === 'workspaces') return state.workspaces;
+        if (t === 'booklets') return state.booklets;
+        return [];
+      };
+      const rows = getTableRows(tbl);
+      const includeNull = Boolean(nullCol);
+      const c = rows.filter((r) => {
+        const val = r[trimCol];
+        if (val === null || val === undefined) return includeNull;
+        return String(val).trim() === '';
+      }).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+
+    const genericNullCountMatch = /^SELECT COUNT\(\*\) AS c FROM ([a-z0-9_]+) WHERE ([a-z0-9_]+) IS NULL;$/i.exec(clean);
     if (genericNullCountMatch) {
       const [, tbl, colName] = genericNullCountMatch;
       this.assertTableExists(state, tbl);

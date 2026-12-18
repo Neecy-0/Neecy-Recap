@@ -567,6 +567,7 @@ export interface AppSettingsCompatibilityReport {
   hasPrimaryKey: boolean;
   canMapDeterministically: boolean;
   targetKey: string | null;
+  unmappedLegacyColumns?: string[];
   conflictReason: string | null;
 }
 

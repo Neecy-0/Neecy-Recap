@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { v4 as uuidv4 } from 'uuid';
 import { DatabaseConnection } from '../connection.ts';
 import { MigrationManager } from '../migrationManager.ts';
 import { ApplicationRepository } from '../repositories/applicationRepository.ts';
-import { SchemaReconciler } from '../schemaReconciler.ts';
+import { SchemaReconciler, TARGET_TABLES } from '../schemaReconciler.ts';
+import { parseMigrateCliArgs } from '../scripts/migrate.ts';
 import { RawRecoveryService } from '../services/rawRecoveryService.ts';
 import { NeonPersistenceGateway } from '../../persistence/neonPersistenceGateway.ts';
 import { PglitePostgresAdapter } from './pgliteAdapter.ts';
@@ -422,6 +424,353 @@ test('REALPG-004: Real PostgreSQL full reconciliation preserves legacy app_setti
     assert.equal(recLive.rawTotalAfter, 3866);
     assert.equal(recLive.normalizedTotalAfter, 3864);
     assert.equal(recLive.remainingUnmatchedCount, 2);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('REALPG-005: Clause 1 — Synthetic defaults removed from historical columns, operational defaults preserved, and invalid historical rows become blockers instead of fabricated NOW()/""', async () => {
+  // 1. Contract check on TARGET_TABLES: no synthetic defaults on required historical/content columns, operational defaults kept
+  const findCol = (table: string, col: string) => {
+    const t = TARGET_TABLES.find((x) => x.name === table);
+    assert.ok(t, `Missing target table ${table}`);
+    const c = t.columns.find((x) => x.name === col);
+    assert.ok(c, `Missing target column ${table}.${col}`);
+    return c;
+  };
+
+  assert.equal(findCol('normalized_scrobbles', 'artist_name').defaultExpr, null);
+  assert.equal(findCol('normalized_scrobbles', 'track_name').defaultExpr, null);
+  assert.equal(findCol('normalized_scrobbles', 'original_timestamp').defaultExpr, null);
+  assert.equal(findCol('normalized_scrobbles', 'listened_at_utc').defaultExpr, null);
+  assert.equal(findCol('normalized_scrobbles', 'source_id').defaultExpr, null);
+  assert.equal(findCol('raw_scrobbles', 'source_id').defaultExpr, null);
+  assert.equal(findCol('raw_scrobbles', 'raw_payload').defaultExpr, null);
+  assert.equal(findCol('app_settings', 'value').defaultExpr, null);
+
+  // Legitimate operational defaults MUST remain preserved
+  assert.equal(findCol('raw_scrobbles', 'processing_status').defaultExpr, "'Unprocessed'");
+  assert.equal(findCol('raw_scrobbles', 'normalization_attempts').defaultExpr, '0');
+  assert.equal(findCol('raw_scrobbles', 'received_at').defaultExpr, 'NOW()');
+  assert.equal(findCol('normalized_scrobbles', 'metadata_status').defaultExpr, "'Pending'");
+  assert.equal(findCol('normalized_scrobbles', 'tags').defaultExpr, "'[]'::jsonb");
+  assert.equal(findCol('enrichment_jobs', 'status').defaultExpr, "'queued'");
+  assert.equal(findCol('enrichment_jobs', 'max_attempts').defaultExpr, '5');
+
+  // 2. Real PostgreSQL: historical raw row missing ingested_at AND historical normalized row with blank artist_name
+  const adapter = new PglitePostgresAdapter();
+  await adapter.ping();
+  try {
+    await adapter.exec(`
+      CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+      INSERT INTO schema_migrations (version) VALUES ('001_initial_cf_neon');
+      CREATE TABLE raw_scrobbles (
+        id UUID PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        source_scrobble_id TEXT NOT NULL,
+        raw_payload JSONB NOT NULL,
+        ingested_at TIMESTAMPTZ
+      );
+      CREATE TABLE normalized_scrobbles (
+        id UUID PRIMARY KEY,
+        raw_scrobble_id UUID NOT NULL UNIQUE REFERENCES raw_scrobbles(id) ON DELETE RESTRICT,
+        source_id TEXT NOT NULL,
+        artist_name TEXT NOT NULL,
+        track_name TEXT NOT NULL,
+        listened_at_utc TIMESTAMPTZ NOT NULL,
+        original_timestamp TEXT NOT NULL
+      );
+    `);
+
+    const rawId = uuidv4();
+    const normId = uuidv4();
+    await adapter.query(
+      `INSERT INTO raw_scrobbles (id, source_id, source_scrobble_id, raw_payload, ingested_at)
+       VALUES ($1, 'listenbrainz', 'hist:null-ingested', '{"track_metadata":{"track_name":"T"}}'::jsonb, NULL);`,
+      [rawId]
+    );
+    await adapter.query(
+      `INSERT INTO normalized_scrobbles (id, raw_scrobble_id, source_id, artist_name, track_name, listened_at_utc, original_timestamp)
+       VALUES ($1, $2, 'listenbrainz', '', 'T', '2026-01-01T00:00:00.000Z', '1767225600');`,
+      [normId, rawId]
+    );
+
+    const conn = new DatabaseConnection(
+      () => ({ connectionString: 'postgres://pglite-local/clause1' }),
+      () => adapter
+    );
+    const reconciler = new SchemaReconciler(conn);
+    const applyRes = await reconciler.reconcile({ dryRun: false });
+
+    assert.equal(applyRes.verified, false, 'Invalid historical NULL/blank values must block verification');
+    assert.ok(
+      applyRes.deferredConstraints.some((d) => d.name === 'not_null_raw_scrobbles_received_at'),
+      'Historical row without ingested_at must defer received_at NOT NULL instead of fabricating NOW()'
+    );
+    assert.ok(
+      applyRes.deferredConstraints.some((d) => d.name === 'non_blank_normalized_scrobbles_artist_name'),
+      'Blank historical artist_name must be flagged as deferred constraint'
+    );
+
+    const rawRow = await adapter.query<{ received_at: Date | null }>(
+      `SELECT received_at FROM raw_scrobbles WHERE id = $1;`,
+      [rawId]
+    );
+    assert.equal(rawRow.rows[0]?.received_at, null, 'received_at must remain NULL rather than synthetic NOW()');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('REALPG-006: Clause 2 — app_settings rejects unmapped columns, rejects malformed JSON, parses JSON-string sync_checkpoints, and migrates even when value={}', async () => {
+  // Case A: Unmapped legacy column rejected as conflict_blocker
+  {
+    const adapter = new PglitePostgresAdapter();
+    await adapter.ping();
+    try {
+      await adapter.exec(`
+        CREATE TABLE app_settings (
+          id INTEGER PRIMARY KEY,
+          listenbrainz_username TEXT,
+          custom_unmapped_flag TEXT
+        );
+        INSERT INTO app_settings (id, listenbrainz_username, custom_unmapped_flag)
+        VALUES (1, 'user_one', 'unexpected_value');
+      `);
+      const conn = new DatabaseConnection(
+        () => ({ connectionString: 'postgres://pglite-local/clause2a' }),
+        () => adapter
+      );
+      const reconciler = new SchemaReconciler(conn);
+      const preflight = await reconciler.inspectPreflight();
+      assert.equal(preflight.appSettingsCompatibility.mode, 'conflict_blocker');
+      assert.deepEqual(preflight.appSettingsCompatibility.unmappedLegacyColumns, ['custom_unmapped_flag']);
+      assert.match(preflight.appSettingsCompatibility.conflictReason ?? '', /custom_unmapped_flag/);
+
+      const applyRes = await reconciler.reconcile({ dryRun: false });
+      assert.equal(applyRes.verified, false);
+      assert.ok(applyRes.deferredConstraints.some((d) => d.name === 'app_settings_key_migration'));
+    } finally {
+      await adapter.close();
+    }
+  }
+
+  // Case B: Malformed sync_checkpoints JSON string rejected cleanly
+  {
+    const adapter = new PglitePostgresAdapter();
+    await adapter.ping();
+    try {
+      await adapter.exec(`
+        CREATE TABLE app_settings (
+          id INTEGER PRIMARY KEY,
+          listenbrainz_username TEXT,
+          sync_checkpoints TEXT
+        );
+        INSERT INTO app_settings (id, listenbrainz_username, sync_checkpoints)
+        VALUES (1, 'user_bad_json', '{not-valid-json');
+      `);
+      const conn = new DatabaseConnection(
+        () => ({ connectionString: 'postgres://pglite-local/clause2b' }),
+        () => adapter
+      );
+      const preflight = await new SchemaReconciler(conn).inspectPreflight();
+      assert.equal(preflight.appSettingsCompatibility.mode, 'conflict_blocker');
+      assert.match(preflight.appSettingsCompatibility.conflictReason ?? '', /malformed JSON/i);
+    } finally {
+      await adapter.close();
+    }
+  }
+
+  // Case C: value already '{}' + key='app_preferences' + sync_checkpoints as JSON string STILL migrates legacy config and preserves all legacy columns/values
+  {
+    const adapter = new PglitePostgresAdapter();
+    await adapter.ping();
+    try {
+      await adapter.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        INSERT INTO schema_migrations (version) VALUES ('001_initial_cf_neon');
+        CREATE TABLE app_settings (
+          id INTEGER PRIMARY KEY,
+          key TEXT,
+          value JSONB NOT NULL DEFAULT '{}'::jsonb,
+          listenbrainz_username TEXT NOT NULL,
+          last_sync_at TIMESTAMPTZ,
+          auto_enrich_on_sync BOOLEAN NOT NULL DEFAULT FALSE,
+          sync_checkpoints TEXT,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        INSERT INTO app_settings (
+          id, key, value, listenbrainz_username, last_sync_at, auto_enrich_on_sync, sync_checkpoints
+        ) VALUES (
+          1,
+          'app_preferences',
+          '{}'::jsonb,
+          'legacy_json_user',
+          '2026-01-14T12:00:00.000Z',
+          TRUE,
+          '{"listenbrainz":{"newestTs":1700001000}}'
+        );
+      `);
+      const conn = new DatabaseConnection(
+        () => ({ connectionString: 'postgres://pglite-local/clause2c' }),
+        () => adapter
+      );
+      const reconciler = new SchemaReconciler(conn);
+      const preflightBefore = await reconciler.inspectPreflight();
+      assert.equal(preflightBefore.appSettingsCompatibility.mode, 'single_legacy_mappable');
+
+      const applyRes = await reconciler.reconcile({ dryRun: false });
+      assert.equal(applyRes.verified, true);
+
+      // Verify legacy columns and source values are intact AND value JSONB received parsed configuration
+      const rowRes = await adapter.query<{
+        id: number;
+        key: string;
+        listenbrainz_username: string;
+        auto_enrich_on_sync: boolean;
+        sync_checkpoints: string;
+        value: {
+          listenbrainzUsername: string;
+          lastSyncAt: string | null;
+          autoEnrichOnSync: boolean;
+          syncCheckpoints: Record<string, { newestTs?: number }>;
+        };
+      }>(
+        `SELECT id, key, listenbrainz_username, auto_enrich_on_sync, sync_checkpoints, value FROM app_settings;`
+      );
+      assert.equal(rowRes.rows.length, 1);
+      assert.equal(rowRes.rows[0].key, 'app_preferences');
+      assert.equal(rowRes.rows[0].listenbrainz_username, 'legacy_json_user');
+      assert.equal(rowRes.rows[0].auto_enrich_on_sync, true);
+      assert.equal(rowRes.rows[0].sync_checkpoints, '{"listenbrainz":{"newestTs":1700001000}}');
+      assert.equal(rowRes.rows[0].value.listenbrainzUsername, 'legacy_json_user');
+      assert.equal(rowRes.rows[0].value.autoEnrichOnSync, true);
+      assert.equal(rowRes.rows[0].value.lastSyncAt, '2026-01-14T12:00:00.000Z');
+      assert.equal(rowRes.rows[0].value.syncCheckpoints.listenbrainz?.newestTs, 1700001000);
+
+      const appRepo = new ApplicationRepository();
+      const settings = await appRepo.getSettings(conn);
+      assert.equal(settings.listenbrainzUsername, 'legacy_json_user');
+      assert.equal(settings.autoEnrichOnSync, true);
+      assert.deepEqual(settings.syncCheckpoints, { listenbrainz: { newestTs: 1700001000 } });
+    } finally {
+      await adapter.close();
+    }
+  }
+});
+
+test('REALPG-007: Clause 3 — CLI rejects invalid flag combinations, --recover-raw emits explicit diagnostics on failure, and dry-run performs zero DB mutations with separated phase statuses', async () => {
+  // 1. Invalid CLI flag combination rejections
+  const invalidFlagCases: string[][] = [
+    ['--status', '--recover-raw'],
+    ['--reconcile', '--recover-raw'],
+    ['--dry-run', '--apply'],
+    ['--reconcile', '--dry-run', '--execute'],
+    ['--status', '--dry-run'],
+    ['--inspect', '--apply'],
+    ['--dry-run'],
+    ['--recover-raw', '--bogus-flag'],
+  ];
+  for (const argv of invalidFlagCases) {
+    const parsed = parseMigrateCliArgs(argv);
+    assert.equal(parsed.ok, false, `Expected CLI args [${argv.join(' ')}] to be rejected`);
+  }
+
+  const validFlagCases: string[][] = [
+    ['--recover-raw'],
+    ['--recover-raw', '--dry-run'],
+    ['--recover-raw', '--apply'],
+    ['--reconcile', '--dry-run'],
+    ['--status'],
+    ['--inspect'],
+  ];
+  for (const argv of validFlagCases) {
+    const parsed = parseMigrateCliArgs(argv);
+    assert.equal(parsed.ok, true, `Expected CLI args [${argv.join(' ')}] to be accepted`);
+  }
+
+  // 2. Real CLI execution of migrate.ts --recover-raw emits explicit diagnostic on BOTH stdout and stderr
+  const cliMissingDb = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'src/server/db/scripts/migrate.ts', '--recover-raw'],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: '' },
+      encoding: 'utf-8',
+    }
+  );
+  assert.notEqual(cliMissingDb.status, 0);
+  assert.match(cliMissingDb.stderr, /DATABASE_URL is not configured/i);
+  const parsedStdout = JSON.parse(cliMissingDb.stdout);
+  assert.equal(parsedStdout.databaseMutated, false);
+  assert.equal(parsedStdout.prerequisiteCheck.status, 'failed');
+  assert.equal(parsedStdout.simulation.status, 'not_run');
+  assert.equal(parsedStdout.execution.status, 'not_run');
+  assert.match(parsedStdout.failureReason, /DATABASE_URL is not configured/i);
+
+  const cliConflictFlags = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'src/server/db/scripts/migrate.ts', '--recover-raw', '--dry-run', '--apply'],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: '' },
+      encoding: 'utf-8',
+    }
+  );
+  assert.notEqual(cliConflictFlags.status, 0);
+  assert.match(cliConflictFlags.stderr, /Conflicting execution flags/i);
+  const parsedFlagStdout = JSON.parse(cliConflictFlags.stdout);
+  assert.equal(parsedFlagStdout.status, 'failed');
+  assert.equal(parsedFlagStdout.databaseMutated, false);
+  assert.match(parsedFlagStdout.failureReason, /--dry-run cannot be combined with --apply/i);
+
+  // 3. Separated phase statuses & strict zero-mutation guarantee in dry-run vs live execution on real PostgreSQL
+  const { adapter, conn } = await seedCodespacesNeonStateInRealPostgres();
+  try {
+    const reconciler = new SchemaReconciler(conn);
+    const recApply = await reconciler.reconcile({ dryRun: false });
+    assert.equal(recApply.verified, true);
+
+    const recovery = new RawRecoveryService(conn);
+    const dryRes = await recovery.recoverUnmatchedRawScrobbles({ dryRun: true });
+    assert.equal(dryRes.mode, 'dry_run_simulation');
+    assert.equal(dryRes.databaseMutated, false);
+    assert.equal(dryRes.prerequisiteCheck.status, 'passed');
+    assert.equal(dryRes.prerequisiteCheck.passed, true);
+    assert.equal(dryRes.simulation.status, 'completed_rolled_back');
+    assert.equal(dryRes.simulation.executed, true);
+    assert.equal(dryRes.simulation.rolledBack, true);
+    assert.equal(dryRes.simulation.wouldRecoverCount, 40);
+    assert.equal(dryRes.simulation.wouldFailCount, 2);
+    assert.equal(dryRes.execution.status, 'not_run');
+    assert.equal(dryRes.execution.executed, false);
+    assert.equal(dryRes.execution.committed, false);
+
+    // Verify 0 DB mutations persisted after dry-run (including raw processing_status / normalization_attempts / artists)
+    const afterDryNorm = await adapter.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM normalized_scrobbles;`
+    );
+    const afterDryAttempts = await adapter.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE normalization_attempts > 0;`
+    );
+    const afterDryArtists = await adapter.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM artists;`
+    );
+    assert.equal(Number(afterDryNorm.rows[0]?.c ?? 0), 3824);
+    assert.equal(Number(afterDryAttempts.rows[0]?.c ?? 0), 0);
+    assert.equal(Number(afterDryArtists.rows[0]?.c ?? 0), 0);
+
+    const liveRes = await recovery.recoverUnmatchedRawScrobbles({ dryRun: false });
+    assert.equal(liveRes.mode, 'live_execution');
+    assert.equal(liveRes.databaseMutated, true);
+    assert.equal(liveRes.prerequisiteCheck.status, 'passed');
+    assert.equal(liveRes.simulation.status, 'not_run');
+    assert.equal(liveRes.simulation.executed, false);
+    assert.equal(liveRes.execution.status, 'committed');
+    assert.equal(liveRes.execution.executed, true);
+    assert.equal(liveRes.execution.committed, true);
+    assert.equal(liveRes.execution.recoveredCount, 40);
+    assert.equal(liveRes.execution.failedCount, 2);
   } finally {
     await adapter.close();
   }

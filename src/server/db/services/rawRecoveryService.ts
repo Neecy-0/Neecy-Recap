@@ -7,8 +7,35 @@ import {
   type NormalizationOverrideHint,
 } from './normalizationService.ts';
 
+export interface RecoveryPrerequisiteCheckStatus {
+  status: 'passed' | 'failed';
+  passed: boolean;
+  missing: string[];
+}
+
+export interface RecoverySimulationStatus {
+  status: 'not_run' | 'completed_rolled_back' | 'failed';
+  executed: boolean;
+  rolledBack: boolean;
+  wouldRecoverCount: number;
+  wouldFailCount: number;
+}
+
+export interface RecoveryExecutionStatus {
+  status: 'not_run' | 'committed' | 'failed';
+  executed: boolean;
+  committed: boolean;
+  recoveredCount: number;
+  failedCount: number;
+}
+
 export interface UnmatchedRawRecoveryResult {
   dryRun: boolean;
+  mode: 'dry_run_simulation' | 'live_execution';
+  databaseMutated: boolean;
+  prerequisiteCheck: RecoveryPrerequisiteCheckStatus;
+  simulation: RecoverySimulationStatus;
+  execution: RecoveryExecutionStatus;
   inspectedCount: number;
   attemptedCount: number;
   recoveredCount: number;
@@ -467,8 +494,47 @@ export class RawRecoveryService {
       });
     }
 
+    const databaseMutated = !dryRun && (recoveredCount > 0 || failedCount > 0);
+
     return {
       dryRun,
+      mode: dryRun ? 'dry_run_simulation' : 'live_execution',
+      databaseMutated,
+      prerequisiteCheck: {
+        status: 'passed',
+        passed: true,
+        missing: [],
+      },
+      simulation: dryRun
+        ? {
+            status: 'completed_rolled_back',
+            executed: true,
+            rolledBack: true,
+            wouldRecoverCount: recoveredCount,
+            wouldFailCount: failedCount,
+          }
+        : {
+            status: 'not_run',
+            executed: false,
+            rolledBack: false,
+            wouldRecoverCount: 0,
+            wouldFailCount: 0,
+          },
+      execution: dryRun
+        ? {
+            status: 'not_run',
+            executed: false,
+            committed: false,
+            recoveredCount: 0,
+            failedCount: 0,
+          }
+        : {
+            status: 'committed',
+            executed: true,
+            committed: true,
+            recoveredCount,
+            failedCount,
+          },
       inspectedCount,
       attemptedCount: inspectedCount,
       recoveredCount,

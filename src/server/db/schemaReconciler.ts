@@ -23,6 +23,8 @@ interface TargetColumnSpec {
   addClause: string;
   /** If true, added nullable first and promoted only after backfill confirms 0 NULLs */
   deferNotNullUntilBackfilled?: boolean;
+  /** If true, blank ('') historical string values are rejected as blockers/deferred constraints */
+  rejectBlankHistorical?: boolean;
 }
 
 interface TargetTableSpec {
@@ -61,7 +63,8 @@ const col = (
   targetType: string,
   nullable = true,
   defaultExpr: string | null = null,
-  deferNotNullUntilBackfilled = false
+  deferNotNullUntilBackfilled = false,
+  rejectBlankHistorical = false
 ): TargetColumnSpec => {
   const defPart = defaultExpr ? ` DEFAULT ${defaultExpr}` : '';
   const nullPart = !nullable && !deferNotNullUntilBackfilled ? ' NOT NULL' : '';
@@ -71,6 +74,7 @@ const col = (
     nullable,
     defaultExpr,
     deferNotNullUntilBackfilled,
+    rejectBlankHistorical,
     nullableAddClause: `${name} ${targetType}`,
     addClause: `${name} ${targetType}${defPart}${nullPart}`,
   };
@@ -89,8 +93,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('name', 'TEXT', false, "''"),
-      col('normalized_name', 'TEXT', false, "''"),
+      col('name', 'TEXT', false, null, false, true),
+      col('normalized_name', 'TEXT', false, null, false, true),
       col('iso_code', 'TEXT', true),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
@@ -108,8 +112,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('name', 'TEXT', false, "''"),
-      col('normalized_name', 'TEXT', false, "''"),
+      col('name', 'TEXT', false, null, false, true),
+      col('normalized_name', 'TEXT', false, null, false, true),
       col('is_main_genre', 'BOOLEAN', false, 'FALSE'),
       col('parent_genre_id', 'UUID', true),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
@@ -141,8 +145,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('canonical_name', 'TEXT', false, "''"),
-      col('normalized_name', 'TEXT', false, "''"),
+      col('canonical_name', 'TEXT', false, null, false, true),
+      col('normalized_name', 'TEXT', false, null, false, true),
       col('disambiguation', 'TEXT', true),
       col('metadata_status', 'TEXT', false, "'Pending'"),
       col('area_id', 'UUID', true),
@@ -182,8 +186,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('title', 'TEXT', false, "''"),
-      col('normalized_title', 'TEXT', false, "''"),
+      col('title', 'TEXT', false, null, false, true),
+      col('normalized_title', 'TEXT', false, null, false, true),
       col('artist_id', 'UUID', true),
       col('metadata_status', 'TEXT', false, "'Pending'"),
       col('release_year', 'INTEGER', true),
@@ -213,8 +217,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('title', 'TEXT', false, "''"),
-      col('normalized_title', 'TEXT', false, "''"),
+      col('title', 'TEXT', false, null, false, true),
+      col('normalized_title', 'TEXT', false, null, false, true),
       col('artist_id', 'UUID', true),
       col('album_id', 'UUID', true),
       col('metadata_status', 'TEXT', false, "'Pending'"),
@@ -240,9 +244,9 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('provider', 'TEXT', false, "'musicbrainz'"),
-      col('entity_type', 'TEXT', false, "'artist'"),
-      col('external_id', 'TEXT', false, "''"),
+      col('provider', 'TEXT', false, null, false, true),
+      col('entity_type', 'TEXT', false, null, false, true),
+      col('external_id', 'TEXT', false, null, false, true),
       col('entity_uuid', 'UUID', false),
       col('is_primary', 'BOOLEAN', false, 'TRUE'),
       col('confidence', 'NUMERIC(4, 3)', false, '1.000'),
@@ -289,8 +293,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('source_id', 'TEXT', false, "'listenbrainz'"),
-      col('batch_type', 'TEXT', false, "'manual'"),
+      col('source_id', 'TEXT', false, null, false, true),
+      col('batch_type', 'TEXT', false, null, false, true),
       col('source_label', 'TEXT', true),
       col('status', 'TEXT', false, "'running'"),
       col('submitted_count', 'INTEGER', false, '0'),
@@ -323,10 +327,10 @@ export const TARGET_TABLES: TargetTableSpec[] = [
     columns: [
       col('id', 'UUID', false),
       col('ingestion_batch_id', 'UUID', true),
-      col('source_id', 'TEXT', false, "'listenbrainz'"),
+      col('source_id', 'TEXT', false, null, false, true),
       col('source_event_id', 'TEXT', true),
       col('payload_hash', 'VARCHAR(64)', false, null, true),
-      col('raw_payload', 'JSONB', false, "'{}'::jsonb"),
+      col('raw_payload', 'JSONB', false, null),
       col('received_at', 'TIMESTAMPTZ', false, 'NOW()', true),
       col('listened_at_hint', 'TIMESTAMPTZ', true),
       col('processing_status', 'TEXT', false, "'Unprocessed'", true),
@@ -371,15 +375,15 @@ export const TARGET_TABLES: TargetTableSpec[] = [
     columns: [
       col('id', 'UUID', false),
       col('raw_scrobble_id', 'UUID', false, null, true),
-      col('source_id', 'TEXT', false, "'listenbrainz'"),
+      col('source_id', 'TEXT', false, null, false, true),
       col('artist_id', 'UUID', true),
       col('album_id', 'UUID', true),
       col('track_id', 'UUID', true),
-      col('artist_name', 'TEXT', false, "''"),
+      col('artist_name', 'TEXT', false, null, false, true),
       col('album_name', 'TEXT', true),
-      col('track_name', 'TEXT', false, "''"),
-      col('listened_at_utc', 'TIMESTAMPTZ', false, 'NOW()'),
-      col('original_timestamp', 'TEXT', false, "''"),
+      col('track_name', 'TEXT', false, null, false, true),
+      col('listened_at_utc', 'TIMESTAMPTZ', false, null),
+      col('original_timestamp', 'TEXT', false, null, false, true),
       col('normalized_at', 'TIMESTAMPTZ', false, 'NOW()'),
       col('normalization_version', 'TEXT', false, "'norm-v1'"),
       col('processing_status', 'TEXT', false, "'Normalized'"),
@@ -415,9 +419,9 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('entity_type', 'TEXT', false),
+      col('entity_type', 'TEXT', false, null, false, true),
       col('entity_id', 'UUID', false),
-      col('active_provider', 'TEXT', false),
+      col('active_provider', 'TEXT', false, null, false, true),
       col('priority_score', 'INTEGER', false, '100'),
       col('attributes', 'JSONB', false, "'{}'::jsonb"),
       col('metadata_status', 'TEXT', false, "'Available'"),
@@ -445,14 +449,14 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('entity_type', 'TEXT', false),
+      col('entity_type', 'TEXT', false, null, false, true),
       col('entity_id', 'UUID', false),
-      col('provider', 'TEXT', false),
+      col('provider', 'TEXT', false, null, false, true),
       col('external_id', 'TEXT', true),
       col('priority', 'INTEGER', false, '100'),
       col('retrieved_at', 'TIMESTAMPTZ', false, 'NOW()'),
-      col('metadata_version', 'TEXT', false, "'1'"),
-      col('enrichment_status', 'TEXT', false, "'Pending'"),
+      col('metadata_version', 'TEXT', false, null, false, true),
+      col('enrichment_status', 'TEXT', false, null, false, true),
       col('source_payload', 'JSONB', true),
       col('raw_payload_ref', 'TEXT', true),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
@@ -474,11 +478,11 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('entity_type', 'TEXT', false),
+      col('entity_type', 'TEXT', false, null, false, true),
       col('entity_id', 'UUID', false),
-      col('provider', 'TEXT', false),
+      col('provider', 'TEXT', false, null, false, true),
       col('external_id', 'TEXT', true),
-      col('outcome', 'TEXT', false),
+      col('outcome', 'TEXT', false, null, false, true),
       col('details', 'JSONB', false, "'{}'::jsonb"),
       col('refreshed_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
@@ -499,8 +503,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('provider', 'TEXT', false),
-      col('account_key', 'TEXT', false),
+      col('provider', 'TEXT', false, null, false, true),
+      col('account_key', 'TEXT', false, null, false, true),
       col('newest_ts', 'BIGINT', true),
       col('oldest_ts', 'BIGINT', true),
       col('history_exhausted', 'BOOLEAN', false, 'FALSE'),
@@ -531,14 +535,14 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('job_type', 'TEXT', false, "'listenbrainz_sync'"),
-      col('status', 'TEXT', false, "'queued'"),
+      col('job_type', 'TEXT', false, null, false, true),
+      col('status', 'TEXT', false, null, false, true),
       col('progress', 'INTEGER', false, '0'),
       col('processed_count', 'INTEGER', false, '0'),
       col('inserted_count', 'INTEGER', false, '0'),
       col('duplicate_count', 'INTEGER', false, '0'),
       col('error_count', 'INTEGER', false, '0'),
-      col('message', 'TEXT', false, "''"),
+      col('message', 'TEXT', false, null),
       col('worker_id', 'TEXT', true),
       col('locked_at', 'TIMESTAMPTZ', true),
       col('lease_expires_at', 'TIMESTAMPTZ', true),
@@ -573,9 +577,9 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('entity_type', 'TEXT', false),
+      col('entity_type', 'TEXT', false, null, false, true),
       col('entity_id', 'UUID', false),
-      col('target_provider', 'TEXT', false),
+      col('target_provider', 'TEXT', false, null, false, true),
       col('status', 'TEXT', false, "'queued'"),
       col('priority', 'INTEGER', false, '100'),
       col('attempts', 'INTEGER', false, '0'),
@@ -609,7 +613,7 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       col('enrichment_job_id', 'UUID', false),
       col('attempt_number', 'INTEGER', false),
       col('worker_id', 'TEXT', true),
-      col('status', 'TEXT', false),
+      col('status', 'TEXT', false, null, false, true),
       col('provider_response', 'JSONB', true),
       col('error_details', 'JSONB', true),
       col('started_at', 'TIMESTAMPTZ', false, 'NOW()'),
@@ -625,8 +629,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );`,
     columns: [
-      col('key', 'TEXT', false),
-      col('value', 'JSONB', false, "'{}'::jsonb"),
+      col('key', 'TEXT', false, null, false, true),
+      col('value', 'JSONB', false, null),
       col('updated_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
   },
@@ -645,9 +649,9 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('name', 'TEXT', false, "''"),
+      col('name', 'TEXT', false, null, false, true),
       col('version', 'INTEGER', false, '1'),
-      col('canvas', 'JSONB', false, "'{}'::jsonb"),
+      col('canvas', 'JSONB', false, null),
       col('blocks', 'JSONB', false, "'[]'::jsonb"),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
       col('updated_at', 'TIMESTAMPTZ', false, 'NOW()'),
@@ -671,9 +675,9 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       col('id', 'UUID', false),
       col('workspace_id', 'UUID', false),
       col('version', 'INTEGER', false),
-      col('name', 'TEXT', false, "''"),
-      col('canvas', 'JSONB', false, "'{}'::jsonb"),
-      col('blocks', 'JSONB', false, "'[]'::jsonb"),
+      col('name', 'TEXT', false, null, false, true),
+      col('canvas', 'JSONB', false, null),
+      col('blocks', 'JSONB', false, null),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
   },
@@ -695,13 +699,13 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('report_type', 'TEXT', false),
+      col('report_type', 'TEXT', false, null, false, true),
       col('year', 'INTEGER', false),
       col('week', 'INTEGER', false, '0'),
       col('month', 'INTEGER', false, '0'),
       col('timezone', 'TEXT', false, "'Asia/Makassar'"),
       col('latest_version', 'INTEGER', false, '1'),
-      col('document', 'JSONB', false, "'{}'::jsonb"),
+      col('document', 'JSONB', false, null),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
       col('updated_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
@@ -722,8 +726,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       col('id', 'UUID', false),
       col('booklet_id', 'UUID', false),
       col('version', 'INTEGER', false),
-      col('document', 'JSONB', false, "'{}'::jsonb"),
-      col('generated_at_utc', 'TIMESTAMPTZ', false, 'NOW()'),
+      col('document', 'JSONB', false, null),
+      col('generated_at_utc', 'TIMESTAMPTZ', false, null),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
   },
@@ -747,12 +751,12 @@ export const TARGET_TABLES: TargetTableSpec[] = [
     columns: [
       col('id', 'UUID', false),
       col('provider', 'TEXT', false, "'cloudflare_r2'"),
-      col('bucket', 'TEXT', false),
-      col('object_key', 'TEXT', false),
-      col('content_type', 'TEXT', false),
-      col('file_size', 'BIGINT', false, '0'),
-      col('checksum_sha256', 'VARCHAR(64)', false),
-      col('asset_role', 'TEXT', false),
+      col('bucket', 'TEXT', false, null, false, true),
+      col('object_key', 'TEXT', false, null, false, true),
+      col('content_type', 'TEXT', false, null, false, true),
+      col('file_size', 'BIGINT', false, null),
+      col('checksum_sha256', 'VARCHAR(64)', false, null, false, true),
+      col('asset_role', 'TEXT', false, null, false, true),
       col('metadata', 'JSONB', false, "'{}'::jsonb"),
       col('is_deleted_soft', 'BOOLEAN', false, 'FALSE'),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
@@ -774,9 +778,9 @@ export const TARGET_TABLES: TargetTableSpec[] = [
     columns: [
       col('id', 'UUID', false),
       col('storage_object_id', 'UUID', false),
-      col('entity_type', 'TEXT', false),
+      col('entity_type', 'TEXT', false, null, false, true),
       col('entity_id', 'UUID', false),
-      col('asset_role', 'TEXT', false),
+      col('asset_role', 'TEXT', false, null, false, true),
       col('is_primary', 'BOOLEAN', false, 'TRUE'),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
@@ -795,8 +799,8 @@ export const TARGET_TABLES: TargetTableSpec[] = [
       );`,
     columns: [
       col('id', 'UUID', false),
-      col('source_key', 'TEXT', false),
-      col('status', 'TEXT', false),
+      col('source_key', 'TEXT', false, null, false, true),
+      col('status', 'TEXT', false, null, false, true),
       col('report', 'JSONB', false, "'{}'::jsonb"),
       col('errors', 'JSONB', false, "'[]'::jsonb"),
       col('started_at', 'TIMESTAMPTZ', false, 'NOW()'),
@@ -818,10 +822,10 @@ export const TARGET_TABLES: TargetTableSpec[] = [
     columns: [
       col('id', 'UUID', false),
       col('run_id', 'UUID', false),
-      col('domain', 'TEXT', false),
-      col('legacy_id', 'TEXT', false),
-      col('reason', 'TEXT', false),
-      col('payload', 'JSONB', false),
+      col('domain', 'TEXT', false, null, false, true),
+      col('legacy_id', 'TEXT', false, null, false, true),
+      col('reason', 'TEXT', false, null, false, true),
+      col('payload', 'JSONB', false, null),
       col('created_at', 'TIMESTAMPTZ', false, 'NOW()'),
     ],
   },
@@ -1000,6 +1004,109 @@ const APP_SETTINGS_KNOWN_LEGACY_COLS = [
   'sync_checkpoints',
 ] as const;
 
+const APP_SETTINGS_MAPPED_OR_ALLOWED_COLS = new Set<string>([
+  'key',
+  'value',
+  'updated_at',
+  'id',
+  'created_at',
+  ...APP_SETTINGS_KNOWN_LEGACY_COLS,
+]);
+
+function parseLegacySyncCheckpoints(
+  raw: unknown
+): { ok: true; value: Record<string, unknown> } | { ok: false; reason: string } {
+  if (raw === null || raw === undefined) {
+    return { ok: true, value: {} };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { ok: true, value: {} };
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {
+          ok: false,
+          reason: 'app_settings.sync_checkpoints JSON string must parse to a JSON object.',
+        };
+      }
+      return { ok: true, value: parsed as Record<string, unknown> };
+    } catch {
+      return {
+        ok: false,
+        reason: 'app_settings.sync_checkpoints contains malformed JSON string.',
+      };
+    }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return { ok: true, value: raw as Record<string, unknown> };
+  }
+  return {
+    ok: false,
+    reason: 'app_settings.sync_checkpoints has unsupported non-object value.',
+  };
+}
+
+function rowNeedsLegacyPrefsMigration(
+  row: Record<string, unknown>,
+  hasValueColumn: boolean,
+  parsedCheckpoints: Record<string, unknown>
+): boolean {
+  const rawVal = hasValueColumn ? row.value : undefined;
+  if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) {
+    return true;
+  }
+  const v = rawVal as Record<string, unknown>;
+  const hasLegacyUsername =
+    typeof row.listenbrainz_username === 'string' && row.listenbrainz_username.trim().length > 0;
+  const hasLegacyLastSync =
+    row.last_sync_at !== null &&
+    row.last_sync_at !== undefined &&
+    String(row.last_sync_at).trim() !== '';
+  const hasLegacyAutoEnrich = row.auto_enrich_on_sync === true;
+  const hasLegacyCheckpoints = Object.keys(parsedCheckpoints).length > 0;
+  const hasAnyLegacyValue =
+    hasLegacyUsername || hasLegacyLastSync || hasLegacyAutoEnrich || hasLegacyCheckpoints;
+
+  if (Object.keys(v).length === 0) {
+    return true;
+  }
+  if (!hasAnyLegacyValue) {
+    return false;
+  }
+
+  const valMissingUsername =
+    hasLegacyUsername &&
+    (typeof v.listenbrainzUsername !== 'string' || v.listenbrainzUsername.trim().length === 0);
+  const valMissingLastSync =
+    hasLegacyLastSync && (v.lastSyncAt === null || v.lastSyncAt === undefined || v.lastSyncAt === '');
+  const valMissingAutoEnrich = hasLegacyAutoEnrich && typeof v.autoEnrichOnSync !== 'boolean';
+  const valDefaultFalseWhileEmpty =
+    hasLegacyAutoEnrich &&
+    v.autoEnrichOnSync === false &&
+    (typeof v.listenbrainzUsername !== 'string' || v.listenbrainzUsername.trim().length === 0) &&
+    (v.lastSyncAt === null || v.lastSyncAt === undefined || v.lastSyncAt === '') &&
+    (!v.syncCheckpoints ||
+      typeof v.syncCheckpoints !== 'object' ||
+      Object.keys(v.syncCheckpoints as Record<string, unknown>).length === 0);
+  const valMissingCheckpoints =
+    hasLegacyCheckpoints &&
+    (!v.syncCheckpoints ||
+      typeof v.syncCheckpoints !== 'object' ||
+      Array.isArray(v.syncCheckpoints) ||
+      Object.keys(v.syncCheckpoints as Record<string, unknown>).length === 0);
+
+  return (
+    valMissingUsername ||
+    valMissingLastSync ||
+    valMissingAutoEnrich ||
+    valDefaultFalseWhileEmpty ||
+    valMissingCheckpoints
+  );
+}
+
 export class SchemaReconciler {
   private readonly txManager: TransactionManager;
   private readonly migrationManager: MigrationManager;
@@ -1031,6 +1138,7 @@ export class SchemaReconciler {
         hasPrimaryKey: false,
         canMapDeterministically: true,
         targetKey: null,
+        unmappedLegacyColumns: [],
         conflictReason: null,
       };
     }
@@ -1042,6 +1150,9 @@ export class SchemaReconciler {
     const hasUpdatedAtColumn = colMap.has('updated_at');
     const targetColSet = new Set(['key', 'value', 'updated_at']);
     const legacyColumns = presentColumns.filter((c) => !targetColSet.has(c));
+    const unmappedLegacyColumns = presentColumns.filter(
+      (c) => !APP_SETTINGS_MAPPED_OR_ALLOWED_COLS.has(c)
+    );
     const hasRecognizableLegacySettingsCols = APP_SETTINGS_KNOWN_LEGACY_COLS.some((c) =>
       colMap.has(c)
     );
@@ -1068,6 +1179,27 @@ export class SchemaReconciler {
     );
     const rowCount = Number(countRes.rows[0]?.c ?? 0);
 
+    if (unmappedLegacyColumns.length > 0) {
+      return {
+        tableExists: true,
+        mode: 'conflict_blocker',
+        rowCount,
+        presentColumns,
+        legacyColumns,
+        hasKeyColumn,
+        hasValueColumn,
+        hasUpdatedAtColumn,
+        nullKeyCount: hasKeyColumn ? 0 : rowCount,
+        duplicateKeyCount: 0,
+        hasUniqueKeyIndex,
+        hasPrimaryKey,
+        canMapDeterministically: false,
+        targetKey: null,
+        unmappedLegacyColumns,
+        conflictReason: `app_settings contains unmapped legacy column(s) without an explicit mapping rule: ${unmappedLegacyColumns.join(', ')}.`,
+      };
+    }
+
     if (rowCount === 0) {
       return {
         tableExists: true,
@@ -1084,8 +1216,39 @@ export class SchemaReconciler {
         hasPrimaryKey,
         canMapDeterministically: true,
         targetKey: null,
+        unmappedLegacyColumns: [],
         conflictReason: null,
       };
+    }
+
+    // Validate sync_checkpoints JSON syntax when column exists on non-empty table
+    if (colMap.has('sync_checkpoints')) {
+      const cpRes = await queryable.query<{ sync_checkpoints: unknown }>(
+        `SELECT sync_checkpoints FROM app_settings;`
+      );
+      for (const cpRow of cpRes.rows) {
+        const parsedCp = parseLegacySyncCheckpoints(cpRow.sync_checkpoints);
+        if (!parsedCp.ok) {
+          return {
+            tableExists: true,
+            mode: 'conflict_blocker',
+            rowCount,
+            presentColumns,
+            legacyColumns,
+            hasKeyColumn,
+            hasValueColumn,
+            hasUpdatedAtColumn,
+            nullKeyCount: hasKeyColumn ? 0 : rowCount,
+            duplicateKeyCount: 0,
+            hasUniqueKeyIndex,
+            hasPrimaryKey,
+            canMapDeterministically: false,
+            targetKey: null,
+            unmappedLegacyColumns: [],
+            conflictReason: parsedCp.reason,
+          };
+        }
+      }
     }
 
     if (!hasKeyColumn) {
@@ -1105,6 +1268,7 @@ export class SchemaReconciler {
           hasPrimaryKey,
           canMapDeterministically: true,
           targetKey: 'app_preferences',
+          unmappedLegacyColumns: [],
           conflictReason: null,
         };
       }
@@ -1129,6 +1293,7 @@ export class SchemaReconciler {
         hasPrimaryKey,
         canMapDeterministically: false,
         targetKey: null,
+        unmappedLegacyColumns: [],
         conflictReason: reason,
       };
     }
@@ -1172,6 +1337,7 @@ export class SchemaReconciler {
         hasPrimaryKey,
         canMapDeterministically: false,
         targetKey: null,
+        unmappedLegacyColumns: [],
         conflictReason: `app_settings has ${duplicateKeyCount} duplicate non-null key group(s); refusing to delete or merge rows automatically.`,
       };
     }
@@ -1193,6 +1359,7 @@ export class SchemaReconciler {
           hasPrimaryKey,
           canMapDeterministically: true,
           targetKey: 'app_preferences',
+          unmappedLegacyColumns: [],
           conflictReason: null,
         };
       }
@@ -1218,8 +1385,92 @@ export class SchemaReconciler {
         hasPrimaryKey,
         canMapDeterministically: false,
         targetKey: null,
+        unmappedLegacyColumns: [],
         conflictReason: reason,
       };
+    }
+
+    // Even when key column is present and non-null (or already set to 'app_preferences'),
+    // check whether legacy configuration columns still have data awaiting migration into value JSONB
+    // (including when value is '{}' or partially populated).
+    if (hasRecognizableLegacySettingsCols) {
+      const selectable = ['key', ...(hasValueColumn ? ['value'] : []), ...APP_SETTINGS_KNOWN_LEGACY_COLS]
+        .filter((c, i, arr) => colMap.has(c) && arr.indexOf(c) === i);
+      const rowsRes = await queryable.query<Record<string, unknown>>(
+        `SELECT ${selectable.join(', ')} FROM app_settings;`
+      );
+      const rowsNeedingMigration: Record<string, unknown>[] = [];
+      for (const r of rowsRes.rows) {
+        const parsedCp = parseLegacySyncCheckpoints(r.sync_checkpoints);
+        if (!parsedCp.ok) {
+          return {
+            tableExists: true,
+            mode: 'conflict_blocker',
+            rowCount,
+            presentColumns,
+            legacyColumns,
+            hasKeyColumn: true,
+            hasValueColumn,
+            hasUpdatedAtColumn,
+            nullKeyCount: 0,
+            duplicateKeyCount: 0,
+            hasUniqueKeyIndex,
+            hasPrimaryKey,
+            canMapDeterministically: false,
+            targetKey: null,
+            unmappedLegacyColumns: [],
+            conflictReason: parsedCp.reason,
+          };
+        }
+        if (rowNeedsLegacyPrefsMigration(r, hasValueColumn, parsedCp.value)) {
+          rowsNeedingMigration.push(r);
+        }
+      }
+
+      if (rowsNeedingMigration.length === 1 && rowsNeedingMigration[0].key === 'app_preferences') {
+        return {
+          tableExists: true,
+          mode: 'single_legacy_mappable',
+          rowCount,
+          presentColumns,
+          legacyColumns,
+          hasKeyColumn: true,
+          hasValueColumn,
+          hasUpdatedAtColumn,
+          nullKeyCount: 0,
+          duplicateKeyCount: 0,
+          hasUniqueKeyIndex,
+          hasPrimaryKey,
+          canMapDeterministically: true,
+          targetKey: 'app_preferences',
+          unmappedLegacyColumns: [],
+          conflictReason: null,
+        };
+      }
+
+      if (rowsNeedingMigration.length > 0) {
+        return {
+          tableExists: true,
+          mode: 'conflict_blocker',
+          rowCount,
+          presentColumns,
+          legacyColumns,
+          hasKeyColumn: true,
+          hasValueColumn,
+          hasUpdatedAtColumn,
+          nullKeyCount: 0,
+          duplicateKeyCount: 0,
+          hasUniqueKeyIndex,
+          hasPrimaryKey,
+          canMapDeterministically: false,
+          targetKey: null,
+          unmappedLegacyColumns: [],
+          conflictReason:
+            rowsNeedingMigration.length > 1
+              ? `app_settings has ${rowsNeedingMigration.length} rows with unmigrated legacy configuration columns; refusing ambiguous multi-row merge.`
+              : `app_settings has unmigrated legacy configuration columns on key='${String(rowsNeedingMigration[0].key)}' instead of 'app_preferences'; refusing implicit overwrite.`,
+        };
+      }
     }
 
     return {
@@ -1237,6 +1488,7 @@ export class SchemaReconciler {
       hasPrimaryKey,
       canMapDeterministically: true,
       targetKey: null,
+      unmappedLegacyColumns: [],
       conflictReason: null,
     };
   }
@@ -1383,6 +1635,7 @@ export class SchemaReconciler {
     let rawMissingSourceEventIdFromLegacyCount = 0;
     let rawMissingPayloadHashCount = 0;
     let rawMissingReceivedAtCount = 0;
+    let receivedAtBackfillableFromIngestedAtCount = 0;
 
     const rawCols = colsByTable.get('raw_scrobbles');
     const normCols = colsByTable.get('normalized_scrobbles');
@@ -1421,8 +1674,20 @@ export class SchemaReconciler {
           `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL;`
         );
         rawMissingReceivedAtCount = Number(res.rows[0]?.c ?? 0);
+        if (rawMissingReceivedAtCount > 0 && rawCols.has('ingested_at')) {
+          const backRes = await queryable.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL AND ingested_at IS NOT NULL;`
+          );
+          receivedAtBackfillableFromIngestedAtCount = Number(backRes.rows[0]?.c ?? 0);
+        }
       } else {
         rawMissingReceivedAtCount = rawScrobblesCount;
+        if (rawMissingReceivedAtCount > 0 && rawCols?.has('ingested_at')) {
+          const backRes = await queryable.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE ingested_at IS NOT NULL;`
+          );
+          receivedAtBackfillableFromIngestedAtCount = Number(backRes.rows[0]?.c ?? 0);
+        }
       }
     }
 
@@ -1658,8 +1923,10 @@ export class SchemaReconciler {
       action: hasImmutableTrigger ? 'none' : 'create',
     });
 
-    // Detect non-nullable target columns on existing tables still marked nullable or containing NULLs
+    // Detect non-nullable target columns on existing tables still marked nullable, containing NULLs,
+    // or containing blank historical strings on required historical text columns.
     const nonNullablePending: string[] = [];
+    const invalidHistoricalColumns: Array<{ colPath: string; count: number }> = [];
     for (const spec of TARGET_TABLES) {
       if (!existingTableSet.has(spec.name)) continue;
       const existingCols = colsByTable.get(spec.name);
@@ -1667,10 +1934,49 @@ export class SchemaReconciler {
       for (const colSpec of spec.columns) {
         if (colSpec.nullable) continue;
         const meta = existingCols.get(colSpec.name);
-        if (meta && meta.is_nullable === 'YES') {
+        if (!meta) continue;
+        if (meta.is_nullable === 'YES') {
           nonNullablePending.push(`${spec.name}.${colSpec.name}`);
         }
+        // Check invalid NULL or blank historical values on existing required columns without synthetic defaults
+        if (spec.name === 'app_settings') continue;
+        if (spec.name === 'raw_scrobbles' && (colSpec.name === 'payload_hash' || colSpec.name === 'received_at' || colSpec.name === 'processing_status')) {
+          continue;
+        }
+        if (spec.name === 'normalized_scrobbles' && colSpec.name === 'raw_scrobble_id') {
+          continue;
+        }
+        if (colSpec.rejectBlankHistorical) {
+          const invalidRes = await queryable.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL OR BTRIM(${colSpec.name}) = '';`
+          );
+          const invalidCnt = Number(invalidRes.rows[0]?.c ?? 0);
+          if (invalidCnt > 0) {
+            invalidHistoricalColumns.push({ colPath: `${spec.name}.${colSpec.name}`, count: invalidCnt });
+          }
+        } else if (!colSpec.defaultExpr) {
+          const nullRes = await queryable.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL;`
+          );
+          const nullCnt = Number(nullRes.rows[0]?.c ?? 0);
+          if (nullCnt > 0) {
+            invalidHistoricalColumns.push({ colPath: `${spec.name}.${colSpec.name}`, count: nullCnt });
+          }
+        }
       }
+    }
+
+    for (const inv of invalidHistoricalColumns) {
+      constraintValidations.push({
+        name: `historical_integrity_${inv.colPath.replace('.', '_')}`,
+        table: inv.colPath.split('.')[0],
+        kind: 'check',
+        alreadyPresent: false,
+        valid: false,
+        violationCount: inv.count,
+        detail: `${inv.colPath} has ${inv.count} NULL or blank historical value(s); refusing synthetic default backfill.`,
+        action: 'deferred_conflict',
+      });
     }
 
     const blockingReasons: string[] = [];
@@ -1688,7 +1994,7 @@ export class SchemaReconciler {
       );
     } else if (appSettingsCompatibility.mode === 'single_legacy_mappable') {
       blockingReasons.push(
-        'app_settings contains legacy unkeyed row awaiting deterministic migration to key=app_preferences.'
+        'app_settings contains legacy configuration awaiting deterministic migration to key=app_preferences.'
       );
     } else if (appSettingsCompatibility.tableExists && !appSettingsCompatibility.hasUniqueKeyIndex) {
       blockingReasons.push('app_settings is missing a PRIMARY KEY or UNIQUE index on (key).');
@@ -1737,7 +2043,7 @@ export class SchemaReconciler {
       },
       backfillPlan: {
         sourceEventIdFromSourceScrobbleId: rawMissingSourceEventIdFromLegacyCount,
-        receivedAtFromIngestedAt: rawMissingReceivedAtCount,
+        receivedAtFromIngestedAt: receivedAtBackfillableFromIngestedAtCount,
         payloadHashToCompute: rawMissingPayloadHashCount,
       },
       readyForOperationalCutover: blockingReasons.length === 0,
@@ -1793,13 +2099,14 @@ export class SchemaReconciler {
     }
 
     if (compat.mode === 'single_legacy_mappable') {
-      // Read the single unkeyed legacy row strictly preserving all legacy columns
-      const selectable = ['listenbrainz_username', 'last_sync_at', 'auto_enrich_on_sync', 'sync_checkpoints', 'value', 'updated_at', 'created_at']
+      // Read the single legacy row strictly preserving all legacy columns, whether key is NULL or already 'app_preferences'
+      const selectable = ['key', 'listenbrainz_username', 'last_sync_at', 'auto_enrich_on_sync', 'sync_checkpoints', 'value', 'updated_at', 'created_at']
         .filter((c) => appCols.has(c));
       const rowRes = await tx.query<Record<string, unknown>>(
         `SELECT ${selectable.length > 0 ? selectable.join(', ') : 'key'}
          FROM app_settings
-         WHERE key IS NULL OR BTRIM(key) = ''
+         WHERE key IS NULL OR BTRIM(key) = '' OR key = 'app_preferences'
+         ORDER BY CASE WHEN key = 'app_preferences' THEN 0 ELSE 1 END ASC
          LIMIT 1;`
       );
       const legacyRow = rowRes.rows[0] ?? {};
@@ -1808,42 +2115,77 @@ export class SchemaReconciler {
           ? (legacyRow.value as Record<string, unknown>)
           : {};
 
-      const mappedPrefs = {
+      const parsedCheckpoints = parseLegacySyncCheckpoints(legacyRow.sync_checkpoints);
+      if (!parsedCheckpoints.ok) {
+        deferredConstraints.push({
+          name: 'app_settings_key_migration',
+          table: 'app_settings',
+          reason: parsedCheckpoints.reason,
+          violationCount: 1,
+        });
+        return { blocked: true };
+      }
+
+      const existingCheckpointsObj =
+        existingValue.syncCheckpoints &&
+        typeof existingValue.syncCheckpoints === 'object' &&
+        !Array.isArray(existingValue.syncCheckpoints)
+          ? (existingValue.syncCheckpoints as Record<string, unknown>)
+          : {};
+
+      const hasLegacyUsername =
+        typeof legacyRow.listenbrainz_username === 'string' &&
+        legacyRow.listenbrainz_username.trim().length > 0;
+      const existingUsername =
+        typeof existingValue.listenbrainzUsername === 'string' &&
+        existingValue.listenbrainzUsername.trim().length > 0
+          ? existingValue.listenbrainzUsername
+          : null;
+
+      const existingLastSync =
+        existingValue.lastSyncAt !== undefined &&
+        existingValue.lastSyncAt !== null &&
+        existingValue.lastSyncAt !== ''
+          ? existingValue.lastSyncAt
+          : null;
+
+      const valueWasEmpty = Object.keys(existingValue).length === 0;
+      const autoEnrichFromValue =
+        typeof existingValue.autoEnrichOnSync === 'boolean' && !valueWasEmpty
+          ? existingValue.autoEnrichOnSync ||
+            (Boolean(legacyRow.auto_enrich_on_sync) &&
+              !existingUsername &&
+              !existingLastSync &&
+              Object.keys(existingCheckpointsObj).length === 0)
+          : Boolean(legacyRow.auto_enrich_on_sync ?? false);
+
+      const mappedPrefs: Record<string, unknown> = {
+        ...existingValue,
         listenbrainzUsername:
-          typeof existingValue.listenbrainzUsername === 'string'
-            ? existingValue.listenbrainzUsername
-            : typeof legacyRow.listenbrainz_username === 'string'
-            ? legacyRow.listenbrainz_username
-            : '',
+          existingUsername ?? (hasLegacyUsername ? (legacyRow.listenbrainz_username as string) : ''),
         lastSyncAt:
-          existingValue.lastSyncAt !== undefined
-            ? existingValue.lastSyncAt
-            : legacyRow.last_sync_at
+          existingLastSync ??
+          (legacyRow.last_sync_at
             ? (() => {
                 const dt = new Date(legacyRow.last_sync_at as string | Date);
                 return Number.isNaN(dt.getTime())
                   ? String(legacyRow.last_sync_at)
                   : dt.toISOString();
               })()
-            : null,
-        autoEnrichOnSync:
-          typeof existingValue.autoEnrichOnSync === 'boolean'
-            ? existingValue.autoEnrichOnSync
-            : Boolean(legacyRow.auto_enrich_on_sync ?? false),
+            : null),
+        autoEnrichOnSync: autoEnrichFromValue,
         syncCheckpoints:
-          existingValue.syncCheckpoints && typeof existingValue.syncCheckpoints === 'object'
-            ? existingValue.syncCheckpoints
-            : legacyRow.sync_checkpoints && typeof legacyRow.sync_checkpoints === 'object'
-            ? legacyRow.sync_checkpoints
-            : {},
+          Object.keys(existingCheckpointsObj).length > 0
+            ? existingCheckpointsObj
+            : parsedCheckpoints.value,
       };
 
       await tx.query(
         `UPDATE app_settings
          SET key = 'app_preferences',
-             value = COALESCE($1::jsonb, '{}'::jsonb),
+             value = $1::jsonb,
              updated_at = COALESCE(updated_at, NOW())
-         WHERE key IS NULL OR BTRIM(key) = '';`,
+         WHERE key IS NULL OR BTRIM(key) = '' OR key = 'app_preferences';`,
         [JSON.stringify(mappedPrefs)]
       );
       appliedActions.push(
@@ -1851,15 +2193,8 @@ export class SchemaReconciler {
       );
     }
 
-    // Ensure NULL value/updated_at defaults are backfilled for clean v2 rows too
+    // Backfill NULL updated_at operational timestamp on existing rows, but NEVER fabricate missing value with {}::jsonb
     if (compat.rowCount > 0) {
-      const nullValRes = await tx.query<{ c: string | number }>(
-        `SELECT COUNT(*) AS c FROM app_settings WHERE value IS NULL;`
-      );
-      if (Number(nullValRes.rows[0]?.c ?? 0) > 0) {
-        await tx.query(`UPDATE app_settings SET value = '{}'::jsonb WHERE value IS NULL;`);
-        appliedActions.push('BACKFILL app_settings.value NULL rows with {}::jsonb');
-      }
       const nullUpdRes = await tx.query<{ c: string | number }>(
         `SELECT COUNT(*) AS c FROM app_settings WHERE updated_at IS NULL;`
       );
@@ -1962,10 +2297,13 @@ export class SchemaReconciler {
       appliedActions.push('ALTER TABLE raw_scrobbles ALTER COLUMN ingested_at SET DEFAULT NOW()');
     }
 
-    const receivedNullRes = await tx.query<{ c: string | number }>(
-      `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL;`
-    );
-    const receivedNullCount = Number(receivedNullRes.rows[0]?.c ?? 0);
+    let receivedBackfillableCount = 0;
+    if (rawColMap.has('ingested_at')) {
+      const backRes = await tx.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL AND ingested_at IS NOT NULL;`
+      );
+      receivedBackfillableCount = Number(backRes.rows[0]?.c ?? 0);
+    }
 
     let sourceEventBackfillCount = 0;
     if (rawColMap.has('source_scrobble_id') && rawColMap.has('source_event_id')) {
@@ -1994,7 +2332,7 @@ export class SchemaReconciler {
     );
     const hadTriggerBeforeBackfill = trigCheck.rows.length > 0;
     const needsRawAdoptionBackfill =
-      receivedNullCount > 0 ||
+      receivedBackfillableCount > 0 ||
       sourceEventBackfillCount > 0 ||
       missingHashRows.rows.length > 0 ||
       nullStatusCount > 0;
@@ -2003,12 +2341,14 @@ export class SchemaReconciler {
       await tx.query(`DROP TRIGGER IF EXISTS trg_raw_scrobbles_immutable ON raw_scrobbles;`);
     }
 
-    if (receivedNullCount > 0) {
-      const expr = rawColMap.has('ingested_at')
-        ? `COALESCE(received_at, ingested_at, NOW())`
-        : `COALESCE(received_at, NOW())`;
-      await tx.query(`UPDATE raw_scrobbles SET received_at = ${expr} WHERE received_at IS NULL;`);
-      appliedActions.push(`BACKFILL raw_scrobbles.received_at (${receivedNullCount} rows)`);
+    // Backfill historical received_at ONLY from ingested_at (NEVER fabricate NOW() for historical rows)
+    if (receivedBackfillableCount > 0 && rawColMap.has('ingested_at')) {
+      await tx.query(
+        `UPDATE raw_scrobbles
+         SET received_at = ingested_at
+         WHERE received_at IS NULL AND ingested_at IS NOT NULL;`
+      );
+      appliedActions.push(`BACKFILL raw_scrobbles.received_at from ingested_at (${receivedBackfillableCount} rows)`);
     }
 
     if (sourceEventBackfillCount > 0) {
@@ -2091,7 +2431,7 @@ export class SchemaReconciler {
       }
     }
 
-    // Stage 5: Validate NULLs, duplicates, and referential integrity AFTER all backfills
+    // Stage 5: Validate NULLs, blank historical values, duplicates, and referential integrity AFTER all backfills
     const colsByTablePrePromote = await this.readColumnsByTable(tx);
     const columnsReadyForNotNull: Array<{ table: string; column: string }> = [];
     for (const spec of TARGET_TABLES) {
@@ -2102,20 +2442,41 @@ export class SchemaReconciler {
       for (const colSpec of spec.columns) {
         if (colSpec.nullable) continue;
         const meta = existingCols.get(colSpec.name);
-        if (!meta || meta.is_nullable === 'NO') continue;
+        if (!meta) continue;
 
-        const nullCntRes = await tx.query<{ c: string | number }>(
-          `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL;`
-        );
-        const nullCnt = Number(nullCntRes.rows[0]?.c ?? 0);
-        if (nullCnt > 0) {
-          deferredConstraints.push({
-            name: `not_null_${spec.name}_${colSpec.name}`,
-            table: spec.name,
-            reason: `${spec.name}.${colSpec.name} still has ${nullCnt} NULL value(s) after backfill; deferring NOT NULL without deleting rows.`,
-            violationCount: nullCnt,
-          });
-        } else {
+        let nullCnt = 0;
+        if (meta.is_nullable === 'YES') {
+          const nullCntRes = await tx.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL;`
+          );
+          nullCnt = Number(nullCntRes.rows[0]?.c ?? 0);
+          if (nullCnt > 0) {
+            deferredConstraints.push({
+              name: `not_null_${spec.name}_${colSpec.name}`,
+              table: spec.name,
+              reason: `${spec.name}.${colSpec.name} still has ${nullCnt} NULL value(s) after backfill; deferring NOT NULL without deleting rows or fabricating defaults.`,
+              violationCount: nullCnt,
+            });
+          }
+        }
+
+        let blankCnt = 0;
+        if (colSpec.rejectBlankHistorical) {
+          const blankRes = await tx.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM ${spec.name} WHERE BTRIM(${colSpec.name}) = '';`
+          );
+          blankCnt = Number(blankRes.rows[0]?.c ?? 0);
+          if (blankCnt > 0) {
+            deferredConstraints.push({
+              name: `non_blank_${spec.name}_${colSpec.name}`,
+              table: spec.name,
+              reason: `${spec.name}.${colSpec.name} contains ${blankCnt} blank historical string value(s); refusing synthetic default or deletion.`,
+              violationCount: blankCnt,
+            });
+          }
+        }
+
+        if (meta.is_nullable === 'YES' && nullCnt === 0 && blankCnt === 0) {
           columnsReadyForNotNull.push({ table: spec.name, column: colSpec.name });
         }
       }
