@@ -2,7 +2,7 @@
   // Cloudflare Worker configuration for the Neecap Music app.
   // (Wrangler reads TOML, JSON and JSONC; this workspace's Worker tooling uses wrangler.jsonc.)
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "neecap-music",
+  "name": "music-studio",
   "main": "worker/index.ts",
   // node:http server + node:fs + process.env + pg-cloudflare sockets require nodejs_compat.
   "compatibility_date": "2025-11-01",
