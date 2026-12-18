@@ -70,18 +70,21 @@ export class PersistenceStore {
   constructor(gateway?: NeonPersistenceGateway) {
     this.neonGateway = gateway ?? new NeonPersistenceGateway();
 
+    // This constructor runs at module evaluation (global scope). On Cloudflare Workers, async I/O
+    // (database sockets) is not allowed there, so the relational bootstrap is started lazily from
+    // ensureInitialized(), which every request handler awaits.
     if (!this.neonGateway.isConfigured()) {
       this.loadFromDisk();
       this.rebuildDedupIndex();
-    } else {
-      this.initPromise = this.bootstrapRelationalNeon();
     }
   }
 
   public async ensureInitialized(): Promise<void> {
-    if (this.initPromise) {
-      await this.initPromise;
+    if (!this.neonGateway.isConfigured()) return;
+    if (!this.initPromise) {
+      this.initPromise = this.bootstrapRelationalNeon();
     }
+    await this.initPromise;
   }
 
   public getDbHealthStatus(): DbHealthStatus {
