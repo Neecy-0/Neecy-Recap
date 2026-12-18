@@ -22,5 +22,14 @@
   // Without it the app starts in its ephemeral fallback mode (no durable storage in a Worker).
   "secrets": {
     "required": ["DATABASE_URL"]
+  // ...
+  "r2_buckets": [
+    {
+      "binding": "Artwork-Storage",
+      "bucket_name": "neecap-r2"
+    }
+  ],
+  // ...
+}
   }
 }
