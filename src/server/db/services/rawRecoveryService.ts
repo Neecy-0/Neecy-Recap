@@ -25,6 +25,59 @@ interface UnmatchedRawQueryRow extends RawScrobbleRow {
   source_scrobble_id?: string | null;
 }
 
+const REQUIRED_RECOVERY_TABLES = [
+  'raw_scrobbles',
+  'normalized_scrobbles',
+  'areas',
+  'genres',
+  'artists',
+  'albums',
+  'tracks',
+  'external_entity_ids',
+  'metadata_provenance',
+  'entity_metadata',
+] as const;
+
+const REQUIRED_RAW_COLUMNS = [
+  'id',
+  'source_id',
+  'source_event_id',
+  'payload_hash',
+  'raw_payload',
+  'received_at',
+  'processing_status',
+  'normalization_attempts',
+  'last_error',
+  'last_normalized_at',
+] as const;
+
+const REQUIRED_NORMALIZED_COLUMNS = [
+  'id',
+  'raw_scrobble_id',
+  'source_id',
+  'artist_id',
+  'album_id',
+  'track_id',
+  'artist_name',
+  'album_name',
+  'track_name',
+  'listened_at_utc',
+  'original_timestamp',
+  'normalization_version',
+  'processing_status',
+  'metadata_status',
+  'tags',
+  'updated_at',
+] as const;
+
+export interface RecoveryReadinessCheck {
+  ready: boolean;
+  missing: string[];
+  existingTables: Set<string>;
+  rawCols: Set<string>;
+  normCols: Set<string>;
+}
+
 export class RawRecoveryService {
   private readonly txManager: TransactionManager;
   private readonly normalizationService: NormalizationService;
@@ -34,90 +87,204 @@ export class RawRecoveryService {
     this.normalizationService = new NormalizationService(connection);
   }
 
+  public async inspectRecoveryReadiness(
+    db: DbQueryable = this.connection
+  ): Promise<RecoveryReadinessCheck> {
+    const tablesRes = await db.query<{ table_name: string }>(
+      `SELECT table_name
+       FROM information_schema.tables
+       WHERE table_schema = 'public';`
+    );
+    const existingTables = new Set(tablesRes.rows.map((r) => r.table_name));
+
+    const colsRes = await db.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name IN ('raw_scrobbles', 'normalized_scrobbles');`
+    );
+    const rawCols = new Set<string>();
+    const normCols = new Set<string>();
+    for (const row of colsRes.rows) {
+      if (row.table_name === 'raw_scrobbles') rawCols.add(row.column_name);
+      if (row.table_name === 'normalized_scrobbles') normCols.add(row.column_name);
+    }
+
+    const missing: string[] = [];
+    const missingTables = REQUIRED_RECOVERY_TABLES.filter((t) => !existingTables.has(t));
+    if (missingTables.length > 0) {
+      missing.push(`Missing tables: ${missingTables.join(', ')}`);
+    }
+
+    if (existingTables.has('raw_scrobbles')) {
+      const missingRawCols = REQUIRED_RAW_COLUMNS.filter((c) => !rawCols.has(c));
+      if (missingRawCols.length > 0) {
+        missing.push(`Missing raw_scrobbles columns: ${missingRawCols.join(', ')}`);
+      }
+
+      if (rawCols.has('received_at')) {
+        const res = await db.query<{ c: string | number }>(
+          `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL;`
+        );
+        const cnt = Number(res.rows[0]?.c ?? 0);
+        if (cnt > 0) {
+          missing.push(`Pending raw_scrobbles.received_at backfill (${cnt} rows)`);
+        }
+      }
+
+      if (rawCols.has('payload_hash')) {
+        const res = await db.query<{ c: string | number }>(
+          `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE payload_hash IS NULL OR payload_hash = '';`
+        );
+        const cnt = Number(res.rows[0]?.c ?? 0);
+        if (cnt > 0) {
+          missing.push(`Pending raw_scrobbles.payload_hash backfill (${cnt} rows)`);
+        }
+      }
+
+      if (rawCols.has('source_event_id') && rawCols.has('source_scrobble_id')) {
+        const res = await db.query<{ c: string | number }>(
+          `SELECT COUNT(*) AS c FROM raw_scrobbles
+           WHERE source_event_id IS NULL AND source_scrobble_id IS NOT NULL AND source_scrobble_id <> '';`
+        );
+        const cnt = Number(res.rows[0]?.c ?? 0);
+        if (cnt > 0) {
+          missing.push(`Pending raw_scrobbles.source_event_id backfill from source_scrobble_id (${cnt} rows)`);
+        }
+      }
+    }
+
+    if (existingTables.has('normalized_scrobbles')) {
+      const missingNormCols = REQUIRED_NORMALIZED_COLUMNS.filter((c) => !normCols.has(c));
+      if (missingNormCols.length > 0) {
+        missing.push(`Missing normalized_scrobbles columns: ${missingNormCols.join(', ')}`);
+      }
+    }
+
+    return {
+      ready: missing.length === 0,
+      missing,
+      existingTables,
+      rawCols,
+      normCols,
+    };
+  }
+
   public async inspectUnmatchedRaw(
     db: DbQueryable = this.connection,
     sampleLimit = 50
   ): Promise<UnmatchedRawBreakdown> {
-    const countsRes = await db.query<{ raw_total: string | number; norm_total: string | number }>(
-      `SELECT
-         (SELECT COUNT(*) FROM raw_scrobbles) AS raw_total,
-         (SELECT COUNT(*) FROM normalized_scrobbles) AS norm_total;`
-    );
-    const totalRaw = Number(countsRes.rows[0]?.raw_total ?? 0);
-    const totalNormalized = Number(countsRes.rows[0]?.norm_total ?? 0);
+    const readiness = await this.inspectRecoveryReadiness(db);
+    const { existingTables, rawCols, normCols } = readiness;
+    const hasRaw = existingTables.has('raw_scrobbles');
+    const hasNorm = existingTables.has('normalized_scrobbles');
+    const hasArtists = existingTables.has('artists');
+    const hasTracks = existingTables.has('tracks');
+    const inspectedWithPartialSchema = !hasArtists || !hasTracks || !readiness.ready;
 
-    const colsRes = await db.query<{ column_name: string }>(
-      `SELECT column_name
-       FROM information_schema.columns
-       WHERE table_schema = 'public' AND table_name = 'raw_scrobbles';`
-    );
-    const rawCols = new Set(colsRes.rows.map((r) => r.column_name));
+    let totalRaw = 0;
+    let totalNormalized = 0;
+    if (hasRaw) {
+      const rRes = await db.query<{ c: string | number }>(`SELECT COUNT(*) AS c FROM raw_scrobbles;`);
+      totalRaw = Number(rRes.rows[0]?.c ?? 0);
+    }
+    if (hasNorm) {
+      const nRes = await db.query<{ c: string | number }>(`SELECT COUNT(*) AS c FROM normalized_scrobbles;`);
+      totalNormalized = Number(nRes.rows[0]?.c ?? 0);
+    }
+
     const hasLegacySourceScrobbleId = rawCols.has('source_scrobble_id');
     const hasSourceEventId = rawCols.has('source_event_id');
     const hasProcessingStatus = rawCols.has('processing_status');
-
-    const unmatchedRes = await db.query<UnmatchedRawQueryRow>(
-      `SELECT r.*
-       FROM raw_scrobbles r
-       LEFT JOIN normalized_scrobbles n ON n.raw_scrobble_id = r.id
-       WHERE n.id IS NULL
-       ORDER BY r.id ASC;`
-    );
 
     const byProcessingStatus: Record<string, number> = {};
     const bySourceId: Record<string, number> = {};
     let sourceScrobbleIdOnlyCount = 0;
     let recoverableCount = 0;
     let unparseableCount = 0;
+    let unmatchedRawCount = 0;
     const sampleUnmatched: UnmatchedRawBreakdown['sampleUnmatched'] = [];
 
-    for (const row of unmatchedRes.rows) {
-      const statusKey = hasProcessingStatus && row.processing_status ? row.processing_status : 'NULL';
-      byProcessingStatus[statusKey] = (byProcessingStatus[statusKey] ?? 0) + 1;
+    if (hasRaw && hasNorm && normCols.has('raw_scrobble_id')) {
+      const unmatchedRes = await db.query<UnmatchedRawQueryRow>(
+        `SELECT r.*
+         FROM raw_scrobbles r
+         LEFT JOIN normalized_scrobbles n ON n.raw_scrobble_id = r.id
+         WHERE n.id IS NULL
+         ORDER BY r.id ASC;`
+      );
+      unmatchedRawCount = unmatchedRes.rows.length;
 
-      const srcKey = row.source_id || 'unknown';
-      bySourceId[srcKey] = (bySourceId[srcKey] ?? 0) + 1;
+      for (const row of unmatchedRes.rows) {
+        const statusKey = hasProcessingStatus && row.processing_status ? row.processing_status : 'NULL';
+        byProcessingStatus[statusKey] = (byProcessingStatus[statusKey] ?? 0) + 1;
 
-      const legacyId = typeof row.source_scrobble_id === 'string' ? row.source_scrobble_id : null;
-      const eventId = hasSourceEventId && typeof row.source_event_id === 'string' ? row.source_event_id : null;
-      if (hasLegacySourceScrobbleId && legacyId && !eventId) {
-        sourceScrobbleIdOnlyCount++;
-      }
+        const srcKey = row.source_id || 'unknown';
+        bySourceId[srcKey] = (bySourceId[srcKey] ?? 0) + 1;
 
-      let parseable = true;
-      let parseError: string | null = null;
-      try {
-        extractNormalizationFields(row.source_id, row.raw_payload ?? {});
-        recoverableCount++;
-      } catch (err) {
-        parseable = false;
-        parseError = err instanceof Error ? err.message : 'Unable to extract normalized fields';
-        unparseableCount++;
-      }
+        const legacyId = typeof row.source_scrobble_id === 'string' ? row.source_scrobble_id : null;
+        const eventId = hasSourceEventId && typeof row.source_event_id === 'string' ? row.source_event_id : null;
+        if (hasLegacySourceScrobbleId && legacyId && !eventId) {
+          sourceScrobbleIdOnlyCount++;
+        }
 
-      if (sampleUnmatched.length < sampleLimit) {
-        sampleUnmatched.push({
-          rawId: row.id,
-          sourceId: row.source_id,
-          sourceScrobbleId: legacyId,
-          sourceEventId: eventId,
-          processingStatus: hasProcessingStatus ? row.processing_status ?? null : null,
-          parseable,
-          parseError,
-        });
+        let parseable = true;
+        let parseError: string | null = null;
+        try {
+          extractNormalizationFields(row.source_id, row.raw_payload ?? {});
+          recoverableCount++;
+        } catch (err) {
+          parseable = false;
+          parseError = err instanceof Error ? err.message : 'Unable to extract normalized fields';
+          unparseableCount++;
+        }
+
+        if (sampleUnmatched.length < sampleLimit) {
+          sampleUnmatched.push({
+            rawId: row.id,
+            sourceId: row.source_id,
+            sourceScrobbleId: legacyId,
+            sourceEventId: eventId,
+            processingStatus: hasProcessingStatus ? row.processing_status ?? null : null,
+            parseable,
+            parseError,
+          });
+        }
       }
     }
 
-    const fkRes = await db.query<{
-      norm_missing_raw: string | number;
-      norm_missing_artist: string | number;
-      norm_missing_track: string | number;
-    }>(
-      `SELECT
-         (SELECT COUNT(*) FROM normalized_scrobbles n LEFT JOIN raw_scrobbles r ON r.id = n.raw_scrobble_id WHERE r.id IS NULL) AS norm_missing_raw,
-         (SELECT COUNT(*) FROM normalized_scrobbles n LEFT JOIN artists a ON a.id = n.artist_id WHERE n.artist_id IS NOT NULL AND a.id IS NULL) AS norm_missing_artist,
-         (SELECT COUNT(*) FROM normalized_scrobbles n LEFT JOIN tracks t ON t.id = n.track_id WHERE n.track_id IS NOT NULL AND t.id IS NULL) AS norm_missing_track;`
-    );
+    let normalizedMissingRaw = 0;
+    if (hasRaw && hasNorm && normCols.has('raw_scrobble_id')) {
+      const fkRawRes = await db.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c
+         FROM normalized_scrobbles n
+         LEFT JOIN raw_scrobbles r ON r.id = n.raw_scrobble_id
+         WHERE r.id IS NULL;`
+      );
+      normalizedMissingRaw = Number(fkRawRes.rows[0]?.c ?? 0);
+    }
+
+    let normalizedMissingArtist = 0;
+    if (hasNorm && hasArtists && normCols.has('artist_id')) {
+      const fkArtRes = await db.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c
+         FROM normalized_scrobbles n
+         LEFT JOIN artists a ON a.id = n.artist_id
+         WHERE n.artist_id IS NOT NULL AND a.id IS NULL;`
+      );
+      normalizedMissingArtist = Number(fkArtRes.rows[0]?.c ?? 0);
+    }
+
+    let normalizedMissingTrack = 0;
+    if (hasNorm && hasTracks && normCols.has('track_id')) {
+      const fkTrkRes = await db.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c
+         FROM normalized_scrobbles n
+         LEFT JOIN tracks t ON t.id = n.track_id
+         WHERE n.track_id IS NOT NULL AND t.id IS NULL;`
+      );
+      normalizedMissingTrack = Number(fkTrkRes.rows[0]?.c ?? 0);
+    }
 
     const dupEventExpr =
       hasSourceEventId && hasLegacySourceScrobbleId
@@ -129,7 +296,7 @@ export class RawRecoveryService {
         : null;
 
     let rawDuplicateSourceEventIds = 0;
-    if (dupEventExpr) {
+    if (hasRaw && dupEventExpr) {
       const dupRes = await db.query<{ c: string | number }>(
         `SELECT COUNT(*) AS c FROM (
            SELECT source_id, ${dupEventExpr} AS evt
@@ -143,7 +310,7 @@ export class RawRecoveryService {
     }
 
     let rawDuplicatePayloadHashes = 0;
-    if (rawCols.has('payload_hash')) {
+    if (hasRaw && rawCols.has('payload_hash')) {
       const noEvtFilter = dupEventExpr ? `${dupEventExpr} IS NULL` : 'TRUE';
       const dupHashRes = await db.query<{ c: string | number }>(
         `SELECT COUNT(*) AS c FROM (
@@ -157,19 +324,24 @@ export class RawRecoveryService {
       rawDuplicatePayloadHashes = Number(dupHashRes.rows[0]?.c ?? 0);
     }
 
-    const dupNormRes = await db.query<{ c: string | number }>(
-      `SELECT COUNT(*) AS c FROM (
-         SELECT raw_scrobble_id
-         FROM normalized_scrobbles
-         GROUP BY raw_scrobble_id
-         HAVING COUNT(*) > 1
-       ) d;`
-    );
+    let normalizedDuplicateRawIds = 0;
+    if (hasNorm && normCols.has('raw_scrobble_id')) {
+      const dupNormRes = await db.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c FROM (
+           SELECT raw_scrobble_id
+           FROM normalized_scrobbles
+           WHERE raw_scrobble_id IS NOT NULL
+           GROUP BY raw_scrobble_id
+           HAVING COUNT(*) > 1
+         ) d;`
+      );
+      normalizedDuplicateRawIds = Number(dupNormRes.rows[0]?.c ?? 0);
+    }
 
     return {
       totalRaw,
       totalNormalized,
-      unmatchedRawCount: unmatchedRes.rows.length,
+      unmatchedRawCount,
       byProcessingStatus,
       bySourceId,
       sourceScrobbleIdOnlyCount,
@@ -177,21 +349,24 @@ export class RawRecoveryService {
       unparseableCount,
       sampleUnmatched,
       foreignKeyViolations: {
-        normalizedMissingRaw: Number(fkRes.rows[0]?.norm_missing_raw ?? 0),
-        normalizedMissingArtist: Number(fkRes.rows[0]?.norm_missing_artist ?? 0),
-        normalizedMissingTrack: Number(fkRes.rows[0]?.norm_missing_track ?? 0),
+        normalizedMissingRaw,
+        normalizedMissingArtist,
+        normalizedMissingTrack,
       },
       duplicateDiagnostics: {
         rawDuplicateSourceEventIds,
         rawDuplicatePayloadHashes,
-        normalizedDuplicateRawIds: Number(dupNormRes.rows[0]?.c ?? 0),
+        normalizedDuplicateRawIds,
       },
+      schemaReadyForRecovery: readiness.ready,
+      inspectedWithPartialSchema,
+      recoveryPrerequisitesMissing: readiness.missing,
     };
   }
 
   /**
    * Idempotently normalizes unmatched Raw records WITHOUT ever modifying raw_payload
-   * or deleting any raw_scrobbles row. Supports transactional dry-run preview.
+   * or deleting any raw_scrobbles row. Refuses execution cleanly when schema is not ready.
    */
   public async recoverUnmatchedRawScrobbles(
     options: {
@@ -201,6 +376,14 @@ export class RawRecoveryService {
       normalizationVersion?: string;
     } = {}
   ): Promise<UnmatchedRawRecoveryResult> {
+    const readiness = await this.inspectRecoveryReadiness(this.connection);
+    if (!readiness.ready) {
+      throw new Error(
+        `Schema is not ready for raw scrobble recovery. ${readiness.missing.join('; ')}. ` +
+          `Run schema reconciliation (--reconcile --dry-run / --apply) first.`
+      );
+    }
+
     const dryRun = options.dryRun !== false;
     const limit = Math.min(Math.max(options.limit ?? 500, 1), 5000);
 

@@ -386,13 +386,15 @@ export class MigrationManager {
            OR applied_at IS NULL;
       `);
 
-      // Ensure status CHECK constraint permits 'legacy_applied'
+      // Ensure status CHECK constraint permits 'legacy_applied' (query pg_constraint contype='c' so PG NOT NULL constraints on PK columns are never matched)
       const chkRes = await tx.query<{ constraint_name: string }>(
-        `SELECT tc.constraint_name
-         FROM information_schema.table_constraints tc
-         WHERE tc.table_schema = 'public'
-           AND tc.table_name = 'schema_migrations'
-           AND tc.constraint_type = 'CHECK';`
+        `SELECT c.conname AS constraint_name
+         FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = 'public'
+           AND t.relname = 'schema_migrations'
+           AND c.contype = 'c';`
       );
       for (const chk of chkRes.rows) {
         if (/^[a-zA-Z0-9_]+$/.test(chk.constraint_name)) {

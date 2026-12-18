@@ -435,19 +435,39 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     if (clean.includes('pg_indexes')) {
-      const rows = [...state.indexes].map((indexname) => ({
-        indexname,
-        tablename: indexname.includes('normalized')
+      const rows = [...state.indexes].map((indexname) => {
+        const tablename = indexname.includes('app_settings')
+          ? 'app_settings'
+          : indexname.includes('normalized')
           ? 'normalized_scrobbles'
           : indexname.includes('raw_scrobbles')
           ? 'raw_scrobbles'
-          : 'public',
-        indexdef: indexname.startsWith('uq_') ? `CREATE UNIQUE INDEX ${indexname} ON raw_scrobbles (raw_scrobble_id)` : `CREATE INDEX ${indexname}`,
-      }));
+          : 'public';
+        const indexdef =
+          indexname === 'app_settings_pkey' || indexname === 'uq_app_settings_key'
+            ? `CREATE UNIQUE INDEX ${indexname} ON public.app_settings USING btree (key)`
+            : indexname.startsWith('uq_')
+            ? `CREATE UNIQUE INDEX ${indexname} ON ${tablename} (raw_scrobble_id)`
+            : `CREATE INDEX ${indexname}`;
+        return { indexname, tablename, indexdef };
+      });
       return { rows: rows as unknown as T[], rowCount: rows.length };
     }
 
+    if (clean.includes('pg_constraint') && clean.includes(`'schema_migrations'`)) {
+      const chks = (state.checkConstraints['schema_migrations'] ?? []).map((constraint_name) => ({
+        constraint_name,
+      }));
+      return { rows: chks as unknown as T[], rowCount: chks.length };
+    }
+
     if (clean.includes('information_schema.table_constraints')) {
+      if (clean.includes(`'PRIMARY KEY'`) && clean.includes(`'app_settings'`)) {
+        const hasPk =
+          state.indexes.has('app_settings_pkey') ||
+          state.indexes.has('pk_app_settings');
+        return { rows: [{ c: hasPk ? 1 : 0 }] as unknown as T[], rowCount: 1 };
+      }
       if (clean.includes(`'CHECK'`) && clean.includes(`'schema_migrations'`)) {
         const chks = (state.checkConstraints['schema_migrations'] ?? []).map((constraint_name) => ({
           constraint_name,
@@ -564,6 +584,12 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         return { rows: [] as T[], rowCount: 0 };
       }
 
+      const addPk = /ADD CONSTRAINT\s+([a-z0-9_]+)\s+PRIMARY KEY\s*\(([a-z_]+)\)/i.exec(clean);
+      if (addPk) {
+        state.indexes.add(addPk[1]);
+        return { rows: [] as T[], rowCount: 0 };
+      }
+
       const addFk = /ADD CONSTRAINT\s+([a-z0-9_]+)\s+FOREIGN KEY\s*\(([a-z_]+)\)\s+REFERENCES\s+([a-z_]+)\(([a-z_]+)\)/i.exec(
         clean
       );
@@ -604,6 +630,9 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         }
         if (tableName === 'schema_migrations') {
           state.checkConstraints['schema_migrations'] = ['chk_schema_migrations_status'];
+        }
+        if (tableName === 'app_settings' && /\bPRIMARY KEY\b/i.test(m[3])) {
+          state.indexes.add('app_settings_pkey');
         }
       }
       if (!parsedAnyBlock) {
@@ -1364,9 +1393,9 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       }
     }
     if (clean.includes('SELECT COUNT(*) AS c') && clean.includes('LEFT JOIN') && clean.includes('IS NULL')) {
-      const m = /FROM ([a-z_]+) c\s+LEFT JOIN ([a-z_]+) p ON p\.([a-z_]+) = c\.([a-z_]+)/i.exec(clean);
+      const m = /FROM ([a-z_]+) ([a-z_]+)\s+LEFT JOIN ([a-z_]+) ([a-z_]+) ON \4\.([a-z_]+) = \2\.([a-z_]+)/i.exec(clean);
       if (m) {
-        const [, childTbl, parentTbl, parentCol, childCol] = m;
+        const [, childTbl, , parentTbl, , parentCol, childCol] = m;
         const getRows = (t: string): Array<Record<string, unknown>> => {
           if (t === 'raw_scrobbles') return state.rawScrobbles;
           if (t === 'normalized_scrobbles') return state.normalizedScrobbles;
@@ -1437,6 +1466,32 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         const r = state.rawScrobbles.find((x) => x.id === params[0]);
         if (r) r.payload_hash = String(params[1]);
         return { rows: [] as T[], rowCount: r ? 1 : 0 };
+      }
+      if (clean.includes('SET payload_hash = v.hash') && clean.includes('UNNEST')) {
+        if (hasTrigger) throw new Error('raw_scrobbles immutable trigger active');
+        const ids = (params[0] as string[]) ?? [];
+        const hashes = (params[1] as string[]) ?? [];
+        const map = new Map<string, string>();
+        for (let idx = 0; idx < ids.length; idx++) {
+          map.set(ids[idx], hashes[idx]);
+        }
+        let updated = 0;
+        for (const r of state.rawScrobbles) {
+          const h = map.get(r.id);
+          if (h) {
+            r.payload_hash = h;
+            updated++;
+          }
+        }
+        return { rows: [] as T[], rowCount: updated };
+      }
+      if (clean.includes('SET normalization_attempts = 0 WHERE normalization_attempts IS NULL')) {
+        for (const r of state.rawScrobbles) {
+          if (r.normalization_attempts === null || r.normalization_attempts === undefined) {
+            r.normalization_attempts = 0;
+          }
+        }
+        return { rows: [] as T[], rowCount: state.rawScrobbles.length };
       }
       if (clean.includes('SET processing_status = CASE')) {
         const normSet = new Set(state.normalizedScrobbles.map((n) => n.raw_scrobble_id));
@@ -2151,8 +2206,38 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     // App settings
     if (clean.includes('FROM app_settings')) {
       this.assertTableExists(state, 'app_settings');
+      if (clean === 'SELECT COUNT(*) AS c FROM app_settings;') {
+        return { rows: [{ c: state.appSettings.length }] as unknown as T[], rowCount: 1 };
+      }
+      if (clean.includes('null_cnt') && clean.includes('has_app_prefs')) {
+        const null_cnt = state.appSettings.filter((s) => !s.key || !String(s.key).trim()).length;
+        const has_app_prefs = state.appSettings.filter((s) => s.key === 'app_preferences').length;
+        return { rows: [{ null_cnt, has_app_prefs }] as unknown as T[], rowCount: 1 };
+      }
+      if (clean.includes('GROUP BY key') && clean.includes('HAVING COUNT(*) > 1')) {
+        const counts = new Map<string, number>();
+        for (const s of state.appSettings) {
+          if (s.key && String(s.key).trim()) counts.set(s.key, (counts.get(s.key) ?? 0) + 1);
+        }
+        const c = [...counts.values()].filter((v) => v > 1).length;
+        return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+      }
       const row = state.appSettings.find((s) => s.key === 'app_preferences');
       return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (clean.startsWith('UPDATE app_settings') && clean.includes(`WHERE key = 'app_preferences'`)) {
+      this.assertTableExists(state, 'app_settings');
+      const val = JSON.parse(String(params[0]));
+      const idx = state.appSettings.findIndex((s) => s.key === 'app_preferences');
+      if (idx >= 0) {
+        state.appSettings[idx] = {
+          key: 'app_preferences',
+          value: val,
+          updated_at: new Date().toISOString(),
+        };
+        return { rows: [] as T[], rowCount: 1 };
+      }
+      return { rows: [] as T[], rowCount: 0 };
     }
     if (clean.includes('INSERT INTO app_settings')) {
       this.assertTableExists(state, 'app_settings');
@@ -2547,6 +2632,53 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         ] as unknown as T[],
         rowCount: 1,
       };
+    }
+
+    const genericNullCountMatch = /^SELECT COUNT\(\*\) AS c FROM ([a-z_]+) WHERE ([a-z_]+) IS NULL;$/i.exec(clean);
+    if (genericNullCountMatch) {
+      const [, tbl, colName] = genericNullCountMatch;
+      this.assertTableExists(state, tbl);
+      const getTableRows = (t: string): Array<Record<string, unknown>> => {
+        if (t === 'normalized_scrobbles') return state.normalizedScrobbles;
+        if (t === 'raw_scrobbles') return state.rawScrobbles;
+        if (t === 'app_settings') return state.appSettings;
+        if (t === 'sync_checkpoints') return state.syncCheckpoints;
+        if (t === 'sync_jobs') return state.syncJobs;
+        if (t === 'workspaces') return state.workspaces;
+        if (t === 'booklets') return state.booklets;
+        return [];
+      };
+      const rows = getTableRows(tbl);
+      const c = rows.filter((r) => r[colName] === null || r[colName] === undefined).length;
+      return { rows: [{ c }] as unknown as T[], rowCount: 1 };
+    }
+
+    const genericBackfillMatch = /^UPDATE ([a-z_]+) SET ([a-z_]+) = (.+) WHERE ([a-z_]+) IS NULL;$/i.exec(clean);
+    if (genericBackfillMatch) {
+      const [, tbl, colName, expr] = genericBackfillMatch;
+      this.assertTableExists(state, tbl);
+      const getTableRows = (t: string): Array<Record<string, unknown>> => {
+        if (t === 'normalized_scrobbles') return state.normalizedScrobbles;
+        if (t === 'raw_scrobbles') return state.rawScrobbles;
+        if (t === 'app_settings') return state.appSettings;
+        if (t === 'sync_checkpoints') return state.syncCheckpoints;
+        if (t === 'sync_jobs') return state.syncJobs;
+        if (t === 'workspaces') return state.workspaces;
+        if (t === 'booklets') return state.booklets;
+        return [];
+      };
+      let defVal: unknown = null;
+      if (expr.includes('NOW()')) defVal = new Date().toISOString();
+      else if (expr.includes("'[]'::jsonb")) defVal = [];
+      else if (expr.includes("'{}'::jsonb")) defVal = {};
+      else if (/^'.*'$/.test(expr.trim())) defVal = expr.trim().slice(1, -1);
+      else if (/^-?\d+$/.test(expr.trim())) defVal = Number(expr.trim());
+      for (const r of getTableRows(tbl)) {
+        if (r[colName] === null || r[colName] === undefined) {
+          r[colName] = defVal;
+        }
+      }
+      return { rows: [] as T[], rowCount: 0 };
     }
 
     throw new Error(`TestPostgresAdapter: Unhandled SQL statement: ${clean.slice(0, 140)}`);

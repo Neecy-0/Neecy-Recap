@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-18 — Schema Reconciliation Dependency Ordering, `app_settings` Compatibility & Real PostgreSQL Verification
+
+### Fixed
+- **Strict 7-Stage Dependency-Ordered Schema Reconciliation (`src/server/db/schemaReconciler.ts`, `src/server/db/types.ts`)**:
+  - Updated `applyReconciliationInTx()` to add all missing columns on pre-existing tables strictly as nullable (`ALTER TABLE ... ADD COLUMN <col> <type>`) before running backfills, preventing `contains null values` errors (such as `app_settings.key`) and preventing PostgreSQL `DEFAULT NOW()` / `DEFAULT 'Unprocessed'` from overwriting historical `ingested_at` timestamps or normalized status during `ADD COLUMN`.
+  - Guarded FK & unique index preflight validation against missing tables and missing columns.
+  - Switched `raw_scrobbles.payload_hash` backfill to chunked `UNNEST` batch updates.
+- **`app_settings` Legacy Compatibility & Conflict Blocking (`src/server/db/schemaReconciler.ts`, `src/server/db/repositories/applicationRepository.ts`)**:
+  - Added `inspectAppSettingsCompatibility()` and `backfillAppSettingsInTx()` to deterministically migrate a single legacy configuration row (`listenbrainz_username`, `last_sync_at`, `auto_enrich_on_sync`, `sync_checkpoints`) to `key = 'app_preferences'` while preserving legacy columns/rows untouched, adding safe defaults on legacy `id` columns, and promoting `UNIQUE` / `PRIMARY KEY (key)` cleanly.
+  - Halts `app_settings` constraint promotion cleanly as an explicit `conflict_blocker` when multiple unkeyed rows, duplicate keys, or unmappable records exist—never inventing arbitrary keys or deleting rows.
+  - Updated `ApplicationRepository.saveSettings()` to `UPDATE` existing `app_preferences` before fallback `INSERT ... ON CONFLICT (key)`.
+- **Schema-Safe Raw Inspection & Gated Recovery (`src/server/db/services/rawRecoveryService.ts`)**:
+  - Added `inspectRecoveryReadiness()` checking required tables, `raw_scrobbles` / `normalized_scrobbles` columns, and completed `received_at` / `payload_hash` / `source_event_id` backfills.
+  - Guarded `inspectUnmatchedRaw()` against missing `artists`, `tracks`, or `raw_scrobbles` columns so `--inspect` succeeds on partial legacy databases.
+  - Guarded `recoverUnmatchedRawScrobbles()` to abort safely with clear diagnostics when schema prerequisites are unmet instead of crashing on `r.received_at`.
+- **PostgreSQL `pg_constraint` Upgrade Safety (`src/server/db/migrationManager.ts`)**:
+  - Queried `pg_constraint` (`contype = 'c'`) instead of `information_schema.table_constraints` during `upgradeTrackingTable()` so PostgreSQL system `NOT NULL` constraints on `PRIMARY KEY (version)` are never targeted (`42P16`).
+
+### Added
+- **Real PostgreSQL Integration Suite (`src/server/db/__tests__/pgliteAdapter.ts`, `src/server/db/__tests__/realPostgresReconciliation.test.ts`)**:
+  - Added compiled PostgreSQL transport adapter via `@electric-sql/pglite` (dev dependency) and real-PostgreSQL tests (`REALPG-001` through `REALPG-004`) verifying pre-reconciliation `--inspect`, `--status`, `--recover-raw` readiness refusal, `--reconcile --dry-run` rollback, ambiguous `app_settings` conflict blocking, and post-reconciliation immutability/recovery.
+
 ## 2026-12-17 — Neon Database Recovery and Schema Adoption
 
 ### Added

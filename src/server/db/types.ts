@@ -545,6 +545,31 @@ export interface SchemaConstraintValidation {
   action: 'none' | 'create' | 'deferred_conflict';
 }
 
+export type AppSettingsMigrationMode =
+  | 'table_missing'
+  | 'clean_empty'
+  | 'v2_ready'
+  | 'single_legacy_mappable'
+  | 'conflict_blocker';
+
+export interface AppSettingsCompatibilityReport {
+  tableExists: boolean;
+  mode: AppSettingsMigrationMode;
+  rowCount: number;
+  presentColumns: string[];
+  legacyColumns: string[];
+  hasKeyColumn: boolean;
+  hasValueColumn: boolean;
+  hasUpdatedAtColumn: boolean;
+  nullKeyCount: number;
+  duplicateKeyCount: number;
+  hasUniqueKeyIndex: boolean;
+  hasPrimaryKey: boolean;
+  canMapDeterministically: boolean;
+  targetKey: string | null;
+  conflictReason: string | null;
+}
+
 export interface SchemaPreflightReport {
   inspectedAt: string;
   existingTables: string[];
@@ -553,6 +578,7 @@ export interface SchemaPreflightReport {
   preservedLegacyColumns: Array<{ table: string; column: string; dataType: string }>;
   missingIndexes: Array<{ name: string; table: string }>;
   constraintValidations: SchemaConstraintValidation[];
+  appSettingsCompatibility: AppSettingsCompatibilityReport;
   legacyArchive: {
     neecapStorageExists: boolean;
     masterStoreExists: boolean;
@@ -621,5 +647,8 @@ export interface UnmatchedRawBreakdown {
     rawDuplicatePayloadHashes: number;
     normalizedDuplicateRawIds: number;
   };
+  schemaReadyForRecovery: boolean;
+  inspectedWithPartialSchema: boolean;
+  recoveryPrerequisitesMissing: string[];
 }
 

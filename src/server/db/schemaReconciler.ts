@@ -3,6 +3,7 @@ import { MigrationManager } from './migrationManager.ts';
 import { computePayloadSha256 } from './repositories/listeningRepository.ts';
 import { TransactionManager } from './transaction.ts';
 import type {
+  AppSettingsCompatibilityReport,
   DbQueryable,
   DbQueryResultRow,
   SchemaColumnDiff,
@@ -16,6 +17,9 @@ interface TargetColumnSpec {
   targetType: string;
   nullable: boolean;
   defaultExpr: string | null;
+  /** Strictly nullable ADD COLUMN expression used during Stage 3 */
+  nullableAddClause: string;
+  /** Legacy field kept for compatibility with create/add inspection */
   addClause: string;
   /** If true, added nullable first and promoted only after backfill confirms 0 NULLs */
   deferNotNullUntilBackfilled?: boolean;
@@ -67,6 +71,7 @@ const col = (
     nullable,
     defaultExpr,
     deferNotNullUntilBackfilled,
+    nullableAddClause: `${name} ${targetType}`,
     addClause: `${name} ${targetType}${defPart}${nullPart}`,
   };
 };
@@ -975,7 +980,25 @@ CREATE TRIGGER trg_raw_scrobbles_immutable
 
 const LEGACY_PRESERVED_COLUMNS = new Map<string, string[]>([
   ['raw_scrobbles', ['source_scrobble_id', 'ingested_at']],
+  [
+    'app_settings',
+    [
+      'id',
+      'listenbrainz_username',
+      'last_sync_at',
+      'auto_enrich_on_sync',
+      'sync_checkpoints',
+      'created_at',
+    ],
+  ],
 ]);
+
+const APP_SETTINGS_KNOWN_LEGACY_COLS = [
+  'listenbrainz_username',
+  'last_sync_at',
+  'auto_enrich_on_sync',
+  'sync_checkpoints',
+] as const;
 
 export class SchemaReconciler {
   private readonly txManager: TransactionManager;
@@ -984,6 +1007,238 @@ export class SchemaReconciler {
   constructor(private readonly db: DatabaseConnection) {
     this.txManager = new TransactionManager(db);
     this.migrationManager = new MigrationManager(db);
+  }
+
+  private async inspectAppSettingsCompatibility(
+    queryable: DbQueryable,
+    existingTableSet: Set<string>,
+    colsByTable: Map<string, Map<string, InspectedColumnMeta>>,
+    indexes: Array<{ indexname: string; tablename: string; indexdef?: string }>
+  ): Promise<AppSettingsCompatibilityReport> {
+    if (!existingTableSet.has('app_settings')) {
+      return {
+        tableExists: false,
+        mode: 'table_missing',
+        rowCount: 0,
+        presentColumns: [],
+        legacyColumns: [],
+        hasKeyColumn: false,
+        hasValueColumn: false,
+        hasUpdatedAtColumn: false,
+        nullKeyCount: 0,
+        duplicateKeyCount: 0,
+        hasUniqueKeyIndex: false,
+        hasPrimaryKey: false,
+        canMapDeterministically: true,
+        targetKey: null,
+        conflictReason: null,
+      };
+    }
+
+    const colMap = colsByTable.get('app_settings') ?? new Map<string, InspectedColumnMeta>();
+    const presentColumns = [...colMap.keys()];
+    const hasKeyColumn = colMap.has('key');
+    const hasValueColumn = colMap.has('value');
+    const hasUpdatedAtColumn = colMap.has('updated_at');
+    const targetColSet = new Set(['key', 'value', 'updated_at']);
+    const legacyColumns = presentColumns.filter((c) => !targetColSet.has(c));
+    const hasRecognizableLegacySettingsCols = APP_SETTINGS_KNOWN_LEGACY_COLS.some((c) =>
+      colMap.has(c)
+    );
+
+    const pkRes = await queryable.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c
+       FROM information_schema.table_constraints
+       WHERE table_schema = 'public'
+         AND table_name = 'app_settings'
+         AND constraint_type = 'PRIMARY KEY';`
+    );
+    const hasPrimaryKey = Number(pkRes.rows[0]?.c ?? 0) > 0;
+
+    const hasUniqueKeyIndex = indexes.some(
+      (idx) =>
+        idx.tablename === 'app_settings' &&
+        Boolean(idx.indexdef) &&
+        /\bunique\b/i.test(idx.indexdef ?? '') &&
+        /\(\s*key\s*\)/i.test(idx.indexdef ?? '')
+    );
+
+    const countRes = await queryable.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM app_settings;`
+    );
+    const rowCount = Number(countRes.rows[0]?.c ?? 0);
+
+    if (rowCount === 0) {
+      return {
+        tableExists: true,
+        mode: 'clean_empty',
+        rowCount: 0,
+        presentColumns,
+        legacyColumns,
+        hasKeyColumn,
+        hasValueColumn,
+        hasUpdatedAtColumn,
+        nullKeyCount: 0,
+        duplicateKeyCount: 0,
+        hasUniqueKeyIndex,
+        hasPrimaryKey,
+        canMapDeterministically: true,
+        targetKey: null,
+        conflictReason: null,
+      };
+    }
+
+    if (!hasKeyColumn) {
+      if (rowCount === 1 && hasRecognizableLegacySettingsCols) {
+        return {
+          tableExists: true,
+          mode: 'single_legacy_mappable',
+          rowCount,
+          presentColumns,
+          legacyColumns,
+          hasKeyColumn: false,
+          hasValueColumn,
+          hasUpdatedAtColumn,
+          nullKeyCount: 1,
+          duplicateKeyCount: 0,
+          hasUniqueKeyIndex: false,
+          hasPrimaryKey,
+          canMapDeterministically: true,
+          targetKey: 'app_preferences',
+          conflictReason: null,
+        };
+      }
+
+      const reason =
+        rowCount > 1
+          ? `app_settings contains ${rowCount} rows and lacks "key" column; cannot deterministically assign keys without inventing arbitrary identifiers.`
+          : `app_settings contains ${rowCount} row(s), lacks "key" column, and has no recognizable legacy configuration columns (${APP_SETTINGS_KNOWN_LEGACY_COLS.join(', ')}); halting to avoid arbitrary key mapping.`;
+
+      return {
+        tableExists: true,
+        mode: 'conflict_blocker',
+        rowCount,
+        presentColumns,
+        legacyColumns,
+        hasKeyColumn: false,
+        hasValueColumn,
+        hasUpdatedAtColumn,
+        nullKeyCount: rowCount,
+        duplicateKeyCount: 0,
+        hasUniqueKeyIndex: false,
+        hasPrimaryKey,
+        canMapDeterministically: false,
+        targetKey: null,
+        conflictReason: reason,
+      };
+    }
+
+    const keyAuditRes = await queryable.query<{
+      null_cnt: string | number;
+      has_app_prefs: string | number;
+    }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE key IS NULL OR BTRIM(key) = '') AS null_cnt,
+         COUNT(*) FILTER (WHERE key = 'app_preferences') AS has_app_prefs
+       FROM app_settings;`
+    );
+    const nullKeyCount = Number(keyAuditRes.rows[0]?.null_cnt ?? 0);
+    const hasAppPreferences = Number(keyAuditRes.rows[0]?.has_app_prefs ?? 0) > 0;
+
+    const dupKeyRes = await queryable.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT key
+         FROM app_settings
+         WHERE key IS NOT NULL AND BTRIM(key) <> ''
+         GROUP BY key
+         HAVING COUNT(*) > 1
+       ) d;`
+    );
+    const duplicateKeyCount = Number(dupKeyRes.rows[0]?.c ?? 0);
+
+    if (duplicateKeyCount > 0) {
+      return {
+        tableExists: true,
+        mode: 'conflict_blocker',
+        rowCount,
+        presentColumns,
+        legacyColumns,
+        hasKeyColumn: true,
+        hasValueColumn,
+        hasUpdatedAtColumn,
+        nullKeyCount,
+        duplicateKeyCount,
+        hasUniqueKeyIndex,
+        hasPrimaryKey,
+        canMapDeterministically: false,
+        targetKey: null,
+        conflictReason: `app_settings has ${duplicateKeyCount} duplicate non-null key group(s); refusing to delete or merge rows automatically.`,
+      };
+    }
+
+    if (nullKeyCount > 0) {
+      if (nullKeyCount === 1 && !hasAppPreferences && hasRecognizableLegacySettingsCols) {
+        return {
+          tableExists: true,
+          mode: 'single_legacy_mappable',
+          rowCount,
+          presentColumns,
+          legacyColumns,
+          hasKeyColumn: true,
+          hasValueColumn,
+          hasUpdatedAtColumn,
+          nullKeyCount,
+          duplicateKeyCount: 0,
+          hasUniqueKeyIndex,
+          hasPrimaryKey,
+          canMapDeterministically: true,
+          targetKey: 'app_preferences',
+          conflictReason: null,
+        };
+      }
+
+      const reason = hasAppPreferences
+        ? `app_settings has ${nullKeyCount} row(s) with NULL/empty key while key='app_preferences' already exists; halting to prevent overwrite.`
+        : nullKeyCount > 1
+        ? `app_settings has ${nullKeyCount} rows with NULL/empty key; cannot deterministically assign keys without arbitrary values.`
+        : `app_settings has a NULL/empty key row without recognizable legacy columns; refusing arbitrary key assignment.`;
+
+      return {
+        tableExists: true,
+        mode: 'conflict_blocker',
+        rowCount,
+        presentColumns,
+        legacyColumns,
+        hasKeyColumn: true,
+        hasValueColumn,
+        hasUpdatedAtColumn,
+        nullKeyCount,
+        duplicateKeyCount: 0,
+        hasUniqueKeyIndex,
+        hasPrimaryKey,
+        canMapDeterministically: false,
+        targetKey: null,
+        conflictReason: reason,
+      };
+    }
+
+    return {
+      tableExists: true,
+      mode: 'v2_ready',
+      rowCount,
+      presentColumns,
+      legacyColumns,
+      hasKeyColumn: true,
+      hasValueColumn,
+      hasUpdatedAtColumn,
+      nullKeyCount: 0,
+      duplicateKeyCount: 0,
+      hasUniqueKeyIndex,
+      hasPrimaryKey,
+      canMapDeterministically: true,
+      targetKey: null,
+      conflictReason: null,
+    };
   }
 
   public async inspectPreflight(queryable: DbQueryable = this.db): Promise<SchemaPreflightReport> {
@@ -1114,6 +1369,13 @@ export class SchemaReconciler {
       (t) => t.event_object_table === 'raw_scrobbles' && t.trigger_name === 'trg_raw_scrobbles_immutable'
     );
 
+    const appSettingsCompatibility = await this.inspectAppSettingsCompatibility(
+      queryable,
+      existingTableSet,
+      colsByTable,
+      idxRes.rows
+    );
+
     // Data snapshot & backfill diagnostics
     let rawScrobblesCount = 0;
     let normalizedScrobblesCount = 0;
@@ -1123,6 +1385,7 @@ export class SchemaReconciler {
     let rawMissingReceivedAtCount = 0;
 
     const rawCols = colsByTable.get('raw_scrobbles');
+    const normCols = colsByTable.get('normalized_scrobbles');
     const hasRawTable = existingTableSet.has('raw_scrobbles');
     const hasNormTable = existingTableSet.has('normalized_scrobbles');
 
@@ -1158,7 +1421,7 @@ export class SchemaReconciler {
           `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL;`
         );
         rawMissingReceivedAtCount = Number(res.rows[0]?.c ?? 0);
-      } else if (rawCols?.has('ingested_at')) {
+      } else {
         rawMissingReceivedAtCount = rawScrobblesCount;
       }
     }
@@ -1168,7 +1431,7 @@ export class SchemaReconciler {
       normalizedScrobblesCount = Number(cRes.rows[0]?.c ?? 0);
     }
 
-    if (hasRawTable && hasNormTable) {
+    if (hasRawTable && hasNormTable && normCols?.has('raw_scrobble_id')) {
       const uRes = await queryable.query<{ c: string | number }>(
         `SELECT COUNT(*) AS c
          FROM raw_scrobbles r
@@ -1180,6 +1443,38 @@ export class SchemaReconciler {
 
     // Constraint & unique index validations
     const constraintValidations: SchemaConstraintValidation[] = [];
+
+    if (appSettingsCompatibility.tableExists) {
+      if (appSettingsCompatibility.mode === 'conflict_blocker') {
+        constraintValidations.push({
+          name: 'app_settings_key_migration',
+          table: 'app_settings',
+          kind: 'check',
+          alreadyPresent: false,
+          valid: false,
+          violationCount:
+            appSettingsCompatibility.duplicateKeyCount > 0
+              ? appSettingsCompatibility.duplicateKeyCount
+              : appSettingsCompatibility.nullKeyCount,
+          detail:
+            appSettingsCompatibility.conflictReason ||
+            'Ambiguous legacy rows in app_settings; halting compatibility migration cleanly.',
+          action: 'deferred_conflict',
+        });
+      } else if (appSettingsCompatibility.mode === 'single_legacy_mappable') {
+        constraintValidations.push({
+          name: 'app_settings_key_migration',
+          table: 'app_settings',
+          kind: 'check',
+          alreadyPresent: false,
+          valid: true,
+          violationCount: 0,
+          detail:
+            'Single legacy app_settings row can be deterministically mapped to key=app_preferences while preserving legacy columns.',
+          action: 'create',
+        });
+      }
+    }
 
     for (const idx of TARGET_INDEXES.filter((i) => i.unique)) {
       const alreadyPresent = !missingIndexes.some((m) => m.name === idx.name);
@@ -1249,17 +1544,22 @@ export class SchemaReconciler {
           detail = 'Pending payload_hash column addition and deterministic backfill before index creation.';
         }
       } else if (idx.validationKind === 'normalized_raw_id' && hasNormTable) {
-        const dupRes = await queryable.query<{ c: string | number }>(
-          `SELECT COUNT(*) AS c FROM (
-             SELECT raw_scrobble_id
-             FROM normalized_scrobbles
-             GROUP BY raw_scrobble_id
-             HAVING COUNT(*) > 1
-           ) d;`
-        );
-        violationCount = Number(dupRes.rows[0]?.c ?? 0);
-        if (violationCount > 0) {
-          detail = `${violationCount} duplicate raw_scrobble_id groups exist in normalized_scrobbles; deferring unique index.`;
+        if (normCols?.has('raw_scrobble_id')) {
+          const dupRes = await queryable.query<{ c: string | number }>(
+            `SELECT COUNT(*) AS c FROM (
+               SELECT raw_scrobble_id
+               FROM normalized_scrobbles
+               WHERE raw_scrobble_id IS NOT NULL
+               GROUP BY raw_scrobble_id
+               HAVING COUNT(*) > 1
+             ) d;`
+          );
+          violationCount = Number(dupRes.rows[0]?.c ?? 0);
+          if (violationCount > 0) {
+            detail = `${violationCount} duplicate raw_scrobble_id groups exist in normalized_scrobbles; deferring unique index.`;
+          }
+        } else {
+          detail = 'Pending raw_scrobble_id column addition on normalized_scrobbles before index creation.';
         }
       }
 
@@ -1295,7 +1595,21 @@ export class SchemaReconciler {
 
       const childCol = colsByTable.get(fk.table)?.get(fk.column);
       const parentCol = colsByTable.get(fk.refTable)?.get(fk.refColumn);
-      if (childCol && parentCol && childCol.udt_name !== parentCol.udt_name) {
+      if (!childCol || !parentCol) {
+        constraintValidations.push({
+          name: fk.name,
+          table: fk.table,
+          kind: 'foreign_key',
+          alreadyPresent,
+          valid: true,
+          violationCount: 0,
+          detail: 'Pending missing column addition before FK validation/creation.',
+          action: alreadyPresent ? 'none' : 'create',
+        });
+        continue;
+      }
+
+      if (childCol.udt_name !== parentCol.udt_name) {
         constraintValidations.push({
           name: fk.name,
           table: fk.table,
@@ -1344,6 +1658,21 @@ export class SchemaReconciler {
       action: hasImmutableTrigger ? 'none' : 'create',
     });
 
+    // Detect non-nullable target columns on existing tables still marked nullable or containing NULLs
+    const nonNullablePending: string[] = [];
+    for (const spec of TARGET_TABLES) {
+      if (!existingTableSet.has(spec.name)) continue;
+      const existingCols = colsByTable.get(spec.name);
+      if (!existingCols) continue;
+      for (const colSpec of spec.columns) {
+        if (colSpec.nullable) continue;
+        const meta = existingCols.get(colSpec.name);
+        if (meta && meta.is_nullable === 'YES') {
+          nonNullablePending.push(`${spec.name}.${colSpec.name}`);
+        }
+      }
+    }
+
     const blockingReasons: string[] = [];
     if (missingTables.length > 0) {
       blockingReasons.push(`Missing tables (${missingTables.length}): ${missingTables.join(', ')}`);
@@ -1353,9 +1682,25 @@ export class SchemaReconciler {
         `Missing columns (${missingColumns.length}): ${missingColumns.map((c) => `${c.table}.${c.column}`).join(', ')}`
       );
     }
+    if (appSettingsCompatibility.mode === 'conflict_blocker') {
+      blockingReasons.push(
+        `app_settings compatibility conflict: ${appSettingsCompatibility.conflictReason}`
+      );
+    } else if (appSettingsCompatibility.mode === 'single_legacy_mappable') {
+      blockingReasons.push(
+        'app_settings contains legacy unkeyed row awaiting deterministic migration to key=app_preferences.'
+      );
+    } else if (appSettingsCompatibility.tableExists && !appSettingsCompatibility.hasUniqueKeyIndex) {
+      blockingReasons.push('app_settings is missing a PRIMARY KEY or UNIQUE index on (key).');
+    }
     if (rawMissingSourceEventIdFromLegacyCount > 0 || rawMissingPayloadHashCount > 0 || rawMissingReceivedAtCount > 0) {
       blockingReasons.push(
         `Pending raw_scrobbles compatibility backfills (source_event_id=${rawMissingSourceEventIdFromLegacyCount}, payload_hash=${rawMissingPayloadHashCount}, received_at=${rawMissingReceivedAtCount}).`
+      );
+    }
+    if (nonNullablePending.length > 0) {
+      blockingReasons.push(
+        `Columns pending NOT NULL promotion (${nonNullablePending.length}): ${nonNullablePending.join(', ')}`
       );
     }
     if (missingIndexes.length > 0) {
@@ -1376,6 +1721,7 @@ export class SchemaReconciler {
       preservedLegacyColumns,
       missingIndexes,
       constraintValidations,
+      appSettingsCompatibility,
       legacyArchive: {
         neecapStorageExists,
         masterStoreExists,
@@ -1399,6 +1745,162 @@ export class SchemaReconciler {
     };
   }
 
+  private async readColumnsByTable(queryable: DbQueryable): Promise<Map<string, Map<string, InspectedColumnMeta>>> {
+    const colsRes = await queryable.query<InspectedColumnMeta & { table_name: string }>(
+      `SELECT table_name, column_name, data_type, udt_name, is_nullable, column_default
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+       ORDER BY table_name ASC, ordinal_position ASC;`
+    );
+    const colsByTable = new Map<string, Map<string, InspectedColumnMeta>>();
+    for (const row of colsRes.rows) {
+      let tableCols = colsByTable.get(row.table_name);
+      if (!tableCols) {
+        tableCols = new Map();
+        colsByTable.set(row.table_name, tableCols);
+      }
+      tableCols.set(row.column_name, row);
+    }
+    return colsByTable;
+  }
+
+  private async backfillAppSettingsInTx(
+    tx: DbQueryable,
+    colsByTable: Map<string, Map<string, InspectedColumnMeta>>,
+    appliedActions: string[],
+    deferredConstraints: Array<{ name: string; table: string; reason: string; violationCount: number }>
+  ): Promise<{ blocked: boolean }> {
+    const idxRes = await tx.query<{ indexname: string; tablename: string; indexdef?: string }>(
+      `SELECT indexname, tablename, indexdef
+       FROM pg_indexes
+       WHERE schemaname = 'public' AND tablename = 'app_settings';`
+    );
+    const existingSet = new Set(['app_settings']);
+    const compat = await this.inspectAppSettingsCompatibility(tx, existingSet, colsByTable, idxRes.rows);
+    const appCols = colsByTable.get('app_settings') ?? new Map<string, InspectedColumnMeta>();
+
+    if (compat.mode === 'conflict_blocker') {
+      deferredConstraints.push({
+        name: 'app_settings_key_migration',
+        table: 'app_settings',
+        reason:
+          compat.conflictReason ||
+          'app_settings contains unmapped or conflicting rows; migration halted without mutating or deleting data.',
+        violationCount:
+          compat.duplicateKeyCount > 0 ? compat.duplicateKeyCount : Math.max(compat.nullKeyCount, 1),
+      });
+      return { blocked: true };
+    }
+
+    if (compat.mode === 'single_legacy_mappable') {
+      // Read the single unkeyed legacy row strictly preserving all legacy columns
+      const selectable = ['listenbrainz_username', 'last_sync_at', 'auto_enrich_on_sync', 'sync_checkpoints', 'value', 'updated_at', 'created_at']
+        .filter((c) => appCols.has(c));
+      const rowRes = await tx.query<Record<string, unknown>>(
+        `SELECT ${selectable.length > 0 ? selectable.join(', ') : 'key'}
+         FROM app_settings
+         WHERE key IS NULL OR BTRIM(key) = ''
+         LIMIT 1;`
+      );
+      const legacyRow = rowRes.rows[0] ?? {};
+      const existingValue =
+        legacyRow.value && typeof legacyRow.value === 'object' && !Array.isArray(legacyRow.value)
+          ? (legacyRow.value as Record<string, unknown>)
+          : {};
+
+      const mappedPrefs = {
+        listenbrainzUsername:
+          typeof existingValue.listenbrainzUsername === 'string'
+            ? existingValue.listenbrainzUsername
+            : typeof legacyRow.listenbrainz_username === 'string'
+            ? legacyRow.listenbrainz_username
+            : '',
+        lastSyncAt:
+          existingValue.lastSyncAt !== undefined
+            ? existingValue.lastSyncAt
+            : legacyRow.last_sync_at
+            ? (() => {
+                const dt = new Date(legacyRow.last_sync_at as string | Date);
+                return Number.isNaN(dt.getTime())
+                  ? String(legacyRow.last_sync_at)
+                  : dt.toISOString();
+              })()
+            : null,
+        autoEnrichOnSync:
+          typeof existingValue.autoEnrichOnSync === 'boolean'
+            ? existingValue.autoEnrichOnSync
+            : Boolean(legacyRow.auto_enrich_on_sync ?? false),
+        syncCheckpoints:
+          existingValue.syncCheckpoints && typeof existingValue.syncCheckpoints === 'object'
+            ? existingValue.syncCheckpoints
+            : legacyRow.sync_checkpoints && typeof legacyRow.sync_checkpoints === 'object'
+            ? legacyRow.sync_checkpoints
+            : {},
+      };
+
+      await tx.query(
+        `UPDATE app_settings
+         SET key = 'app_preferences',
+             value = COALESCE($1::jsonb, '{}'::jsonb),
+             updated_at = COALESCE(updated_at, NOW())
+         WHERE key IS NULL OR BTRIM(key) = '';`,
+        [JSON.stringify(mappedPrefs)]
+      );
+      appliedActions.push(
+        'BACKFILL app_settings legacy configuration -> key=app_preferences (legacy columns & row preserved)'
+      );
+    }
+
+    // Ensure NULL value/updated_at defaults are backfilled for clean v2 rows too
+    if (compat.rowCount > 0) {
+      const nullValRes = await tx.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c FROM app_settings WHERE value IS NULL;`
+      );
+      if (Number(nullValRes.rows[0]?.c ?? 0) > 0) {
+        await tx.query(`UPDATE app_settings SET value = '{}'::jsonb WHERE value IS NULL;`);
+        appliedActions.push('BACKFILL app_settings.value NULL rows with {}::jsonb');
+      }
+      const nullUpdRes = await tx.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c FROM app_settings WHERE updated_at IS NULL;`
+      );
+      if (Number(nullUpdRes.rows[0]?.c ?? 0) > 0) {
+        await tx.query(`UPDATE app_settings SET updated_at = NOW() WHERE updated_at IS NULL;`);
+        appliedActions.push('BACKFILL app_settings.updated_at NULL rows with NOW()');
+      }
+    }
+
+    // Relax NOT NULL on preserved legacy columns for forward compatibility without removing columns/values
+    for (const legacyCol of APP_SETTINGS_KNOWN_LEGACY_COLS) {
+      const meta = appCols.get(legacyCol);
+      if (meta && meta.is_nullable === 'NO') {
+        await tx.query(`ALTER TABLE app_settings ALTER COLUMN ${legacyCol} DROP NOT NULL;`);
+        appliedActions.push(`ALTER TABLE app_settings ALTER COLUMN ${legacyCol} DROP NOT NULL (forward compatibility)`);
+      }
+    }
+
+    // Preserve legacy app_settings.id column while giving it a safe DEFAULT if none exists
+    const legacyIdMeta = appCols.get('id');
+    if (legacyIdMeta && !legacyIdMeta.column_default) {
+      const udt = (legacyIdMeta.udt_name || '').toLowerCase();
+      if (udt === 'uuid') {
+        await tx.query(`ALTER TABLE app_settings ALTER COLUMN id SET DEFAULT gen_random_uuid();`);
+        appliedActions.push('ALTER TABLE app_settings ALTER COLUMN id SET DEFAULT gen_random_uuid()');
+      } else if (udt === 'int2' || udt === 'int4' || udt === 'int8') {
+        await tx.query(`CREATE SEQUENCE IF NOT EXISTS app_settings_id_seq;`);
+        await tx.query(
+          `SELECT setval('app_settings_id_seq', GREATEST(COALESCE((SELECT MAX(id) FROM app_settings), 0), 1));`
+        );
+        await tx.query(`ALTER TABLE app_settings ALTER COLUMN id SET DEFAULT nextval('app_settings_id_seq');`);
+        appliedActions.push('ALTER TABLE app_settings ALTER COLUMN id SET DEFAULT nextval(app_settings_id_seq)');
+      } else if (udt === 'text' || udt === 'varchar' || udt === 'bpchar') {
+        await tx.query(`ALTER TABLE app_settings ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;`);
+        appliedActions.push('ALTER TABLE app_settings ALTER COLUMN id SET DEFAULT gen_random_uuid()::text');
+      }
+    }
+
+    return { blocked: false };
+  }
+
   private async applyReconciliationInTx(
     tx: DbQueryable,
     preflightBefore: SchemaPreflightReport
@@ -1415,7 +1917,7 @@ export class SchemaReconciler {
       violationCount: number;
     }> = [];
 
-    // 1. Create ONLY genuinely missing tables in dependency order
+    // Stage 2: Create ONLY genuinely missing base tables in dependency order
     const missingSet = new Set(preflightBefore.missingTables);
     for (const spec of TARGET_TABLES) {
       if (!missingSet.has(spec.name)) continue;
@@ -1423,7 +1925,9 @@ export class SchemaReconciler {
       appliedActions.push(`CREATE TABLE ${spec.name}`);
     }
 
-    // 2. Add missing columns to pre-existing tables without dropping legacy columns
+    // Stage 3: Add ALL missing columns to pre-existing tables STRICTLY AS NULLABLE
+    // (never NOT NULL and never DEFAULT during ADD COLUMN, so legacy rows are preserved
+    // and Stage 4 backfills can reliably populate values from legacy columns).
     const colsByTableMissing = new Map<string, SchemaColumnDiff[]>();
     for (const diff of preflightBefore.missingColumns) {
       const list = colsByTableMissing.get(diff.table) ?? [];
@@ -1436,18 +1940,16 @@ export class SchemaReconciler {
       for (const diff of diffs) {
         const colSpec = spec.columns.find((c) => c.name === diff.column);
         if (!colSpec) continue;
-        await tx.query(`ALTER TABLE ${spec.name} ADD COLUMN ${colSpec.addClause};`);
-        appliedActions.push(`ALTER TABLE ${spec.name} ADD COLUMN ${colSpec.name}`);
+        await tx.query(`ALTER TABLE ${spec.name} ADD COLUMN ${colSpec.nullableAddClause};`);
+        appliedActions.push(`ALTER TABLE ${spec.name} ADD COLUMN ${colSpec.name} (nullable)`);
       }
     }
 
-    // 3. Preserve legacy columns on raw_scrobbles compatibly & perform non-destructive adoption backfills
-    const rawColsRes = await tx.query<InspectedColumnMeta>(
-      `SELECT column_name, data_type, udt_name, is_nullable, column_default
-       FROM information_schema.columns
-       WHERE table_schema = 'public' AND table_name = 'raw_scrobbles';`
-    );
-    const rawColMap = new Map(rawColsRes.rows.map((r) => [r.column_name, r]));
+    // Refresh column metadata after Stage 3 before any Stage 4 backfills
+    const colsByTableAfterAdd = await this.readColumnsByTable(tx);
+
+    // Stage 4a: Preserve legacy columns on raw_scrobbles & perform deterministic adoption backfills
+    const rawColMap = colsByTableAfterAdd.get('raw_scrobbles') ?? new Map<string, InspectedColumnMeta>();
 
     const sourceScrobbleMeta = rawColMap.get('source_scrobble_id');
     if (sourceScrobbleMeta && sourceScrobbleMeta.is_nullable === 'NO') {
@@ -1460,7 +1962,31 @@ export class SchemaReconciler {
       appliedActions.push('ALTER TABLE raw_scrobbles ALTER COLUMN ingested_at SET DEFAULT NOW()');
     }
 
-    // If raw immutability trigger already existed prior to backfill, temporarily suspend ONLY during NULL adoption backfill
+    const receivedNullRes = await tx.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE received_at IS NULL;`
+    );
+    const receivedNullCount = Number(receivedNullRes.rows[0]?.c ?? 0);
+
+    let sourceEventBackfillCount = 0;
+    if (rawColMap.has('source_scrobble_id') && rawColMap.has('source_event_id')) {
+      const evtNullRes = await tx.query<{ c: string | number }>(
+        `SELECT COUNT(*) AS c FROM raw_scrobbles
+         WHERE source_event_id IS NULL AND source_scrobble_id IS NOT NULL AND source_scrobble_id <> '';`
+      );
+      sourceEventBackfillCount = Number(evtNullRes.rows[0]?.c ?? 0);
+    }
+
+    const missingHashRows = await tx.query<{ id: string; raw_payload: unknown }>(
+      `SELECT id, raw_payload
+       FROM raw_scrobbles
+       WHERE payload_hash IS NULL OR payload_hash = '';`
+    );
+
+    const nullStatusRes = await tx.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE processing_status IS NULL OR processing_status = '';`
+    );
+    const nullStatusCount = Number(nullStatusRes.rows[0]?.c ?? 0);
+
     const trigCheck = await tx.query<{ trigger_name: string }>(
       `SELECT trigger_name FROM information_schema.triggers
        WHERE trigger_schema = 'public' AND event_object_table = 'raw_scrobbles'
@@ -1468,25 +1994,24 @@ export class SchemaReconciler {
     );
     const hadTriggerBeforeBackfill = trigCheck.rows.length > 0;
     const needsRawAdoptionBackfill =
-      preflightBefore.backfillPlan.receivedAtFromIngestedAt > 0 ||
-      preflightBefore.backfillPlan.sourceEventIdFromSourceScrobbleId > 0 ||
-      preflightBefore.backfillPlan.payloadHashToCompute > 0;
+      receivedNullCount > 0 ||
+      sourceEventBackfillCount > 0 ||
+      missingHashRows.rows.length > 0 ||
+      nullStatusCount > 0;
 
     if (hadTriggerBeforeBackfill && needsRawAdoptionBackfill) {
       await tx.query(`DROP TRIGGER IF EXISTS trg_raw_scrobbles_immutable ON raw_scrobbles;`);
     }
 
-    if (preflightBefore.backfillPlan.receivedAtFromIngestedAt > 0) {
+    if (receivedNullCount > 0) {
       const expr = rawColMap.has('ingested_at')
         ? `COALESCE(received_at, ingested_at, NOW())`
         : `COALESCE(received_at, NOW())`;
-      await tx.query(
-        `UPDATE raw_scrobbles SET received_at = ${expr} WHERE received_at IS NULL;`
-      );
-      appliedActions.push(`BACKFILL raw_scrobbles.received_at (${preflightBefore.backfillPlan.receivedAtFromIngestedAt} rows)`);
+      await tx.query(`UPDATE raw_scrobbles SET received_at = ${expr} WHERE received_at IS NULL;`);
+      appliedActions.push(`BACKFILL raw_scrobbles.received_at (${receivedNullCount} rows)`);
     }
 
-    if (preflightBefore.backfillPlan.sourceEventIdFromSourceScrobbleId > 0 && rawColMap.has('source_scrobble_id')) {
+    if (sourceEventBackfillCount > 0) {
       await tx.query(
         `UPDATE raw_scrobbles
          SET source_event_id = source_scrobble_id
@@ -1495,32 +2020,30 @@ export class SchemaReconciler {
            AND source_scrobble_id <> '';`
       );
       appliedActions.push(
-        `BACKFILL raw_scrobbles.source_event_id from source_scrobble_id (${preflightBefore.backfillPlan.sourceEventIdFromSourceScrobbleId} rows)`
+        `BACKFILL raw_scrobbles.source_event_id from source_scrobble_id (${sourceEventBackfillCount} rows)`
       );
     }
 
-    if (preflightBefore.backfillPlan.payloadHashToCompute > 0) {
-      const missingHashRows = await tx.query<{ id: string; raw_payload: unknown }>(
-        `SELECT id, raw_payload
-         FROM raw_scrobbles
-         WHERE payload_hash IS NULL OR payload_hash = '';`
-      );
-      for (const row of missingHashRows.rows) {
-        const hash = computePayloadSha256(row.raw_payload ?? {});
-        await tx.query(`UPDATE raw_scrobbles SET payload_hash = $2 WHERE id = $1;`, [row.id, hash]);
-      }
-      if (missingHashRows.rows.length > 0) {
-        appliedActions.push(
-          `BACKFILL raw_scrobbles.payload_hash via SHA-256 (${missingHashRows.rows.length} rows; raw_payload untouched)`
+    if (missingHashRows.rows.length > 0) {
+      const chunkSize = 500;
+      for (let i = 0; i < missingHashRows.rows.length; i += chunkSize) {
+        const chunk = missingHashRows.rows.slice(i, i + chunkSize);
+        const ids = chunk.map((r) => r.id);
+        const hashes = chunk.map((r) => computePayloadSha256(r.raw_payload ?? {}));
+        await tx.query(
+          `UPDATE raw_scrobbles AS r
+           SET payload_hash = v.hash
+           FROM UNNEST($1::uuid[], $2::varchar[]) AS v(id, hash)
+           WHERE r.id = v.id;`,
+          [ids, hashes]
         );
       }
+      appliedActions.push(
+        `BACKFILL raw_scrobbles.payload_hash via SHA-256 (${missingHashRows.rows.length} rows; raw_payload untouched)`
+      );
     }
 
-    // Initialize NULL processing_status on raw_scrobbles based on matching normalized_scrobbles
-    const nullStatusRes = await tx.query<{ c: string | number }>(
-      `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE processing_status IS NULL OR processing_status = '';`
-    );
-    if (Number(nullStatusRes.rows[0]?.c ?? 0) > 0) {
+    if (nullStatusCount > 0) {
       await tx.query(`
         UPDATE raw_scrobbles r
         SET processing_status = CASE
@@ -1530,25 +2053,117 @@ export class SchemaReconciler {
         END
         WHERE r.processing_status IS NULL OR r.processing_status = '';
       `);
-      appliedActions.push(`BACKFILL raw_scrobbles.processing_status (${nullStatusRes.rows[0]?.c} rows)`);
+      appliedActions.push(`BACKFILL raw_scrobbles.processing_status (${nullStatusCount} rows)`);
     }
 
-    // Promote raw_scrobbles deferred NOT NULL columns when 0 NULLs remain
-    for (const colName of ['payload_hash', 'received_at', 'processing_status'] as const) {
-      const meta = rawColMap.get(colName);
-      if (!meta || meta.is_nullable === 'YES') {
-        const nullCnt = await tx.query<{ c: string | number }>(
-          `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE ${colName} IS NULL;`
+    const nullAttemptsRes = await tx.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM raw_scrobbles WHERE normalization_attempts IS NULL;`
+    );
+    if (Number(nullAttemptsRes.rows[0]?.c ?? 0) > 0) {
+      await tx.query(`UPDATE raw_scrobbles SET normalization_attempts = 0 WHERE normalization_attempts IS NULL;`);
+      appliedActions.push(`BACKFILL raw_scrobbles.normalization_attempts (${nullAttemptsRes.rows[0]?.c} rows)`);
+    }
+
+    // Stage 4b: app_settings legacy compatibility backfill (never invents arbitrary keys)
+    const { blocked: appSettingsBlocked } = await this.backfillAppSettingsInTx(
+      tx,
+      colsByTableAfterAdd,
+      appliedActions,
+      deferredConstraints
+    );
+
+    // Stage 4c: Backfill nullable-added default columns on all other pre-existing target tables
+    for (const spec of TARGET_TABLES) {
+      if (missingSet.has(spec.name)) continue;
+      if (spec.name === 'raw_scrobbles' || spec.name === 'app_settings') continue;
+      for (const colSpec of spec.columns) {
+        if (!colSpec.defaultExpr) continue;
+        const nullCntRes = await tx.query<{ c: string | number }>(
+          `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL;`
         );
-        if (Number(nullCnt.rows[0]?.c ?? 0) === 0) {
-          await tx.query(`ALTER TABLE raw_scrobbles ALTER COLUMN ${colName} SET NOT NULL;`);
-          appliedActions.push(`ALTER TABLE raw_scrobbles ALTER COLUMN ${colName} SET NOT NULL`);
+        const nullCnt = Number(nullCntRes.rows[0]?.c ?? 0);
+        if (nullCnt > 0) {
+          await tx.query(
+            `UPDATE ${spec.name} SET ${colSpec.name} = ${colSpec.defaultExpr} WHERE ${colSpec.name} IS NULL;`
+          );
+          appliedActions.push(`BACKFILL ${spec.name}.${colSpec.name} (${nullCnt} rows)`);
         }
       }
     }
 
-    // 4. Re-inspect constraints cleanly after backfills before creating indexes & FKs
+    // Stage 5: Validate NULLs, duplicates, and referential integrity AFTER all backfills
+    const colsByTablePrePromote = await this.readColumnsByTable(tx);
+    const columnsReadyForNotNull: Array<{ table: string; column: string }> = [];
+    for (const spec of TARGET_TABLES) {
+      if (missingSet.has(spec.name)) continue;
+      if (spec.name === 'app_settings' && appSettingsBlocked) continue;
+
+      const existingCols = colsByTablePrePromote.get(spec.name) ?? new Map<string, InspectedColumnMeta>();
+      for (const colSpec of spec.columns) {
+        if (colSpec.nullable) continue;
+        const meta = existingCols.get(colSpec.name);
+        if (!meta || meta.is_nullable === 'NO') continue;
+
+        const nullCntRes = await tx.query<{ c: string | number }>(
+          `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL;`
+        );
+        const nullCnt = Number(nullCntRes.rows[0]?.c ?? 0);
+        if (nullCnt > 0) {
+          deferredConstraints.push({
+            name: `not_null_${spec.name}_${colSpec.name}`,
+            table: spec.name,
+            reason: `${spec.name}.${colSpec.name} still has ${nullCnt} NULL value(s) after backfill; deferring NOT NULL without deleting rows.`,
+            violationCount: nullCnt,
+          });
+        } else {
+          columnsReadyForNotNull.push({ table: spec.name, column: colSpec.name });
+        }
+      }
+    }
+
     const postBackfillInspection = await this.inspectPreflight(tx);
+
+    // Stage 6: Apply DEFAULTs, validated NOT NULLs, unique/PK constraints, indexes, FKs, and trigger
+    for (const spec of TARGET_TABLES) {
+      if (missingSet.has(spec.name)) continue;
+      if (spec.name === 'app_settings' && appSettingsBlocked) continue;
+
+      const existingCols = colsByTablePrePromote.get(spec.name) ?? new Map<string, InspectedColumnMeta>();
+      for (const colSpec of spec.columns) {
+        if (!colSpec.defaultExpr) continue;
+        const meta = existingCols.get(colSpec.name);
+        if (meta && !meta.column_default) {
+          await tx.query(
+            `ALTER TABLE ${spec.name} ALTER COLUMN ${colSpec.name} SET DEFAULT ${colSpec.defaultExpr};`
+          );
+          appliedActions.push(
+            `ALTER TABLE ${spec.name} ALTER COLUMN ${colSpec.name} SET DEFAULT ${colSpec.defaultExpr}`
+          );
+        }
+      }
+    }
+
+    for (const item of columnsReadyForNotNull) {
+      await tx.query(`ALTER TABLE ${item.table} ALTER COLUMN ${item.column} SET NOT NULL;`);
+      appliedActions.push(`ALTER TABLE ${item.table} ALTER COLUMN ${item.column} SET NOT NULL`);
+    }
+
+    if (
+      postBackfillInspection.appSettingsCompatibility.tableExists &&
+      !appSettingsBlocked &&
+      !postBackfillInspection.appSettingsCompatibility.hasUniqueKeyIndex &&
+      postBackfillInspection.appSettingsCompatibility.duplicateKeyCount === 0 &&
+      postBackfillInspection.appSettingsCompatibility.nullKeyCount === 0
+    ) {
+      if (!postBackfillInspection.appSettingsCompatibility.hasPrimaryKey) {
+        await tx.query(`ALTER TABLE app_settings ADD CONSTRAINT app_settings_pkey PRIMARY KEY (key);`);
+        appliedActions.push('ADD PRIMARY KEY app_settings_pkey ON app_settings(key)');
+      } else {
+        await tx.query(`CREATE UNIQUE INDEX uq_app_settings_key ON app_settings (key);`);
+        appliedActions.push('CREATE UNIQUE INDEX uq_app_settings_key ON app_settings(key)');
+      }
+    }
+
     const missingIdxSet = new Set(postBackfillInspection.missingIndexes.map((m) => m.name));
     const validationByName = new Map(
       postBackfillInspection.constraintValidations.map((v) => [v.name, v])
@@ -1592,7 +2207,6 @@ export class SchemaReconciler {
       appliedActions.push(`ADD FOREIGN KEY ${fk.name} ON ${fk.table}(${fk.column})`);
     }
 
-    // 5. Install immutability function + trigger AFTER backfill succeeds
     const trigValidation = validationByName.get('trg_raw_scrobbles_immutable');
     if (trigValidation && (!trigValidation.alreadyPresent || (hadTriggerBeforeBackfill && needsRawAdoptionBackfill))) {
       await tx.query(IMMUTABILITY_FUNCTION_SQL);
@@ -1645,6 +2259,7 @@ export class SchemaReconciler {
       resolvedOutcome.deferredConstraints.length === 0 &&
       resolvedOutcome.preflightAfter.readyForOperationalCutover;
 
+    // Stage 7: Update migration tracking ONLY after all stages succeed cleanly
     if (verified) {
       await this.migrationManager.markReconciledMigrations(['0001', '0002'], execMs);
       resolvedOutcome.appliedActions.push(

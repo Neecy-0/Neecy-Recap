@@ -48,14 +48,23 @@ export class ApplicationRepository {
       autoEnrichOnSync: Boolean(settings.autoEnrichOnSync),
       syncCheckpoints: settings.syncCheckpoints ?? {},
     };
-    await db.query(
-      `INSERT INTO app_settings (key, value, updated_at)
-       VALUES ('app_preferences', $1::jsonb, NOW())
-       ON CONFLICT (key) DO UPDATE
-         SET value = EXCLUDED.value,
-             updated_at = NOW();`,
+    const upd = await db.query(
+      `UPDATE app_settings
+       SET value = $1::jsonb,
+           updated_at = NOW()
+       WHERE key = 'app_preferences';`,
       [JSON.stringify(clean)]
     );
+    if ((upd.rowCount ?? 0) === 0) {
+      await db.query(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES ('app_preferences', $1::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE
+           SET value = EXCLUDED.value,
+               updated_at = NOW();`,
+        [JSON.stringify(clean)]
+      );
+    }
     return clean;
   }
 
