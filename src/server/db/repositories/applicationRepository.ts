@@ -14,6 +14,14 @@ import type {
   WorkspaceRow,
 } from '../types.ts';
 
+/**
+ * Application preferences live in the key-value `app_settings` table under this key.
+ * The JSON value keeps the legacy AppSettings shape (listenbrainzUsername, lastSyncAt,
+ * autoEnrichOnSync, syncCheckpoints) for data compatibility; legacy `app_settings`
+ * columns are never read or written by the application.
+ */
+export const APP_SETTINGS_PREFERENCES_KEY = 'app_preferences';
+
 function toWorkspaceConfig(row: WorkspaceRow): WorkspaceConfig {
   return {
     id: row.id,
@@ -29,7 +37,7 @@ function toWorkspaceConfig(row: WorkspaceRow): WorkspaceConfig {
 export class ApplicationRepository {
   public async getSettings(db: DbQueryable): Promise<AppSettings> {
     const res = await db.query<AppSettingRow>(
-      `SELECT key, value FROM app_settings WHERE key = 'app_preferences' LIMIT 1;`
+      `SELECT key, value FROM app_settings WHERE key = '${APP_SETTINGS_PREFERENCES_KEY}' LIMIT 1;`
     );
     const val = (res.rows[0]?.value ?? {}) as Partial<AppSettings>;
     return {
@@ -52,13 +60,13 @@ export class ApplicationRepository {
       `UPDATE app_settings
        SET value = $1::jsonb,
            updated_at = NOW()
-       WHERE key = 'app_preferences';`,
+       WHERE key = '${APP_SETTINGS_PREFERENCES_KEY}';`,
       [JSON.stringify(clean)]
     );
     if ((upd.rowCount ?? 0) === 0) {
       await db.query(
         `INSERT INTO app_settings (key, value, updated_at)
-         VALUES ('app_preferences', $1::jsonb, NOW())
+         VALUES ('${APP_SETTINGS_PREFERENCES_KEY}', $1::jsonb, NOW())
          ON CONFLICT (key) DO UPDATE
            SET value = EXCLUDED.value,
                updated_at = NOW();`,

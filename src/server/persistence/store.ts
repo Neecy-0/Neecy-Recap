@@ -16,6 +16,7 @@ import type {
   WorkspaceConfig,
 } from '../../shared/types.ts';
 import { computePayloadSha256 } from '../db/repositories/listeningRepository.ts';
+import { assertRawArchiveDeletionBlocked } from '../db/rawArchivePolicy.ts';
 import type { DbHealthStatus } from '../db/types.ts';
 import { deriveMainAndSubGenre } from '../domain/genreClassifier.ts';
 import type { RecordingDimensionMetadata } from '../integrations/listenbrainz.ts';
@@ -939,29 +940,13 @@ export class PersistenceStore {
 
   /**
    * Permanent Raw Retention Guard:
-   * In Neon relational mode, deleting Raw & Normalized listening data is prohibited without explicit approval.
+   * Raw scrobbles are a permanent source archive. No application service deletes them —
+   * not in Neon relational mode and not in local fallback mode. This method always refuses;
+   * it never clears Raw, Normalized, checkpoint, or settings state.
    */
-  public clearListeningData(explicitApproval?: string): void {
-    if (this.neonGateway.isConfigured()) {
-      const approved =
-        process.env.ALLOW_RAW_LISTENING_DELETE === 'true' &&
-        explicitApproval === 'DELETE_RAW_AND_NORMALIZED';
-      if (!approved) {
-        throw new Error(
-          'Production Raw & Normalized retention policy forbids unapproved deletion in Neon PostgreSQL mode.'
-        );
-      }
-    }
-
-    this.state.rawScrobbles = [];
-    this.state.normalizedScrobbles = [];
-    this.state.artists = [];
-    this.state.albums = [];
-    this.state.tracks = [];
-    this.state.settings.lastSyncAt = null;
-    this.state.settings.syncCheckpoints = {};
-    this.dedupIndex.clear();
-    this.writeLocalFile();
+  public clearListeningData(explicitApproval?: string): never {
+    void explicitApproval;
+    return assertRawArchiveDeletionBlocked('deleting listening data');
   }
 
   public async createJobAsync(type: SyncJob['type'], message: string): Promise<SyncJob> {

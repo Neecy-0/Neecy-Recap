@@ -104,10 +104,6 @@ export const api = {
     return requestJson<{ job: SyncJob }>('/api/v1/scrobbles/enrich', { method: 'POST' });
   },
 
-  clearListeningData(): Promise<{ ok: boolean; dataStatus: DataStatusSummary }> {
-    return requestJson('/api/v1/scrobbles', { method: 'DELETE' });
-  },
-
   getJob(jobId: string): Promise<{ job: SyncJob }> {
     return requestJson<{ job: SyncJob }>(`/api/v1/jobs/${jobId}`);
   },

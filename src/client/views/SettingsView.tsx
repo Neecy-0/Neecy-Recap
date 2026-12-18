@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Database, Download, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Database, Download, RefreshCw, Sparkles, Upload } from 'lucide-react';
 import type { DataStatusSummary, ListenBrainzSyncMode, SyncCheckpoint, SyncJob } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatLocalDate, formatLocalDateTime } from '../lib/time.ts';
@@ -150,18 +150,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleClearLocalCache = async () => {
     await clearAllLocalCache();
     onNotify('Cleared IndexedDB local drafts & cache. Server records remain intact.');
-  };
-
-  const handleClearListeningData = async () => {
-    try {
-      const res = await api.clearListeningData();
-      setDataStatus(res.dataStatus);
-      onDataChanged();
-      onNotify('Deleted all Raw & Normalized listening data. Saved workspaces remain intact.');
-      loadAll();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to delete listening data', 'error');
-    }
   };
 
   return (
@@ -409,10 +397,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
           <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-            Persistence & Controlled Deletion
+            Persistence & Archive Retention
           </h2>
           <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
-            Listening Data and Workspace deletion remain strictly separate. Clearing IndexedDB local drafts does not remove saved server data.
+            Listening records are a permanent archive: Raw scrobbles are kept as the source of record and cannot be deleted from the app. Clearing IndexedDB local drafts does not remove saved server data.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -422,14 +410,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <Database className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Clear IndexedDB Cache</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleClearListeningData}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DC2626]/40 dark:border-[#F87171]/50 text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/10 dark:hover:bg-[#F87171]/15 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Delete Listening Data</span>
             </button>
           </div>
         </div>

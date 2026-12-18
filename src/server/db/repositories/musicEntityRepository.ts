@@ -1,5 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { MetadataStatus } from '../../../shared/types.ts';
+import {
+  ExternalEntityIdentityError,
+  resolveExternalEntityTargetTable,
+  validateExternalEntityLinkShape,
+} from '../externalEntityPolicy.ts';
 import type {
   AlbumRow,
   AreaRow,
@@ -93,6 +98,42 @@ export class MusicEntityRepository {
     return res.rows[0]?.entity_uuid ?? null;
   }
 
+  /**
+   * Validates the entity_type -> entity_uuid relationship before inserting or updating
+   * an external identity. Existing links are never rewritten or removed here.
+   */
+  private async assertExternalEntityTargetExists(
+    db: DbQueryable,
+    entityType: string,
+    entityUuid: string
+  ): Promise<void> {
+    const targetTable = resolveExternalEntityTargetTable(entityType);
+    if (targetTable === 'artists') {
+      const artist = await this.getArtistById(db, entityUuid);
+      if (!artist) {
+        throw new ExternalEntityIdentityError(
+          `external_entity_ids.entity_uuid ${entityUuid} does not reference an existing artists row for entity_type "${entityType}".`
+        );
+      }
+      return;
+    }
+    if (targetTable === 'albums') {
+      const album = await this.getAlbumById(db, entityUuid);
+      if (!album) {
+        throw new ExternalEntityIdentityError(
+          `external_entity_ids.entity_uuid ${entityUuid} does not reference an existing albums row for entity_type "${entityType}".`
+        );
+      }
+      return;
+    }
+    const track = await this.getTrackById(db, entityUuid);
+    if (!track) {
+      throw new ExternalEntityIdentityError(
+        `external_entity_ids.entity_uuid ${entityUuid} does not reference an existing tracks row for entity_type "${entityType}".`
+      );
+    }
+  }
+
   public async linkExternalId(
     db: DbQueryable,
     input: {
@@ -104,7 +145,15 @@ export class MusicEntityRepository {
       confidence?: number;
     }
   ): Promise<ExternalEntityIdRow> {
-    const cleanExt = input.externalId.trim();
+    const validated = validateExternalEntityLinkShape({
+      entityType: input.entityType,
+      externalId: input.externalId,
+      entityUuid: input.entityUuid,
+    });
+
+    // Reject links whose target row does not exist in the internal entity table.
+    await this.assertExternalEntityTargetExists(db, validated.entityType, validated.entityUuid);
+
     const res = await db.query<ExternalEntityIdRow>(
       `INSERT INTO external_entity_ids (
          id, provider, entity_type, external_id, entity_uuid, is_primary, confidence, created_at, updated_at
@@ -116,9 +165,9 @@ export class MusicEntityRepository {
       [
         uuidv4(),
         input.provider,
-        input.entityType,
-        cleanExt,
-        input.entityUuid,
+        validated.entityType,
+        validated.externalId,
+        validated.entityUuid,
         input.isPrimary ?? true,
         input.confidence ?? 1.0,
       ]

@@ -1515,6 +1515,19 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         }
         return { rows: [] as T[], rowCount: state.rawScrobbles.length };
       }
+      // Simulate trg_raw_scrobbles_immutable for any other UPDATE touching source archive columns
+      const setClauseStart = clean.toUpperCase().indexOf(' SET ');
+      const whereClauseStart = clean.toUpperCase().indexOf(' WHERE ');
+      const setClause =
+        setClauseStart >= 0
+          ? clean.slice(setClauseStart, whereClauseStart > setClauseStart ? whereClauseStart : undefined)
+          : '';
+      if (
+        hasTrigger &&
+        /\b(id|raw_payload|source_id|source_event_id|payload_hash|received_at)\s*=/i.test(setClause)
+      ) {
+        throw new Error('raw_scrobbles immutable source archive fields cannot be modified');
+      }
       const [rawId, status, errorMsg] = params as [
         string,
         RawScrobbleRow['processing_status'],

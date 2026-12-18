@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import type { MetadataStatus, ProcessingStatus, SourceType } from '../../../shared/types.ts';
+import { assertRawArchiveUpdateAllowed } from '../rawArchivePolicy.ts';
 import type {
   DbQueryable,
   IngestionBatchRow,
@@ -208,7 +209,8 @@ export class ListeningRepository {
 
   /**
    * Updates ONLY operational processing metadata on raw_scrobbles.
-   * Immutable raw_payload, source_id, source_event_id, payload_hash, and received_at are untouched.
+   * Immutable id, raw_payload, source_id, source_event_id, payload_hash, and received_at are untouched.
+   * There is intentionally no delete method: Raw is a permanent archive and deduplication never removes it.
    */
   public async updateRawOperationalStatus(
     db: DbQueryable,
@@ -216,6 +218,12 @@ export class ListeningRepository {
     status: RawOperationalStatus,
     errorMessage?: string | null
   ): Promise<void> {
+    assertRawArchiveUpdateAllowed([
+      'processing_status',
+      'normalization_attempts',
+      'last_error',
+      'last_normalized_at',
+    ]);
     await db.query(
       `UPDATE raw_scrobbles
        SET processing_status = $2,
