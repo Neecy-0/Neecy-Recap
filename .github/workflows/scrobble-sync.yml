@@ -1,0 +1,61 @@
+name: Scrobble Sync
+
+# Independent automation #1: ListenBrainz -> Raw -> Normalize -> checkpoint.
+# Does NOT run metadata enrichment (see metadata-enrichment.yml).
+
+on:
+  schedule:
+    # Every 6 hours at minute 0 (UTC). GitHub Actions cron is always UTC.
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sync mode (smart, older_batch, full_history, new_only)'
+        required: false
+        default: 'smart'
+        type: choice
+        options:
+          - smart
+          - older_batch
+          - full_history
+          - new_only
+      max_pages:
+        description: 'Maximum backward pages for this run (1-50)'
+        required: false
+        default: '3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrobble-sync
+  cancel-in-progress: false
+
+jobs:
+  scrobble-sync:
+    name: Run scrobble sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run scrobble sync entry point
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LISTENBRAINZ_USER: ${{ secrets.LISTENBRAINZ_USER }}
+          LISTENBRAINZ_USERNAME: ${{ secrets.LISTENBRAINZ_USER }}
+          LISTENBRAINZ_TOKEN: ${{ secrets.LISTENBRAINZ_TOKEN }}
+          MUSICBRAINZ_USER: ${{ secrets.MUSICBRAINZ_USER }}
+          SYNC_MODE: ${{ inputs.mode || 'smart' }}
+          SYNC_MAX_PAGES: ${{ inputs.max_pages || '3' }}
+        run: npx tsx scripts/scrobble-sync.ts
