@@ -2267,6 +2267,22 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     // Workspaces & revisions
+    if (clean === 'SELECT COUNT(*) AS c FROM workspaces;') {
+      this.assertTableExists(state, 'workspaces');
+      return { rows: [{ c: state.workspaces.length }] as unknown as T[], rowCount: 1 };
+    }
+    if (
+      clean.startsWith('SELECT id') &&
+      clean.includes(' FROM workspaces')
+    ) {
+      this.assertTableExists(state, 'workspaces');
+      const filtered = clean.includes('WHERE canvas IS NULL OR blocks IS NULL')
+        ? state.workspaces.filter((w) => !w.canvas || !w.blocks)
+        : clean.includes('WHERE canvas IS NULL')
+        ? state.workspaces.filter((w) => !w.canvas)
+        : state.workspaces;
+      return { rows: filtered as unknown as T[], rowCount: filtered.length };
+    }
     if (clean.startsWith('SELECT * FROM workspaces WHERE deleted_at IS NULL')) {
       this.assertTableExists(state, 'workspaces');
       const rows = [...state.workspaces]

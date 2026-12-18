@@ -10,6 +10,7 @@ import type {
   SchemaConstraintValidation,
   SchemaPreflightReport,
   SchemaReconciliationResult,
+  WorkspacesCompatibilityReport,
 } from './types.ts';
 
 interface TargetColumnSpec {
@@ -995,6 +996,7 @@ const LEGACY_PRESERVED_COLUMNS = new Map<string, string[]>([
       'created_at',
     ],
   ],
+  ['workspaces', ['config']],
 ]);
 
 const APP_SETTINGS_KNOWN_LEGACY_COLS = [
@@ -1105,6 +1107,114 @@ function rowNeedsLegacyPrefsMigration(
     valDefaultFalseWhileEmpty ||
     valMissingCheckpoints
   );
+}
+
+function parseLegacyWorkspaceConfigObject(
+  raw: unknown
+): { ok: true; value: Record<string, unknown> } | { ok: false; reason: string } {
+  if (raw === null || raw === undefined) {
+    return { ok: false, reason: 'workspaces.config is NULL.' };
+  }
+  let candidate: unknown = raw;
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (!trimmed) {
+      return { ok: false, reason: 'workspaces.config is an empty string.' };
+    }
+    try {
+      candidate = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, reason: 'workspaces.config contains malformed JSON.' };
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return { ok: false, reason: 'workspaces.config must be a JSON object.' };
+  }
+  return { ok: true, value: candidate as Record<string, unknown> };
+}
+
+function isValidWorkspaceCanvasObject(
+  candidate: unknown
+): candidate is Record<string, unknown> {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return false;
+  }
+  const c = candidate as Record<string, unknown>;
+  return (
+    typeof c.width === 'number' &&
+    Number.isFinite(c.width) &&
+    c.width > 0 &&
+    typeof c.height === 'number' &&
+    Number.isFinite(c.height) &&
+    c.height > 0 &&
+    typeof c.preset === 'string' &&
+    c.preset.trim().length > 0 &&
+    typeof c.backgroundColor === 'string' &&
+    c.backgroundColor.trim().length > 0 &&
+    typeof c.showGrid === 'boolean' &&
+    typeof c.snapToGrid === 'boolean' &&
+    typeof c.gridSize === 'number' &&
+    Number.isFinite(c.gridSize) &&
+    c.gridSize > 0 &&
+    (c.locked === undefined || typeof c.locked === 'boolean')
+  );
+}
+
+function extractCanvasFromLegacyWorkspaceConfig(
+  rawConfig: unknown
+): { ok: true; canvas: Record<string, unknown> } | { ok: false; reason: string } {
+  const parsed = parseLegacyWorkspaceConfigObject(rawConfig);
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const obj = parsed.value;
+  if ('canvas' in obj) {
+    let canvasCandidate: unknown = obj.canvas;
+    if (typeof canvasCandidate === 'string') {
+      try {
+        canvasCandidate = JSON.parse(canvasCandidate);
+      } catch {
+        return { ok: false, reason: 'workspaces.config.canvas contains malformed JSON string.' };
+      }
+    }
+    if (!isValidWorkspaceCanvasObject(canvasCandidate)) {
+      return {
+        ok: false,
+        reason: 'workspaces.config.canvas is missing required canvas fields or is empty.',
+      };
+    }
+    return { ok: true, canvas: canvasCandidate };
+  }
+  if (isValidWorkspaceCanvasObject(obj)) {
+    return { ok: true, canvas: obj };
+  }
+  return {
+    ok: false,
+    reason: 'workspaces.config does not contain a valid deterministic canvas object.',
+  };
+}
+
+function extractBlocksFromLegacyWorkspaceConfig(
+  rawConfig: unknown
+):
+  | { ok: true; hasBlocks: true; blocks: unknown[] }
+  | { ok: true; hasBlocks: false }
+  | { ok: false; reason: string } {
+  const parsed = parseLegacyWorkspaceConfigObject(rawConfig);
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const obj = parsed.value;
+  if (!('blocks' in obj) || obj.blocks === undefined) {
+    return { ok: true, hasBlocks: false };
+  }
+  if (Array.isArray(obj.blocks)) {
+    return { ok: true, hasBlocks: true, blocks: obj.blocks };
+  }
+  return {
+    ok: false,
+    reason: 'workspaces.config.blocks exists but is not a JSON array.',
+  };
 }
 
 export class SchemaReconciler {
@@ -1493,6 +1603,133 @@ export class SchemaReconciler {
     };
   }
 
+  private async inspectWorkspacesCompatibility(
+    queryable: DbQueryable,
+    existingTableSet: Set<string>,
+    colsByTable: Map<string, Map<string, InspectedColumnMeta>>
+  ): Promise<WorkspacesCompatibilityReport> {
+    if (!existingTableSet.has('workspaces')) {
+      return {
+        tableExists: false,
+        rowCount: 0,
+        hasConfigColumn: false,
+        hasCanvasColumn: false,
+        hasBlocksColumn: false,
+        configIsNotNull: false,
+        nullCanvasCount: 0,
+        backfillableCanvasFromConfigCount: 0,
+        backfillableBlocksFromConfigCount: 0,
+        unmappableCanvasCount: 0,
+        unmappableBlocksCount: 0,
+        canMapDeterministically: true,
+        conflictReason: null,
+      };
+    }
+
+    const colMap = colsByTable.get('workspaces') ?? new Map<string, InspectedColumnMeta>();
+    const hasConfigColumn = colMap.has('config');
+    const hasCanvasColumn = colMap.has('canvas');
+    const hasBlocksColumn = colMap.has('blocks');
+    const configIsNotNull = colMap.get('config')?.is_nullable === 'NO';
+
+    const countRes = await queryable.query<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM workspaces;`
+    );
+    const rowCount = Number(countRes.rows[0]?.c ?? 0);
+
+    if (rowCount === 0) {
+      return {
+        tableExists: true,
+        rowCount: 0,
+        hasConfigColumn,
+        hasCanvasColumn,
+        hasBlocksColumn,
+        configIsNotNull,
+        nullCanvasCount: 0,
+        backfillableCanvasFromConfigCount: 0,
+        backfillableBlocksFromConfigCount: 0,
+        unmappableCanvasCount: 0,
+        unmappableBlocksCount: 0,
+        canMapDeterministically: true,
+        conflictReason: null,
+      };
+    }
+
+    const selectCols = [
+      'id',
+      ...(hasConfigColumn ? ['config'] : []),
+      ...(hasCanvasColumn ? ['canvas'] : []),
+      ...(hasBlocksColumn ? ['blocks'] : []),
+    ];
+    const whereClause =
+      hasCanvasColumn && hasBlocksColumn
+        ? `WHERE canvas IS NULL OR blocks IS NULL`
+        : hasCanvasColumn && !hasConfigColumn
+        ? `WHERE canvas IS NULL`
+        : '';
+
+    const rowsRes = await queryable.query<{
+      id: string;
+      config?: unknown;
+      canvas?: unknown;
+      blocks?: unknown;
+    }>(`SELECT ${selectCols.join(', ')} FROM workspaces${whereClause ? ` ${whereClause}` : ''};`);
+
+    let nullCanvasCount = 0;
+    let backfillableCanvasFromConfigCount = 0;
+    let backfillableBlocksFromConfigCount = 0;
+    let unmappableCanvasCount = 0;
+    let unmappableBlocksCount = 0;
+    let conflictReason: string | null = null;
+
+    for (const row of rowsRes.rows) {
+      const missingCanvas = !hasCanvasColumn || row.canvas === null || row.canvas === undefined;
+      if (missingCanvas) {
+        nullCanvasCount += 1;
+        if (!hasConfigColumn) {
+          unmappableCanvasCount += 1;
+          conflictReason ??=
+            'workspaces has row(s) missing canvas and no legacy config column; refusing synthetic default.';
+        } else {
+          const extracted = extractCanvasFromLegacyWorkspaceConfig(row.config);
+          if (extracted.ok) {
+            backfillableCanvasFromConfigCount += 1;
+          } else {
+            unmappableCanvasCount += 1;
+            conflictReason ??= `workspaces row ${row.id}: ${extracted.reason}`;
+          }
+        }
+      }
+
+      const missingBlocks = !hasBlocksColumn || row.blocks === null || row.blocks === undefined;
+      if (missingBlocks && hasConfigColumn) {
+        const extractedBlocks = extractBlocksFromLegacyWorkspaceConfig(row.config);
+        if (!extractedBlocks.ok) {
+          unmappableBlocksCount += 1;
+          conflictReason ??= `workspaces row ${row.id}: ${extractedBlocks.reason}`;
+        } else if (extractedBlocks.hasBlocks) {
+          backfillableBlocksFromConfigCount += 1;
+        }
+      }
+    }
+
+    return {
+      tableExists: true,
+      rowCount,
+      hasConfigColumn,
+      hasCanvasColumn,
+      hasBlocksColumn,
+      configIsNotNull,
+      nullCanvasCount,
+      backfillableCanvasFromConfigCount,
+      backfillableBlocksFromConfigCount,
+      unmappableCanvasCount,
+      unmappableBlocksCount,
+      canMapDeterministically: unmappableCanvasCount === 0 && unmappableBlocksCount === 0,
+      conflictReason,
+    };
+  }
+
   public async inspectPreflight(queryable: DbQueryable = this.db): Promise<SchemaPreflightReport> {
     const inspectedAt = new Date().toISOString();
 
@@ -1627,6 +1864,11 @@ export class SchemaReconciler {
       colsByTable,
       idxRes.rows
     );
+    const workspacesCompatibility = await this.inspectWorkspacesCompatibility(
+      queryable,
+      existingTableSet,
+      colsByTable
+    );
 
     // Data snapshot & backfill diagnostics
     let rawScrobblesCount = 0;
@@ -1736,6 +1978,39 @@ export class SchemaReconciler {
           violationCount: 0,
           detail:
             'Single legacy app_settings row can be deterministically mapped to key=app_preferences while preserving legacy columns.',
+          action: 'create',
+        });
+      }
+    }
+
+    if (workspacesCompatibility.tableExists) {
+      if (!workspacesCompatibility.canMapDeterministically) {
+        constraintValidations.push({
+          name: 'workspaces_canvas_backfill',
+          table: 'workspaces',
+          kind: 'check',
+          alreadyPresent: false,
+          valid: false,
+          violationCount:
+            workspacesCompatibility.unmappableCanvasCount +
+            workspacesCompatibility.unmappableBlocksCount,
+          detail:
+            workspacesCompatibility.conflictReason ||
+            'workspaces contains rows with NULL/missing canvas and unmappable legacy config; refusing synthetic defaults.',
+          action: 'deferred_conflict',
+        });
+      } else if (
+        workspacesCompatibility.backfillableCanvasFromConfigCount > 0 ||
+        workspacesCompatibility.backfillableBlocksFromConfigCount > 0
+      ) {
+        constraintValidations.push({
+          name: 'workspaces_canvas_backfill',
+          table: 'workspaces',
+          kind: 'check',
+          alreadyPresent: false,
+          valid: true,
+          violationCount: 0,
+          detail: `${workspacesCompatibility.backfillableCanvasFromConfigCount} legacy workspaces row(s) can be deterministically backfilled from config.canvas (and ${workspacesCompatibility.backfillableBlocksFromConfigCount} from config.blocks) while preserving legacy config.`,
           action: 'create',
         });
       }
@@ -1940,6 +2215,9 @@ export class SchemaReconciler {
         }
         // Check invalid NULL or blank historical values on existing required columns without synthetic defaults
         if (spec.name === 'app_settings') continue;
+        if (spec.name === 'workspaces' && (colSpec.name === 'canvas' || colSpec.name === 'blocks')) {
+          continue;
+        }
         if (spec.name === 'raw_scrobbles' && (colSpec.name === 'payload_hash' || colSpec.name === 'received_at' || colSpec.name === 'processing_status')) {
           continue;
         }
@@ -2012,6 +2290,19 @@ export class SchemaReconciler {
     if (missingIndexes.length > 0) {
       blockingReasons.push(`Missing indexes (${missingIndexes.length}): ${missingIndexes.map((i) => i.name).join(', ')}`);
     }
+    if (workspacesCompatibility.tableExists && !workspacesCompatibility.canMapDeterministically) {
+      blockingReasons.push(
+        `workspaces compatibility conflict: ${workspacesCompatibility.conflictReason}`
+      );
+    } else if (
+      workspacesCompatibility.tableExists &&
+      workspacesCompatibility.nullCanvasCount > 0 &&
+      workspacesCompatibility.backfillableCanvasFromConfigCount > 0
+    ) {
+      blockingReasons.push(
+        `workspaces contains ${workspacesCompatibility.backfillableCanvasFromConfigCount} row(s) awaiting deterministic config.canvas backfill.`
+      );
+    }
     const deferred = constraintValidations.filter((v) => v.action === 'deferred_conflict');
     if (deferred.length > 0) {
       blockingReasons.push(
@@ -2028,6 +2319,7 @@ export class SchemaReconciler {
       missingIndexes,
       constraintValidations,
       appSettingsCompatibility,
+      workspacesCompatibility,
       legacyArchive: {
         neecapStorageExists,
         masterStoreExists,
@@ -2236,6 +2528,108 @@ export class SchemaReconciler {
     return { blocked: false };
   }
 
+  private async backfillWorkspacesInTx(
+    tx: DbQueryable,
+    colsByTable: Map<string, Map<string, InspectedColumnMeta>>,
+    appliedActions: string[],
+    deferredConstraints: Array<{ name: string; table: string; reason: string; violationCount: number }>
+  ): Promise<void> {
+    const wsCols = colsByTable.get('workspaces');
+    if (!wsCols) return;
+
+    // Preserve legacy workspaces.config column & data while relaxing NOT NULL for v2 inserts
+    const configMeta = wsCols.get('config');
+    if (configMeta && configMeta.is_nullable === 'NO') {
+      await tx.query(`ALTER TABLE workspaces ALTER COLUMN config DROP NOT NULL;`);
+      appliedActions.push('ALTER TABLE workspaces ALTER COLUMN config DROP NOT NULL (forward compatibility)');
+    }
+
+    if (!wsCols.has('config') || (!wsCols.has('canvas') && !wsCols.has('blocks'))) {
+      return;
+    }
+
+    const selectCols = [
+      'id',
+      'config',
+      ...(wsCols.has('canvas') ? ['canvas'] : []),
+      ...(wsCols.has('blocks') ? ['blocks'] : []),
+    ];
+    const conds: string[] = [];
+    if (wsCols.has('canvas')) conds.push('canvas IS NULL');
+    if (wsCols.has('blocks')) conds.push('blocks IS NULL');
+
+    const rowsRes = await tx.query<{
+      id: string;
+      config: unknown;
+      canvas?: unknown;
+      blocks?: unknown;
+    }>(`SELECT ${selectCols.join(', ')} FROM workspaces WHERE ${conds.join(' OR ')};`);
+
+    let backfilledCanvasCount = 0;
+    let backfilledBlocksCount = 0;
+    let unmappableCanvasCount = 0;
+    let unmappableBlocksCount = 0;
+    let firstCanvasError: string | null = null;
+    let firstBlocksError: string | null = null;
+
+    for (const row of rowsRes.rows) {
+      if (wsCols.has('canvas') && (row.canvas === null || row.canvas === undefined)) {
+        const extractedCanvas = extractCanvasFromLegacyWorkspaceConfig(row.config);
+        if (extractedCanvas.ok) {
+          await tx.query(
+            `UPDATE workspaces SET canvas = $1::jsonb WHERE id = $2 AND canvas IS NULL;`,
+            [JSON.stringify(extractedCanvas.canvas), row.id]
+          );
+          backfilledCanvasCount += 1;
+        } else {
+          unmappableCanvasCount += 1;
+          firstCanvasError ??= `Workspace ${row.id}: ${extractedCanvas.reason}`;
+        }
+      }
+
+      if (wsCols.has('blocks') && (row.blocks === null || row.blocks === undefined)) {
+        const extractedBlocks = extractBlocksFromLegacyWorkspaceConfig(row.config);
+        if (!extractedBlocks.ok) {
+          unmappableBlocksCount += 1;
+          firstBlocksError ??= `Workspace ${row.id}: ${extractedBlocks.reason}`;
+        } else if (extractedBlocks.hasBlocks) {
+          await tx.query(
+            `UPDATE workspaces SET blocks = $1::jsonb WHERE id = $2 AND blocks IS NULL;`,
+            [JSON.stringify(extractedBlocks.blocks), row.id]
+          );
+          backfilledBlocksCount += 1;
+        }
+      }
+    }
+
+    if (backfilledCanvasCount > 0) {
+      appliedActions.push(
+        `BACKFILL workspaces.canvas from legacy config.canvas (${backfilledCanvasCount} rows; legacy config preserved)`
+      );
+    }
+    if (backfilledBlocksCount > 0) {
+      appliedActions.push(
+        `BACKFILL workspaces.blocks from legacy config.blocks (${backfilledBlocksCount} rows; legacy config preserved)`
+      );
+    }
+    if (unmappableCanvasCount > 0) {
+      deferredConstraints.push({
+        name: 'workspaces_canvas_backfill',
+        table: 'workspaces',
+        reason: `${firstCanvasError} Refusing synthetic '{}' or fabricated canvas defaults.`,
+        violationCount: unmappableCanvasCount,
+      });
+    }
+    if (unmappableBlocksCount > 0) {
+      deferredConstraints.push({
+        name: 'workspaces_blocks_backfill',
+        table: 'workspaces',
+        reason: `${firstBlocksError} Refusing implicit overwrite with empty blocks.`,
+        violationCount: unmappableBlocksCount,
+      });
+    }
+  }
+
   private async applyReconciliationInTx(
     tx: DbQueryable,
     preflightBefore: SchemaPreflightReport
@@ -2404,7 +2798,7 @@ export class SchemaReconciler {
       appliedActions.push(`BACKFILL raw_scrobbles.normalization_attempts (${nullAttemptsRes.rows[0]?.c} rows)`);
     }
 
-    // Stage 4b: app_settings legacy compatibility backfill (never invents arbitrary keys)
+    // Stage 4b: app_settings & workspaces legacy compatibility backfills (never invents arbitrary keys or synthetic canvas)
     const { blocked: appSettingsBlocked } = await this.backfillAppSettingsInTx(
       tx,
       colsByTableAfterAdd,
@@ -2412,12 +2806,27 @@ export class SchemaReconciler {
       deferredConstraints
     );
 
+    if (!missingSet.has('workspaces')) {
+      await this.backfillWorkspacesInTx(
+        tx,
+        colsByTableAfterAdd,
+        appliedActions,
+        deferredConstraints
+      );
+    }
+
     // Stage 4c: Backfill nullable-added default columns on all other pre-existing target tables
     for (const spec of TARGET_TABLES) {
       if (missingSet.has(spec.name)) continue;
       if (spec.name === 'raw_scrobbles' || spec.name === 'app_settings') continue;
       for (const colSpec of spec.columns) {
         if (!colSpec.defaultExpr) continue;
+        if (spec.name === 'workspaces' && colSpec.name === 'blocks') {
+          const hasUnmappableBlocks = deferredConstraints.some(
+            (d) => d.name === 'workspaces_blocks_backfill'
+          );
+          if (hasUnmappableBlocks) continue;
+        }
         const nullCntRes = await tx.query<{ c: string | number }>(
           `SELECT COUNT(*) AS c FROM ${spec.name} WHERE ${colSpec.name} IS NULL;`
         );

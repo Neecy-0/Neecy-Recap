@@ -571,6 +571,22 @@ export interface AppSettingsCompatibilityReport {
   conflictReason: string | null;
 }
 
+export interface WorkspacesCompatibilityReport {
+  tableExists: boolean;
+  rowCount: number;
+  hasConfigColumn: boolean;
+  hasCanvasColumn: boolean;
+  hasBlocksColumn: boolean;
+  configIsNotNull: boolean;
+  nullCanvasCount: number;
+  backfillableCanvasFromConfigCount: number;
+  backfillableBlocksFromConfigCount: number;
+  unmappableCanvasCount: number;
+  unmappableBlocksCount: number;
+  canMapDeterministically: boolean;
+  conflictReason: string | null;
+}
+
 export interface SchemaPreflightReport {
   inspectedAt: string;
   existingTables: string[];
@@ -580,6 +596,7 @@ export interface SchemaPreflightReport {
   missingIndexes: Array<{ name: string; table: string }>;
   constraintValidations: SchemaConstraintValidation[];
   appSettingsCompatibility: AppSettingsCompatibilityReport;
+  workspacesCompatibility?: WorkspacesCompatibilityReport;
   legacyArchive: {
     neecapStorageExists: boolean;
     masterStoreExists: boolean;

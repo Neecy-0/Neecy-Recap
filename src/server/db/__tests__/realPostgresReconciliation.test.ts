@@ -775,3 +775,216 @@ test('REALPG-007: Clause 3 — CLI rejects invalid flag combinations, --recover-
     await adapter.close();
   }
 });
+
+test('REALPG-008: Live Neon workspaces(config JSONB NOT NULL) deterministically backfills canvas & blocks while preserving config, and blocks empty/invalid config without synthetic defaults', async () => {
+  // Case A: Exact Neon workspaces topology (id, name, version, config JSONB NOT NULL, created_at, updated_at)
+  {
+    const adapter = new PglitePostgresAdapter();
+    await adapter.ping();
+    try {
+      await adapter.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        INSERT INTO schema_migrations (version) VALUES ('001_initial_cf_neon');
+        CREATE TABLE workspaces (
+          id UUID PRIMARY KEY,
+          name TEXT NOT NULL,
+          version INTEGER NOT NULL DEFAULT 1,
+          config JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+
+      const neonRow1Config = {
+        id: 'ce2575ca-2854-4176-99f2-e4d2da6d0fae',
+        name: 'Workspace 1',
+        blocks: [],
+        canvas: {
+          width: 1200,
+          height: 860,
+          locked: false,
+          preset: 'editorial_1200',
+          gridSize: 20,
+          showGrid: true,
+          snapToGrid: true,
+          backgroundColor: '#FFFFFF',
+        },
+        version: 1,
+        createdAt: '2026-12-09T15:14:37.436Z',
+        updatedAt: '2026-12-09T15:14:37.436Z',
+      };
+
+      const neonRow2Id = uuidv4();
+      const neonRow2Config = {
+        id: neonRow2Id,
+        name: 'Workspace Custom',
+        blocks: [
+          {
+            id: 'blk-legacy-1',
+            kind: 'editorial',
+            title: 'Legacy Note',
+            x: 40,
+            y: 40,
+            width: 320,
+            height: 180,
+          },
+        ],
+        canvas: {
+          width: 1440,
+          height: 900,
+          locked: true,
+          preset: 'wide_1440',
+          gridSize: 24,
+          showGrid: false,
+          snapToGrid: false,
+          backgroundColor: '#F5F4F0',
+        },
+        version: 2,
+        createdAt: '2026-12-10T10:00:00.000Z',
+        updatedAt: '2026-12-10T10:00:00.000Z',
+      };
+
+      await adapter.query(
+        `INSERT INTO workspaces (id, name, version, config, created_at, updated_at)
+         VALUES
+           ($1, $2, $3, $4::jsonb, $5::timestamptz, $6::timestamptz),
+           ($7, $8, $9, $10::jsonb, $11::timestamptz, $12::timestamptz);`,
+        [
+          'ce2575ca-2854-4176-99f2-e4d2da6d0fae',
+          'Workspace 1',
+          1,
+          JSON.stringify(neonRow1Config),
+          '2026-12-09T15:14:37.436Z',
+          '2026-12-09T15:14:37.436Z',
+          neonRow2Id,
+          'Workspace Custom',
+          2,
+          JSON.stringify(neonRow2Config),
+          '2026-12-10T10:00:00.000Z',
+          '2026-12-10T10:00:00.000Z',
+        ]
+      );
+
+      const conn = new DatabaseConnection(
+        () => ({ connectionString: 'postgres://pglite-local/realpg-008a' }),
+        () => adapter
+      );
+      const reconciler = new SchemaReconciler(conn);
+
+      const preflightBefore = await reconciler.inspectPreflight();
+      assert.equal(preflightBefore.workspacesCompatibility?.tableExists, true);
+      assert.equal(preflightBefore.workspacesCompatibility?.hasConfigColumn, true);
+      assert.equal(preflightBefore.workspacesCompatibility?.hasCanvasColumn, false);
+      assert.equal(preflightBefore.workspacesCompatibility?.configIsNotNull, true);
+      assert.equal(preflightBefore.workspacesCompatibility?.backfillableCanvasFromConfigCount, 2);
+      assert.equal(preflightBefore.workspacesCompatibility?.backfillableBlocksFromConfigCount, 2);
+      assert.equal(preflightBefore.workspacesCompatibility?.canMapDeterministically, true);
+      assert.ok(
+        preflightBefore.preservedLegacyColumns.some(
+          (c) => c.table === 'workspaces' && c.column === 'config'
+        )
+      );
+
+      // Dry-run succeeds cleanly AND rolls back without mutating live schema
+      const dryRes = await reconciler.reconcile({ dryRun: true });
+      assert.equal(dryRes.preflightAfter.readyForOperationalCutover, true);
+      assert.equal(dryRes.deferredConstraints.length, 0);
+      assert.equal(dryRes.preflightAfter.workspacesCompatibility?.nullCanvasCount, 0);
+      assert.equal(dryRes.preflightAfter.workspacesCompatibility?.configIsNotNull, false);
+
+      const colsAfterDry = await adapter.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'workspaces';`
+      );
+      assert.equal(colsAfterDry.rows.some((r) => r.column_name === 'canvas'), false);
+
+      // Apply reconciliation & verify deterministic values + preserved legacy config + v2 insert compatibility
+      const applyRes = await reconciler.reconcile({ dryRun: false });
+      assert.equal(applyRes.verified, true);
+      assert.equal(applyRes.deferredConstraints.length, 0);
+
+      const migratedRows = await adapter.query<{
+        id: string;
+        canvas: Record<string, unknown>;
+        blocks: unknown[];
+        config: Record<string, unknown>;
+      }>(`SELECT id, canvas, blocks, config FROM workspaces ORDER BY created_at ASC;`);
+      assert.equal(migratedRows.rows.length, 2);
+      assert.deepEqual(migratedRows.rows[0].canvas, neonRow1Config.canvas);
+      assert.deepEqual(migratedRows.rows[0].blocks, []);
+      assert.deepEqual(migratedRows.rows[0].config, neonRow1Config);
+
+      assert.deepEqual(migratedRows.rows[1].canvas, neonRow2Config.canvas);
+      assert.deepEqual(migratedRows.rows[1].blocks, neonRow2Config.blocks);
+      assert.deepEqual(migratedRows.rows[1].config, neonRow2Config);
+
+      const colMeta = await adapter.query<{ column_name: string; is_nullable: string }>(
+        `SELECT column_name, is_nullable FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'workspaces' AND column_name IN ('canvas', 'config');`
+      );
+      const canvasMeta = colMeta.rows.find((r) => r.column_name === 'canvas');
+      const configMeta = colMeta.rows.find((r) => r.column_name === 'config');
+      assert.equal(canvasMeta?.is_nullable, 'NO');
+      assert.equal(configMeta?.is_nullable, 'YES');
+
+      // Ensure ApplicationRepository reads migrated workspaces and can insert new ones without config
+      const appRepo = new ApplicationRepository();
+      const listed = await appRepo.listWorkspaces(conn);
+      assert.equal(listed.length, 2);
+      const created = await appRepo.createWorkspace(conn, { name: 'Post-Cutover Workspace' });
+      assert.equal(created.name, 'Post-Cutover Workspace');
+      assert.equal(created.canvas.width, 1200);
+    } finally {
+      await adapter.close();
+    }
+  }
+
+  // Case B: Empty or unmappable legacy config MUST keep canvas NULL and block NOT NULL without fabricating {}
+  {
+    const adapter = new PglitePostgresAdapter();
+    await adapter.ping();
+    try {
+      await adapter.exec(`
+        CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        INSERT INTO schema_migrations (version) VALUES ('001_initial_cf_neon');
+        CREATE TABLE workspaces (
+          id UUID PRIMARY KEY,
+          name TEXT NOT NULL,
+          version INTEGER NOT NULL DEFAULT 1,
+          config JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      const badId = uuidv4();
+      await adapter.query(
+        `INSERT INTO workspaces (id, name, version, config) VALUES ($1, 'Empty Config WS', 1, '{}'::jsonb);`,
+        [badId]
+      );
+
+      const conn = new DatabaseConnection(
+        () => ({ connectionString: 'postgres://pglite-local/realpg-008b' }),
+        () => adapter
+      );
+      const reconciler = new SchemaReconciler(conn);
+      const preflight = await reconciler.inspectPreflight();
+      assert.equal(preflight.workspacesCompatibility?.canMapDeterministically, false);
+      assert.equal(preflight.workspacesCompatibility?.unmappableCanvasCount, 1);
+      assert.equal(preflight.readyForOperationalCutover, false);
+
+      const applyRes = await reconciler.reconcile({ dryRun: false });
+      assert.equal(applyRes.verified, false);
+      assert.ok(applyRes.deferredConstraints.some((d) => d.name === 'workspaces_canvas_backfill'));
+      assert.ok(applyRes.deferredConstraints.some((d) => d.name === 'not_null_workspaces_canvas'));
+
+      const rowRes = await adapter.query<{ canvas: unknown; config: Record<string, unknown> }>(
+        `SELECT canvas, config FROM workspaces WHERE id = $1;`,
+        [badId]
+      );
+      assert.equal(rowRes.rows[0]?.canvas, null);
+      assert.deepEqual(rowRes.rows[0]?.config, {});
+    } finally {
+      await adapter.close();
+    }
+  }
+});
