@@ -32,6 +32,7 @@ export interface InsertRawScrobbleInput {
   ingestionBatchId?: string | null;
   sourceId: SourceType;
   sourceEventId: string | null;
+  payloadHash?: string | null;
   rawPayload: Record<string, unknown>;
   receivedAt?: string;
   listenedAtHint?: string | null;
@@ -128,7 +129,7 @@ export class ListeningRepository {
     input: InsertRawScrobbleInput
   ): Promise<{ inserted: boolean; row: RawScrobbleRow | null }> {
     const id = input.id || uuidv4();
-    const payloadHash = computePayloadSha256(input.rawPayload);
+    const payloadHash = input.payloadHash?.trim() || computePayloadSha256(input.rawPayload);
     const receivedAt = input.receivedAt || new Date().toISOString();
     const sourceEventId = input.sourceEventId?.trim() ? input.sourceEventId.trim() : null;
 
@@ -205,6 +206,68 @@ export class ListeningRepository {
       [statuses, limit]
     );
     return res.rows;
+  }
+
+  /**
+   * Atomically selects and row-locks the next eligible Raw scrobble for normalization
+   * inside the caller's transaction using FOR UPDATE SKIP LOCKED.
+   *
+   * Two concurrent normalizer invocations therefore never process the same row at the same time.
+   * If a worker fails/crashes before COMMIT, PostgreSQL releases the lock and leaves the row in
+   * its prior status ('Unprocessed' or 'Error') — no schema migration or 'Processing' status needed.
+   */
+  public async claimNextRawForNormalization(
+    db: DbQueryable,
+    options: {
+      statuses?: RawOperationalStatus[];
+      includeAllForReprocess?: boolean;
+      excludeIds?: string[];
+    } = {}
+  ): Promise<RawScrobbleRow | null> {
+    const excludeIds = options.excludeIds ?? [];
+    if (options.includeAllForReprocess) {
+      if (excludeIds.length > 0) {
+        const res = await db.query<RawScrobbleRow>(
+          `SELECT * FROM raw_scrobbles
+           WHERE NOT (id = ANY($1::uuid[]))
+           ORDER BY received_at ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED;`,
+          [excludeIds]
+        );
+        return res.rows[0] ?? null;
+      }
+      const res = await db.query<RawScrobbleRow>(
+        `SELECT * FROM raw_scrobbles
+         ORDER BY received_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED;`
+      );
+      return res.rows[0] ?? null;
+    }
+
+    const statuses = options.statuses?.length ? options.statuses : ['Unprocessed', 'Error'];
+    if (excludeIds.length > 0) {
+      const res = await db.query<RawScrobbleRow>(
+        `SELECT * FROM raw_scrobbles
+         WHERE processing_status = ANY($1::text[])
+           AND NOT (id = ANY($2::uuid[]))
+         ORDER BY normalization_attempts ASC, received_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED;`,
+        [statuses, excludeIds]
+      );
+      return res.rows[0] ?? null;
+    }
+    const res = await db.query<RawScrobbleRow>(
+      `SELECT * FROM raw_scrobbles
+       WHERE processing_status = ANY($1::text[])
+       ORDER BY normalization_attempts ASC, received_at ASC
+       LIMIT 1
+       FOR UPDATE SKIP LOCKED;`,
+      [statuses]
+    );
+    return res.rows[0] ?? null;
   }
 
   /**

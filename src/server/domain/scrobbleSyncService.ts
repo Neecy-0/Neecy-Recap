@@ -102,11 +102,12 @@ function defaultPace(page: ListenBrainzPageResult): Promise<void> {
 }
 
 /**
- * ListenBrainz scrobble sync: fetch -> Raw ingest -> Normalize -> checkpoint advance.
+ * ListenBrainz scrobble sync: fetch -> Raw ingest -> checkpoint advance.
  *
- * This pipeline intentionally performs NO metadata enrichment. Metadata enrichment runs
- * independently through the persistent enrichment_jobs queue (metadata-enrichment worker)
- * or the explicit /api/v1/scrobbles/enrich endpoint, which share the same queue/worker code.
+ * This pipeline performs NO inline normalization and NO metadata enrichment.
+ * Normalization runs independently via NormalizationService (POST /api/v1/scrobbles/reprocess
+ * or scripts/normalize-raw.ts). Metadata enrichment runs independently through the persistent
+ * enrichment_jobs queue (metadata-enrichment worker) or /api/v1/scrobbles/enrich.
  */
 export async function runScrobbleSync(
   store: ScrobbleSyncStore,

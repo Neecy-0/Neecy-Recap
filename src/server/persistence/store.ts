@@ -5,13 +5,23 @@ import type {
   AlbumEntity,
   AppSettings,
   ArtistEntity,
+  BookletAvailablePeriodsResponse,
   BookletDocument,
+  BookletPeriodMetadata,
+  DashboardSummary,
+  DataQueryConfig,
+  DataQueryResult,
+  DataStatusSummary,
   MetadataStatus,
   NormalizedScrobble,
+  PaginatedScrobblesResult,
   RawScrobble,
+  ScrobbleSortColumn,
+  ScrobbleSortDirection,
   SourceType,
   SyncCheckpoint,
   SyncJob,
+  TimePreset,
   TrackEntity,
   WorkspaceConfig,
 } from '../../shared/types.ts';
@@ -75,6 +85,10 @@ export class PersistenceStore {
   };
 
   private dedupIndex = new Set<string>();
+  /** Authoritative RAW row count from Neon when rawScrobbles archive is not hydrated in memory. */
+  private rawCountOverride: number | null = null;
+  /** Authoritative normalized row count from Neon when normalizedScrobbles are queried via SQL. */
+  private normalizedCountOverride: number | null = null;
   private readonly neonGateway: NeonPersistenceGateway;
   /**
    * Node.js/scripts only: memoized initialization of this process. Never shared with Workers
@@ -167,13 +181,24 @@ export class PersistenceStore {
 
   public async refreshFromNeon(): Promise<void> {
     if (!this.neonGateway.isConnected()) return;
-    const projection = await this.neonGateway.loadHydratedProjection();
+    // Workers / Neon mode: never pull full raw_scrobbles (raw_payload JSONB), normalized_scrobbles,
+    // or entity tables into memory on startup or periodic refresh (40k+ rows would exceed Workers
+    // CPU/memory limits). Read endpoints query Neon directly via parameterized SQL; dedup is
+    // enforced by DB unique constraints (ON CONFLICT). Only local_fallback hydrates full arrays.
+    const projection = await this.neonGateway.loadHydratedProjection({
+      includeRaw: false,
+      includeListening: false,
+    });
     this.applyParsedSnapshot(projection);
-    this.rebuildDedupIndex();
     this.lastNeonSyncAt = Date.now();
   }
 
-  private applyParsedSnapshot(parsed: Partial<PersistedSnapshot>) {
+  private applyParsedSnapshot(
+    parsed: Partial<PersistedSnapshot> & { rawCount?: number; normalizedCount?: number }
+  ) {
+    this.rawCountOverride = typeof parsed.rawCount === 'number' ? parsed.rawCount : null;
+    this.normalizedCountOverride =
+      typeof parsed.normalizedCount === 'number' ? parsed.normalizedCount : null;
     this.state = {
       rawScrobbles: parsed.rawScrobbles ?? [],
       normalizedScrobbles: parsed.normalizedScrobbles ?? [],
@@ -258,10 +283,15 @@ export class PersistenceStore {
   private makeDedupKey(
     sourceId: SourceType,
     sourceScrobbleId: string | null,
-    rawPayload: Record<string, unknown>
+    rawPayload: Record<string, unknown>,
+    payloadHash?: string | null
   ): string {
     if (sourceScrobbleId && sourceScrobbleId.trim()) {
       return `src:${sourceId}:${sourceScrobbleId.trim()}`;
+    }
+    const existingHash = payloadHash?.trim();
+    if (existingHash) {
+      return `hash:${sourceId}:${existingHash}`;
     }
     return `hash:${sourceId}:${computePayloadSha256(rawPayload)}`;
   }
@@ -270,7 +300,7 @@ export class PersistenceStore {
     this.dedupIndex.clear();
     for (const raw of this.state.rawScrobbles) {
       this.dedupIndex.add(
-        this.makeDedupKey(raw.sourceId, raw.sourceScrobbleId, raw.rawPayload)
+        this.makeDedupKey(raw.sourceId, raw.sourceScrobbleId, raw.rawPayload, raw.payloadHash)
       );
     }
   }
@@ -373,8 +403,79 @@ export class PersistenceStore {
     return this.state.rawScrobbles;
   }
 
+  public getRawScrobbleCount(): number {
+    return this.rawCountOverride ?? this.state.rawScrobbles.length;
+  }
+
+  public getNormalizedScrobbleCount(): number {
+    return this.normalizedCountOverride ?? this.state.normalizedScrobbles.length;
+  }
+
   public getNormalizedScrobbles(): NormalizedScrobble[] {
     return this.state.normalizedScrobbles;
+  }
+
+  public async getPaginatedScrobblesFromDb(params: {
+    page: number;
+    pageSize: 10 | 15 | 30 | 50;
+    sortBy: ScrobbleSortColumn;
+    sortDir: ScrobbleSortDirection;
+  }): Promise<PaginatedScrobblesResult | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.getPaginatedScrobbles(params);
+  }
+
+  public async computeDataStatusFromDb(opts?: {
+    zeroDays?: number;
+    missingDays?: number;
+  }): Promise<DataStatusSummary | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.computeDataStatus({
+      settings: this.getSettings(),
+      latestJob: this.getJobs()[0],
+      zeroDays: opts?.zeroDays,
+      missingDays: opts?.missingDays,
+    });
+  }
+
+  public async computeDashboardSummaryFromDb(params: {
+    preset?: TimePreset;
+    startDate?: string;
+    endDate?: string;
+    timeZone?: string;
+  }): Promise<DashboardSummary | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.computeDashboardSummary({
+      ...params,
+      settings: this.getSettings(),
+      latestJob: this.getJobs()[0],
+    });
+  }
+
+  public async executeDataQueryFromDb(config: DataQueryConfig): Promise<DataQueryResult | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.executeDataQuery(config);
+  }
+
+  public async getBookletAvailablePeriodsFromDb(
+    now: Date = new Date()
+  ): Promise<BookletAvailablePeriodsResponse | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.getBookletAvailablePeriods(now);
+  }
+
+  public async getBookletWindowDataFromDb(
+    period: BookletPeriodMetadata,
+    previousPeriod: BookletPeriodMetadata
+  ) {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.getBookletWindowData(period, previousPeriod);
   }
 
   public getArtists(): ArtistEntity[] {
@@ -399,7 +500,7 @@ export class PersistenceStore {
 
     if (this.neonGateway.isConnected()) {
       const sourceId: SourceType = items[0]?.sourceId ?? 'listenbrainz';
-      const result = await this.neonGateway.ingestBatchAndNormalize({
+      const result = await this.neonGateway.ingestRawBatch({
         sourceId,
         batchType,
         items,
@@ -426,7 +527,7 @@ export class PersistenceStore {
     const res = this.ingestScrobbleBatchLocal(items);
     this.enqueueNeonWrite(async () => {
       if (items.length > 0) {
-        await this.neonGateway.ingestBatchAndNormalize({
+        await this.neonGateway.ingestRawBatch({
           sourceId: items[0].sourceId,
           batchType: 'sync_ingest',
           items,
@@ -437,6 +538,10 @@ export class PersistenceStore {
     return res;
   }
 
+  /**
+   * Local fallback RAW-only ingestion: validates payload shape, deduplicates via dedupIndex,
+   * and persists only into rawScrobbles without running normalization or creating entities.
+   */
   private ingestScrobbleBatchLocal(
     items: BatchIngestItem[]
   ): { inserted: number; duplicates: number; errors: number; insertedIds: string[] } {
@@ -446,103 +551,45 @@ export class PersistenceStore {
     const insertedIds: string[] = [];
 
     for (const item of items) {
-      if (!item.trackName?.trim() || !item.artistName?.trim() || !item.listenedAtUtc) {
+      if (
+        !item.sourceId ||
+        !item.rawPayload ||
+        typeof item.rawPayload !== 'object' ||
+        Array.isArray(item.rawPayload)
+      ) {
         errors++;
         continue;
       }
 
-      const key = this.makeDedupKey(item.sourceId, item.sourceScrobbleId, item.rawPayload);
+      const sourceEventId = item.sourceScrobbleId?.trim() ? item.sourceScrobbleId.trim() : null;
+      const precomputedHash = sourceEventId ? null : computePayloadSha256(item.rawPayload);
+      const key = this.makeDedupKey(
+        item.sourceId,
+        sourceEventId,
+        item.rawPayload,
+        precomputedHash
+      );
       if (this.dedupIndex.has(key)) {
         duplicates++;
         continue;
       }
 
-      const derivedGenres =
-        !item.mainGenre && item.tags && item.tags.length > 0
-          ? deriveMainAndSubGenre(item.tags.map((name) => ({ name })))
-          : null;
-      const resolvedMainGenre = item.mainGenre ?? derivedGenres?.mainGenre ?? null;
-      const resolvedSubGenre = item.subGenre ?? derivedGenres?.subGenre ?? null;
-
-      const now = new Date().toISOString();
       const rawId = uuidv4();
       const rawRecord: RawScrobble = {
         id: rawId,
         sourceId: item.sourceId,
-        sourceScrobbleId: item.sourceScrobbleId,
+        sourceScrobbleId: sourceEventId,
+        payloadHash: precomputedHash,
         rawPayload: item.rawPayload,
-        ingestedAt: now,
-      };
-
-      const artistEntity = this.resolveOrCreateArtistLocal(
-        item.artistName.trim(),
-        item.artistMbid ?? null,
-        item.metadataStatus ?? (item.artistMbid ? 'Available' : 'Pending'),
-        item.tags,
-        item.area ?? null,
-        resolvedMainGenre,
-        resolvedSubGenre
-      );
-
-      const albumEntity = item.albumName?.trim()
-        ? this.resolveOrCreateAlbumLocal(
-            item.albumName.trim(),
-            artistEntity.id,
-            item.releaseMbid ?? null,
-            item.metadataStatus ?? (item.releaseMbid ? 'Available' : 'Pending'),
-            item.releaseYear ?? null,
-            resolvedMainGenre,
-            resolvedSubGenre
-          )
-        : null;
-
-      const trackEntity = this.resolveOrCreateTrackLocal(
-        item.trackName.trim(),
-        artistEntity.id,
-        albumEntity?.id ?? null,
-        item.recordingMbid ?? null,
-        item.metadataStatus ?? (item.recordingMbid ? 'Available' : 'Pending')
-      );
-
-      const normId = uuidv4();
-      const normRecord: NormalizedScrobble = {
-        id: normId,
-        rawScrobbleId: rawId,
-        sourceId: item.sourceId,
-        trackId: trackEntity.id,
-        artistId: artistEntity.id,
-        albumId: albumEntity?.id ?? null,
-        trackName: trackEntity.title,
-        artistName: artistEntity.name,
-        albumName: albumEntity?.title ?? null,
-        listenedAtUtc: item.listenedAtUtc,
-        originalTimestamp: item.originalTimestamp,
-        normalizedAt: now,
-        processingStatus: 'Normalized',
-        metadataStatus:
-          item.metadataStatus ??
-          (item.recordingMbid || item.artistMbid ? 'Available' : 'Pending'),
-        recordingMbid: item.recordingMbid ?? null,
-        artistMbid: item.artistMbid ?? null,
-        releaseMbid: item.releaseMbid ?? null,
-        releaseYear: item.releaseYear ?? albumEntity?.releaseYear ?? null,
-        mainGenre: resolvedMainGenre ?? albumEntity?.mainGenre ?? artistEntity.mainGenre ?? null,
-        subGenre: resolvedSubGenre ?? albumEntity?.subGenre ?? artistEntity.subGenre ?? null,
-        area: item.area ?? artistEntity.area ?? null,
-        tags: item.tags ?? [],
-        coverArtUrl: item.coverArtUrl ?? albumEntity?.coverArtUrl ?? null,
+        ingestedAt: new Date().toISOString(),
       };
 
       this.state.rawScrobbles.push(rawRecord);
-      this.state.normalizedScrobbles.push(normRecord);
       this.dedupIndex.add(key);
-      insertedIds.push(normId);
+      insertedIds.push(rawId);
       inserted++;
     }
 
-    this.state.normalizedScrobbles.sort(
-      (a, b) => new Date(b.listenedAtUtc).getTime() - new Date(a.listenedAtUtc).getTime()
-    );
     this.writeLocalFile();
     return { inserted, duplicates, errors, insertedIds };
   }
@@ -554,17 +601,34 @@ export class PersistenceStore {
     tags?: string[],
     area?: string | null,
     mainGenre?: string | null,
-    subGenre?: string | null
+    subGenre?: string | null,
+    artistByMbid?: Map<string, ArtistEntity>,
+    artistByName?: Map<string, ArtistEntity>
   ): ArtistEntity {
-    const existing = this.state.artists.find((a) =>
-      mbid
-        ? a.mbid === mbid || (!a.mbid && a.name.toLowerCase() === name.toLowerCase())
-        : a.name.toLowerCase() === name.toLowerCase()
-    );
+    const nameKey = name.toLowerCase();
+    let existing: ArtistEntity | undefined;
+    if (artistByMbid && artistByName) {
+      if (mbid) {
+        existing = artistByMbid.get(mbid);
+        if (!existing) {
+          const byName = artistByName.get(nameKey);
+          if (byName && !byName.mbid) existing = byName;
+        }
+      } else {
+        existing = artistByName.get(nameKey);
+      }
+    } else {
+      existing = this.state.artists.find((a) =>
+        mbid
+          ? a.mbid === mbid || (!a.mbid && a.name.toLowerCase() === nameKey)
+          : a.name.toLowerCase() === nameKey
+      );
+    }
     if (existing) {
       if (mbid && !existing.mbid) {
         existing.mbid = mbid;
         existing.metadataStatus = 'Available';
+        artistByMbid?.set(mbid, existing);
       }
       if (area && !existing.area) existing.area = area;
       if (mainGenre && !existing.mainGenre) existing.mainGenre = mainGenre;
@@ -585,6 +649,8 @@ export class PersistenceStore {
       tags: tags ?? [],
     };
     this.state.artists.push(created);
+    if (mbid) artistByMbid?.set(mbid, created);
+    if (artistByName && !artistByName.has(nameKey)) artistByName.set(nameKey, created);
     return created;
   }
 
@@ -595,18 +661,36 @@ export class PersistenceStore {
     metadataStatus: MetadataStatus,
     releaseYear?: number | null,
     mainGenre?: string | null,
-    subGenre?: string | null
+    subGenre?: string | null,
+    albumByMbid?: Map<string, AlbumEntity>,
+    albumByKey?: Map<string, AlbumEntity>
   ): AlbumEntity {
-    const existing = this.state.albums.find((a) =>
-      mbid
-        ? a.mbid === mbid ||
-          (!a.mbid && a.artistId === artistId && a.title.toLowerCase() === title.toLowerCase())
-        : a.artistId === artistId && a.title.toLowerCase() === title.toLowerCase()
-    );
+    const titleKey = title.toLowerCase();
+    const compositeKey = `${artistId}::${titleKey}`;
+    let existing: AlbumEntity | undefined;
+    if (albumByMbid && albumByKey) {
+      if (mbid) {
+        existing = albumByMbid.get(mbid);
+        if (!existing) {
+          const byKey = albumByKey.get(compositeKey);
+          if (byKey && !byKey.mbid) existing = byKey;
+        }
+      } else {
+        existing = albumByKey.get(compositeKey);
+      }
+    } else {
+      existing = this.state.albums.find((a) =>
+        mbid
+          ? a.mbid === mbid ||
+            (!a.mbid && a.artistId === artistId && a.title.toLowerCase() === titleKey)
+          : a.artistId === artistId && a.title.toLowerCase() === titleKey
+      );
+    }
     if (existing) {
       if (mbid && !existing.mbid) {
         existing.mbid = mbid;
         existing.metadataStatus = 'Available';
+        albumByMbid?.set(mbid, existing);
       }
       if (releaseYear && !existing.releaseYear) existing.releaseYear = releaseYear;
       if (mainGenre && !existing.mainGenre) existing.mainGenre = mainGenre;
@@ -624,6 +708,8 @@ export class PersistenceStore {
       subGenre: subGenre ?? null,
     };
     this.state.albums.push(created);
+    if (mbid) albumByMbid?.set(mbid, created);
+    if (albumByKey && !albumByKey.has(compositeKey)) albumByKey.set(compositeKey, created);
     return created;
   }
 
@@ -632,18 +718,36 @@ export class PersistenceStore {
     artistId: string,
     albumId: string | null,
     mbid: string | null,
-    metadataStatus: MetadataStatus
+    metadataStatus: MetadataStatus,
+    trackByMbid?: Map<string, TrackEntity>,
+    trackByKey?: Map<string, TrackEntity>
   ): TrackEntity {
-    const existing = this.state.tracks.find((t) =>
-      mbid
-        ? t.mbid === mbid ||
-          (!t.mbid && t.artistId === artistId && t.title.toLowerCase() === title.toLowerCase())
-        : t.artistId === artistId && t.title.toLowerCase() === title.toLowerCase()
-    );
+    const titleKey = title.toLowerCase();
+    const compositeKey = `${artistId}::${titleKey}`;
+    let existing: TrackEntity | undefined;
+    if (trackByMbid && trackByKey) {
+      if (mbid) {
+        existing = trackByMbid.get(mbid);
+        if (!existing) {
+          const byKey = trackByKey.get(compositeKey);
+          if (byKey && !byKey.mbid) existing = byKey;
+        }
+      } else {
+        existing = trackByKey.get(compositeKey);
+      }
+    } else {
+      existing = this.state.tracks.find((t) =>
+        mbid
+          ? t.mbid === mbid ||
+            (!t.mbid && t.artistId === artistId && t.title.toLowerCase() === titleKey)
+          : t.artistId === artistId && t.title.toLowerCase() === titleKey
+      );
+    }
     if (existing) {
       if (mbid && !existing.mbid) {
         existing.mbid = mbid;
         existing.metadataStatus = 'Available';
+        trackByMbid?.set(mbid, existing);
       }
       return existing;
     }
@@ -656,11 +760,14 @@ export class PersistenceStore {
       metadataStatus,
     };
     this.state.tracks.push(created);
+    if (mbid) trackByMbid?.set(mbid, created);
+    if (trackByKey && !trackByKey.has(compositeKey)) trackByKey.set(compositeKey, created);
     return created;
   }
 
   public async reprocessRawScrobblesAsync(options: {
     reprocessAll?: boolean;
+    statuses?: Array<'Unprocessed' | 'Normalized' | 'Error'>;
     limit?: number;
     normalizationVersion?: string;
   }) {

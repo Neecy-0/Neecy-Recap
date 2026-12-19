@@ -1,0 +1,63 @@
+name: Normalize Raw Scrobbles
+
+# Independent automation #3: raw_scrobbles -> NormalizationService -> normalized_scrobbles.
+# Runs independently (no workflow_run chaining) and uses FOR UPDATE SKIP LOCKED per row.
+# Does NOT run scrobble sync (scrobble-sync.yml) or metadata enrichment (metadata-enrichment.yml).
+
+on:
+  schedule:
+    # Every 3 hours at minute 15 (UTC), between scrobble-sync (:00) and metadata-enrichment (:30).
+    - cron: '15 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Maximum raw scrobbles to claim in this run (1-5000)'
+        required: false
+        default: '500'
+      reprocess_all:
+        description: 'Reprocess all raw scrobbles including already Normalized rows'
+        required: false
+        default: false
+        type: boolean
+      statuses:
+        description: 'Comma-separated statuses to process (Unprocessed, Error, Normalized)'
+        required: false
+        default: 'Unprocessed,Error'
+      normalization_version:
+        description: 'Optional normalization version override (e.g. norm-v2.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: normalize-raw
+  cancel-in-progress: false
+
+jobs:
+  normalize-raw:
+    name: Run raw scrobble normalization
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run normalize-raw entry point
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          NORMALIZE_BATCH_LIMIT: ${{ inputs.limit || '500' }}
+          NORMALIZE_REPROCESS_ALL: ${{ inputs.reprocess_all || 'false' }}
+          NORMALIZE_STATUSES: ${{ inputs.statuses || 'Unprocessed,Error' }}
+          NORMALIZATION_VERSION: ${{ inputs.normalization_version || '' }}
+        run: npx tsx scripts/normalize-raw.ts

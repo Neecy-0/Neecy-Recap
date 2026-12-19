@@ -202,6 +202,14 @@ export class MusicEntityRepository {
     return res.rows[0] ?? null;
   }
 
+  public async listArtistsByIds(db: DbQueryable, ids: string[]): Promise<ArtistRow[]> {
+    if (ids.length === 0) return [];
+    const res = await db.query<ArtistRow>(`SELECT * FROM artists WHERE id = ANY($1::uuid[]);`, [
+      ids,
+    ]);
+    return res.rows;
+  }
+
   public async findArtistsByNormalizedName(
     db: DbQueryable,
     normalizedName: string

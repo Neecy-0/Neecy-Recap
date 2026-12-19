@@ -1,7 +1,8 @@
 /**
- * Scheduled entry point: ListenBrainz scrobble sync (fetch -> Raw -> Normalize -> checkpoint).
+ * Scheduled entry point: ListenBrainz scrobble sync (fetch -> Raw -> checkpoint).
  *
  * - Runs directly against Neon PostgreSQL (DATABASE_URL). No Express server, no auto-migrations.
+ * - Does NOT perform inline normalization; that runs independently in scripts/normalize-raw.ts.
  * - Does NOT perform metadata enrichment; that runs independently in scripts/metadata-enrichment.ts.
  * - Bounded per invocation (SYNC_MAX_PAGES / SYNC_MODE) so a cron tick cannot run unbounded.
  * - Wall-clock watchdog (SYNC_MAX_RUN_MS, default 20 min). When it fires, the job is recorded as a

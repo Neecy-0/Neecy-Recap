@@ -6,6 +6,7 @@ export interface RawScrobble {
   id: string;
   sourceId: SourceType;
   sourceScrobbleId: string | null;
+  payloadHash?: string | null;
   rawPayload: Record<string, unknown>;
   ingestedAt: string;
 }

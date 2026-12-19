@@ -149,7 +149,8 @@ export class MigrationManager {
         version: entry.version,
         name: entry.name,
         filePath: `bundle://src/server/db/migrations/${entry.filename}`,
-        checksum: crypto.createHash('sha256').update(entry.sql, 'utf-8').digest('hex'),
+        checksum:
+          entry.checksum || crypto.createHash('sha256').update(entry.sql, 'utf-8').digest('hex'),
         sql: entry.sql,
       }));
     }

@@ -42,7 +42,7 @@ interface ListenBrainzResponse {
 
 export interface NormalizedListenInput {
   sourceId: 'listenbrainz';
-  sourceScrobbleId: string;
+  sourceScrobbleId: string | null;
   rawPayload: Record<string, unknown>;
   trackName: string;
   artistName: string;
@@ -54,7 +54,7 @@ export interface NormalizedListenInput {
   releaseMbid: string | null;
   metadataStatus: MetadataStatus;
   tags: string[];
-  listenedAtTs: number;
+  listenedAtTs: number | null;
 }
 
 export interface ListenBrainzPageResult {
@@ -124,49 +124,55 @@ export async function fetchListenBrainzListens(
     let newestTs: number | null = null;
     let oldestTs: number | null = null;
 
-    const normalized: NormalizedListenInput[] = rawListens
-      .filter((l) => l.listened_at && l.track_metadata?.track_name && l.track_metadata?.artist_name)
+    const listens: NormalizedListenInput[] = rawListens
+      .filter((l): l is ListenBrainzListen => Boolean(l && typeof l === 'object' && !Array.isArray(l)))
       .map((l) => {
-        const meta = l.track_metadata!;
-        newestTs = newestTs === null ? l.listened_at : Math.max(newestTs, l.listened_at);
-        oldestTs = oldestTs === null ? l.listened_at : Math.min(oldestTs, l.listened_at);
+        const meta = l.track_metadata;
+        const hasValidTs = typeof l.listened_at === 'number' && Number.isFinite(l.listened_at) && l.listened_at > 0;
+        if (hasValidTs) {
+          newestTs = newestTs === null ? l.listened_at : Math.max(newestTs, l.listened_at);
+          oldestTs = oldestTs === null ? l.listened_at : Math.min(oldestTs, l.listened_at);
+        }
+
+        const dt = hasValidTs ? new Date(l.listened_at * 1000) : null;
+        const iso = dt && !Number.isNaN(dt.getTime()) ? dt.toISOString() : '';
 
         const recordingMbid =
-          meta.mbid_mapping?.recording_mbid ||
-          meta.additional_info?.recording_mbid ||
+          meta?.mbid_mapping?.recording_mbid ||
+          meta?.additional_info?.recording_mbid ||
           null;
         const releaseMbid =
-          meta.mbid_mapping?.release_mbid ||
-          meta.additional_info?.release_mbid ||
+          meta?.mbid_mapping?.release_mbid ||
+          meta?.additional_info?.release_mbid ||
           null;
         const artistMbid =
-          meta.mbid_mapping?.artist_mbids?.[0] ||
-          meta.additional_info?.artist_mbids?.[0] ||
+          meta?.mbid_mapping?.artist_mbids?.[0] ||
+          meta?.additional_info?.artist_mbids?.[0] ||
           null;
 
-        const iso = new Date(l.listened_at * 1000).toISOString();
-        const sourceScrobbleId = `${cleanUser}:${l.listened_at}:${l.recording_msid || meta.track_name}`;
+        const eventPart = l.recording_msid || meta?.track_name || '';
+        const sourceScrobbleId = hasValidTs && eventPart ? `${cleanUser}:${l.listened_at}:${eventPart}` : null;
 
         return {
           sourceId: 'listenbrainz' as const,
           sourceScrobbleId,
           rawPayload: l as unknown as Record<string, unknown>,
-          trackName: meta.track_name || 'Unknown Track',
-          artistName: meta.artist_name || 'Unknown Artist',
-          albumName: meta.release_name || null,
+          trackName: typeof meta?.track_name === 'string' ? meta.track_name : '',
+          artistName: typeof meta?.artist_name === 'string' ? meta.artist_name : '',
+          albumName: typeof meta?.release_name === 'string' && meta.release_name ? meta.release_name : null,
           listenedAtUtc: iso,
-          originalTimestamp: String(l.listened_at),
+          originalTimestamp: l.listened_at !== undefined && l.listened_at !== null ? String(l.listened_at) : '',
           recordingMbid,
           artistMbid,
           releaseMbid,
           metadataStatus: (recordingMbid || artistMbid ? 'Available' : 'Pending') as MetadataStatus,
-          tags: meta.additional_info?.tags ?? [],
-          listenedAtTs: l.listened_at,
+          tags: meta?.additional_info?.tags ?? [],
+          listenedAtTs: hasValidTs ? l.listened_at : null,
         };
       });
 
     return {
-      listens: normalized,
+      listens,
       rawCount: rawListens.length,
       newestTs,
       oldestTs,

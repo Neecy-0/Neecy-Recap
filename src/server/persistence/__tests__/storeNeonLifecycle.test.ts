@@ -14,7 +14,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PersistenceStore, WORKER_REFRESH_TTL_MS } from '../store.ts';
-import type { NeonPersistenceGateway } from '../neonPersistenceGateway.ts';
+import type {
+  HydratedRelationalProjection,
+  NeonPersistenceGateway,
+} from '../neonPersistenceGateway.ts';
 import {
   createInvocationScope,
   getInvocationScope,
@@ -22,9 +25,15 @@ import {
   runWithSubrequestBudget,
 } from '../../platform/subrequestBudget.ts';
 
-function projection(username: string) {
+function projection(
+  username: string,
+  rawCount?: number,
+  normalizedCount?: number
+): HydratedRelationalProjection {
   return {
     rawScrobbles: [],
+    ...(rawCount !== undefined ? { rawCount } : {}),
+    ...(normalizedCount !== undefined ? { normalizedCount } : {}),
     normalizedScrobbles: [],
     artists: [],
     albums: [],
@@ -45,6 +54,7 @@ interface FakeGateway {
   state: {
     initCalls: number;
     projectionCalls: number;
+    projectionOptions: Array<{ includeRaw?: boolean; includeListening?: boolean } | undefined>;
     initScopes: Array<unknown>;
     connected: boolean;
     settingsWrites: string[];
@@ -53,12 +63,16 @@ interface FakeGateway {
 
 function fakeGateway(handlers: {
   initializeAndVerify: () => Promise<boolean>;
-  loadHydratedProjection?: () => Promise<ReturnType<typeof projection>>;
+  loadHydratedProjection?: (options?: {
+    includeRaw?: boolean;
+    includeListening?: boolean;
+  }) => Promise<HydratedRelationalProjection>;
   updateSettings?: (settings: { listenbrainzUsername: string }) => Promise<{ listenbrainzUsername: string }>;
 }): FakeGateway {
   const state = {
     initCalls: 0,
     projectionCalls: 0,
+    projectionOptions: [] as Array<{ includeRaw?: boolean; includeListening?: boolean } | undefined>,
     initScopes: [] as Array<unknown>,
     connected: false,
     settingsWrites: [] as string[],
@@ -73,9 +87,12 @@ function fakeGateway(handlers: {
       state.connected = ok;
       return ok;
     },
-    loadHydratedProjection: async () => {
+    loadHydratedProjection: async (options?: { includeRaw?: boolean; includeListening?: boolean }) => {
       state.projectionCalls += 1;
-      return handlers.loadHydratedProjection ? handlers.loadHydratedProjection() : projection('from-neon');
+      state.projectionOptions.push(options);
+      return handlers.loadHydratedProjection
+        ? handlers.loadHydratedProjection(options)
+        : projection('from-neon');
     },
     updateSettings: async (settings: { listenbrainzUsername: string }) => {
       const saved = handlers.updateSettings ? await handlers.updateSettings(settings) : settings;
@@ -225,3 +242,48 @@ test('ST-3: detached Neon writes run inside the invocation scope and finish befo
   assert.deepEqual(state.settingsWrites, ['saved-in-request']);
   assert.equal(scope.closed, true);
 });
+
+test('ST-4: refreshFromNeon skips raw_scrobbles, listening arrays, and dedupIndex while keeping counts', async () => {
+  const { gateway, state } = fakeGateway({
+    initializeAndVerify: async () => true,
+    loadHydratedProjection: async (options) => {
+      if (options?.includeRaw === false && options?.includeListening === false) {
+        return projection('light-neon', 40500, 40120);
+      }
+      return {
+        ...projection('heavy-neon', 1, 1),
+        rawScrobbles: [
+          {
+            id: 'r1',
+            sourceId: 'listenbrainz' as const,
+            sourceScrobbleId: 'evt-1',
+            payloadHash: null,
+            rawPayload: { huge: 'payload' },
+            ingestedAt: new Date().toISOString(),
+          },
+        ],
+      };
+    },
+  });
+  const store = new PersistenceStore(gateway);
+
+  let rebuildCalls = 0;
+  const origRebuild = (store as unknown as { rebuildDedupIndex: () => void }).rebuildDedupIndex;
+  (store as unknown as { rebuildDedupIndex: () => void }).rebuildDedupIndex = function () {
+    rebuildCalls += 1;
+    origRebuild.call(this);
+  };
+
+  await runWithSubrequestBudget(async () => {
+    await store.ensureInitialized();
+  }, 10);
+
+  assert.equal(state.projectionCalls, 1);
+  assert.deepEqual(state.projectionOptions[0], { includeRaw: false, includeListening: false });
+  assert.equal(store.getRawScrobbles().length, 0, 'raw archive is not loaded into Workers memory');
+  assert.equal(store.getNormalizedScrobbles().length, 0, 'listening rows are not loaded into Workers memory');
+  assert.equal(store.getRawScrobbleCount(), 40500, 'authoritative DB rawCount is preserved');
+  assert.equal(store.getNormalizedScrobbleCount(), 40120, 'authoritative DB normalizedCount is preserved');
+  assert.equal(rebuildCalls, 0, 'dedupIndex is not rebuilt in Neon mode');
+});
+

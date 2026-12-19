@@ -18,7 +18,7 @@ import type {
   TimePreset,
 } from '../../shared/types.ts';
 import { store } from '../persistence/store.ts';
-import { deriveMainAndSubGenre } from './genreClassifier.ts';
+import { deriveMainAndSubGenreFromNames } from './genreClassifier.ts';
 import {
   buildFallbackColorKey,
   buildScrobbleColorIdentity,
@@ -41,27 +41,71 @@ function pickPreferredIdentity(prev: string | undefined, next: string): string {
   return next < prev ? next : prev;
 }
 
-function safeTimeZone(tz?: string): string {
-  if (!tz) return 'UTC';
-  try {
-    Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return tz;
-  } catch {
-    return 'UTC';
-  }
+const MAX_TZ_CACHE_SIZE = 64;
+const MAX_TZ_OFFSET_CACHE_SIZE = 1024;
+const HALF_HOUR_MS = 1_800_000;
+const HOUR_MS = 3_600_000;
+
+/** Zones with fixed UTC offsets and no DST observance. */
+const FIXED_TZ_OFFSET_MS: Readonly<Record<string, number>> = {
+  UTC: 0,
+  'Etc/UTC': 0,
+  'Asia/Makassar': 8 * HOUR_MS,
+  'Asia/Singapore': 8 * HOUR_MS,
+  'Asia/Shanghai': 8 * HOUR_MS,
+  'Asia/Hong_Kong': 8 * HOUR_MS,
+  'Asia/Taipei': 8 * HOUR_MS,
+  'Asia/Kuala_Lumpur': 8 * HOUR_MS,
+  'Asia/Manila': 8 * HOUR_MS,
+  'Asia/Jakarta': 7 * HOUR_MS,
+  'Asia/Bangkok': 7 * HOUR_MS,
+  'Asia/Ho_Chi_Minh': 7 * HOUR_MS,
+  'Asia/Tokyo': 9 * HOUR_MS,
+  'Asia/Seoul': 9 * HOUR_MS,
+};
+
+const FORMAT_EN_CA_RE = /^(\d{4})-(\d{2})-(\d{2})[, ]\s*(\d{2}):(\d{2}):(\d{2})$/;
+
+const validTzCache = new Map<string, string>();
+const zonedFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const tzOffsetCache = new Map<string, number>();
+const shortDateFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
+const baseCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
 }
 
-function getZonedParts(date: Date, timeZone: string): {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-  dayIso: string;
-  monthIso: string;
+function compareLexical(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function getMinMaxTimestamp(scrobbles: NormalizedScrobble[]): {
+  min: number | null;
+  max: number | null;
 } {
-  const fmt = new Intl.DateTimeFormat('en-CA', {
+  let min: number | null = null;
+  let max: number | null = null;
+  for (let i = 0; i < scrobbles.length; i++) {
+    const t = Date.parse(scrobbles[i].listenedAtUtc);
+    if (Number.isNaN(t)) continue;
+    if (min === null || t < min) min = t;
+    if (max === null || t > max) max = t;
+  }
+  return { min, max };
+}
+
+function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = zonedFormatterCache.get(timeZone);
+  if (fmt) return fmt;
+  if (zonedFormatterCache.size >= MAX_TZ_CACHE_SIZE) {
+    zonedFormatterCache.clear();
+  }
+  fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
@@ -71,16 +115,47 @@ function getZonedParts(date: Date, timeZone: string): {
     second: '2-digit',
     hourCycle: 'h23',
   });
-  const map: Record<string, string> = {};
-  for (const p of fmt.formatToParts(date)) {
-    map[p.type] = p.value;
+  zonedFormatterCache.set(timeZone, fmt);
+  return fmt;
+}
+
+function safeTimeZone(tz?: string): string {
+  if (!tz) return 'UTC';
+  if (Object.prototype.hasOwnProperty.call(FIXED_TZ_OFFSET_MS, tz)) return tz;
+  const cached = validTzCache.get(tz);
+  if (cached) return cached;
+  try {
+    getZonedFormatter(tz);
+    if (validTzCache.size >= MAX_TZ_CACHE_SIZE) {
+      validTzCache.clear();
+    }
+    validTzCache.set(tz, tz);
+    return tz;
+  } catch {
+    return 'UTC';
   }
-  const year = Number(map.year);
-  const month = Number(map.month);
-  const day = Number(map.day);
-  const hour = Number(map.hour) % 24;
-  const minute = Number(map.minute);
-  const second = Number(map.second);
+}
+
+interface ZonedParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  dayIso: string;
+  monthIso: string;
+}
+
+function buildZonedPartsFromShiftedUtc(shiftedMs: number): ZonedParts {
+  const d = new Date(shiftedMs);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  const hour = d.getUTCHours();
+  const minute = d.getUTCMinutes();
+  const second = d.getUTCSeconds();
+  const monthIso = `${year}-${pad2(month)}`;
   return {
     year,
     month,
@@ -88,9 +163,89 @@ function getZonedParts(date: Date, timeZone: string): {
     hour,
     minute,
     second,
-    dayIso: `${map.year}-${map.month}-${map.day}`,
-    monthIso: `${map.year}-${map.month}`,
+    dayIso: `${monthIso}-${pad2(day)}`,
+    monthIso,
   };
+}
+
+function getZonedPartsWithFormatter(date: Date, timeZone: string): ZonedParts {
+  const fmt = getZonedFormatter(timeZone);
+  const formatted = fmt.format(date);
+  const match = FORMAT_EN_CA_RE.exec(formatted);
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]) % 24;
+    const minute = Number(match[5]);
+    const second = Number(match[6]);
+    return {
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      dayIso: `${match[1]}-${match[2]}-${match[3]}`,
+      monthIso: `${match[1]}-${match[2]}`,
+    };
+  }
+  let yearStr = '1970';
+  let monthStr = '01';
+  let dayStr = '01';
+  let hourStr = '00';
+  let minuteStr = '00';
+  let secondStr = '00';
+  for (const p of fmt.formatToParts(date)) {
+    if (p.type === 'year') yearStr = p.value;
+    else if (p.type === 'month') monthStr = p.value;
+    else if (p.type === 'day') dayStr = p.value;
+    else if (p.type === 'hour') hourStr = p.value;
+    else if (p.type === 'minute') minuteStr = p.value;
+    else if (p.type === 'second') secondStr = p.value;
+  }
+  return {
+    year: Number(yearStr),
+    month: Number(monthStr),
+    day: Number(dayStr),
+    hour: Number(hourStr) % 24,
+    minute: Number(minuteStr),
+    second: Number(secondStr),
+    dayIso: `${yearStr}-${monthStr}-${dayStr}`,
+    monthIso: `${yearStr}-${monthStr}`,
+  };
+}
+
+function getZonedPartsFromMs(ms: number, timeZone: string): ZonedParts {
+  const fixedOffset = FIXED_TZ_OFFSET_MS[timeZone];
+  if (fixedOffset !== undefined) {
+    return buildZonedPartsFromShiftedUtc(ms + fixedOffset);
+  }
+  const bucket = Math.floor(ms / HALF_HOUR_MS);
+  const key = `${timeZone}|${bucket}`;
+  const cachedOffset = tzOffsetCache.get(key);
+  if (cachedOffset !== undefined) {
+    return buildZonedPartsFromShiftedUtc(ms + cachedOffset);
+  }
+  const parts = getZonedPartsWithFormatter(new Date(ms), timeZone);
+  const zonedAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+    ((ms % 1000) + 1000) % 1000
+  );
+  if (tzOffsetCache.size >= MAX_TZ_OFFSET_CACHE_SIZE) {
+    tzOffsetCache.clear();
+  }
+  tzOffsetCache.set(key, zonedAsUtc - ms);
+  return parts;
+}
+
+function getZonedParts(date: Date, timeZone: string): ZonedParts {
+  return getZonedPartsFromMs(date.getTime(), timeZone);
 }
 
 function zonedDateTimeToUtc(
@@ -198,8 +353,8 @@ function resolveTimeBounds(
         timeZone,
       };
     }
-    const minTs = Math.min(...all.map((s) => new Date(s.listenedAtUtc).getTime()));
-    const minIso = getZonedParts(new Date(minTs), timeZone).dayIso;
+    const minTs = getMinMaxTimestamp(all).min;
+    const minIso = getZonedParts(new Date(minTs ?? Date.now()), timeZone).dayIso;
     return {
       start: dayIsoToStartUtc(minIso, timeZone),
       end: endToday,
@@ -225,15 +380,23 @@ interface EntityLookups {
   albums: Map<string, AlbumEntity>;
 }
 
-function resolveScrobbleDimensions(
-  s: NormalizedScrobble,
-  lookups: EntityLookups
-): {
+interface ResolvedScrobbleDims {
   releaseYear: number | null;
   mainGenre: string | null;
   subGenre: string | null;
   area: string | null;
-} {
+}
+
+function resolveScrobbleDimensions(
+  s: NormalizedScrobble,
+  lookups: EntityLookups,
+  cache?: WeakMap<NormalizedScrobble, ResolvedScrobbleDims>
+): ResolvedScrobbleDims {
+  if (cache) {
+    const cached = cache.get(s);
+    if (cached) return cached;
+  }
+
   const artist = s.artistId ? lookups.artists.get(s.artistId) : undefined;
   const album = s.albumId ? lookups.albums.get(s.albumId) : undefined;
 
@@ -243,31 +406,38 @@ function resolveScrobbleDimensions(
   let subGenre = s.subGenre ?? album?.subGenre ?? artist?.subGenre ?? null;
 
   if (!mainGenre && s.tags && s.tags.length > 0) {
-    const derived = deriveMainAndSubGenre(s.tags.map((name) => ({ name })));
+    const derived = deriveMainAndSubGenreFromNames(s.tags);
     mainGenre = derived.mainGenre;
     subGenre = subGenre ?? derived.subGenre;
   }
 
-  return { releaseYear, mainGenre, subGenre, area };
+  const result: ResolvedScrobbleDims = { releaseYear, mainGenre, subGenre, area };
+  if (cache) {
+    cache.set(s, result);
+  }
+  return result;
 }
 
 function getBucketKey(
   s: NormalizedScrobble,
   dim: DataQueryConfig['dimension'],
   lookups: EntityLookups,
-  timeZone: string
+  timeZone: string,
+  dimsCache?: WeakMap<NormalizedScrobble, ResolvedScrobbleDims>,
+  precomputedZoned?: ZonedParts
 ): { key: string; label: string } {
-  const dt = new Date(s.listenedAtUtc);
-  const zoned = getZonedParts(dt, timeZone);
   switch (dim) {
     case 'time_day': {
+      const zoned = precomputedZoned ?? getZonedParts(new Date(s.listenedAtUtc), timeZone);
       return { key: zoned.dayIso, label: zoned.dayIso };
     }
     case 'time_hour': {
+      const zoned = precomputedZoned ?? getZonedParts(new Date(s.listenedAtUtc), timeZone);
       const hr = String(zoned.hour).padStart(2, '0');
       return { key: hr, label: `${hr}:00` };
     }
     case 'time_week': {
+      const zoned = precomputedZoned ?? getZonedParts(new Date(s.listenedAtUtc), timeZone);
       const d = new Date(Date.UTC(zoned.year, zoned.month - 1, zoned.day));
       const dayNum = d.getUTCDay() || 7;
       d.setUTCDate(d.getUTCDate() + 4 - dayNum);
@@ -277,13 +447,16 @@ function getBucketKey(
       return { key: wk, label: wk };
     }
     case 'time_month': {
+      const zoned = precomputedZoned ?? getZonedParts(new Date(s.listenedAtUtc), timeZone);
       return { key: zoned.monthIso, label: zoned.monthIso };
     }
     case 'time_year': {
+      const zoned = precomputedZoned ?? getZonedParts(new Date(s.listenedAtUtc), timeZone);
       const yr = String(zoned.year);
       return { key: yr, label: yr };
     }
     case 'time_decade': {
+      const zoned = precomputedZoned ?? getZonedParts(new Date(s.listenedAtUtc), timeZone);
       const dec = `${Math.floor(zoned.year / 10) * 10}s`;
       return { key: dec, label: dec };
     }
@@ -294,32 +467,32 @@ function getBucketKey(
     case 'track':
       return { key: `${s.trackName} — ${s.artistName}`, label: s.trackName };
     case 'release_year': {
-      const { releaseYear } = resolveScrobbleDimensions(s, lookups);
+      const { releaseYear } = resolveScrobbleDimensions(s, lookups, dimsCache);
       return releaseYear
         ? { key: String(releaseYear), label: String(releaseYear) }
         : { key: '__unavailable__', label: 'Unavailable' };
     }
     case 'release_decade': {
-      const { releaseYear } = resolveScrobbleDimensions(s, lookups);
+      const { releaseYear } = resolveScrobbleDimensions(s, lookups, dimsCache);
       if (!releaseYear) return { key: '__unavailable__', label: 'Unavailable' };
       const dec = `${Math.floor(releaseYear / 10) * 10}s`;
       return { key: dec, label: dec };
     }
     case 'genre_main': {
-      const { mainGenre } = resolveScrobbleDimensions(s, lookups);
+      const { mainGenre } = resolveScrobbleDimensions(s, lookups, dimsCache);
       return mainGenre
         ? { key: mainGenre, label: mainGenre }
         : { key: '__unavailable__', label: 'Unavailable' };
     }
     case 'genre_sub': {
-      const { subGenre, mainGenre } = resolveScrobbleDimensions(s, lookups);
+      const { subGenre, mainGenre } = resolveScrobbleDimensions(s, lookups, dimsCache);
       const val = subGenre || mainGenre;
       return val
         ? { key: val, label: val }
         : { key: '__unavailable__', label: 'Unavailable' };
     }
     case 'area': {
-      const { area } = resolveScrobbleDimensions(s, lookups);
+      const { area } = resolveScrobbleDimensions(s, lookups, dimsCache);
       return area
         ? { key: area, label: area }
         : { key: '__unavailable__', label: 'Unavailable' };
@@ -331,8 +504,14 @@ function getBucketKey(
   }
 }
 
-export function computeDataStatus(scrobblesInScope?: NormalizedScrobble[], zeroDays = 0, missingDays = 0): DataStatusSummary {
-  const raw = store.getRawScrobbles();
+export function computeDataStatus(
+  _scrobblesInScope?: NormalizedScrobble[],
+  zeroDays = 0,
+  missingDays = 0,
+  dimsCache?: WeakMap<NormalizedScrobble, ResolvedScrobbleDims>,
+  precomputedLookups?: EntityLookups
+): DataStatusSummary {
+  const rawCount = store.getRawScrobbleCount();
   const norm = store.getNormalizedScrobbles();
   const settings = store.getSettings();
   const jobs = store.getJobs();
@@ -346,7 +525,7 @@ export function computeDataStatus(scrobblesInScope?: NormalizedScrobble[], zeroD
   let unavailable = 0;
   let metaErr = 0;
 
-  const lookups: EntityLookups = {
+  const lookups: EntityLookups = precomputedLookups ?? {
     artists: new Map(store.getArtists().map((a) => [a.id, a])),
     albums: new Map(store.getAlbums().map((a) => [a.id, a])),
   };
@@ -355,6 +534,8 @@ export function computeDataStatus(scrobblesInScope?: NormalizedScrobble[], zeroD
   let genreCount = 0;
   let areaCount = 0;
   let missingDimensionsCount = 0;
+  let earliestTs: number | null = null;
+  let latestTs: number | null = null;
 
   for (const s of norm) {
     sourceCounts.set(s.sourceId, (sourceCounts.get(s.sourceId) ?? 0) + 1);
@@ -365,17 +546,21 @@ export function computeDataStatus(scrobblesInScope?: NormalizedScrobble[], zeroD
     else if (s.metadataStatus === 'Unavailable') unavailable++;
     else if (s.metadataStatus === 'Error') metaErr++;
 
-    const dims = resolveScrobbleDimensions(s, lookups);
+    const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
     if (dims.releaseYear) releaseYearCount++;
     if (dims.mainGenre) genreCount++;
     if (dims.area) areaCount++;
     if (!dims.releaseYear || !dims.mainGenre || !dims.area) missingDimensionsCount++;
+
+    const ts = Date.parse(s.listenedAtUtc);
+    if (!Number.isNaN(ts)) {
+      if (earliestTs === null || ts < earliestTs) earliestTs = ts;
+      if (latestTs === null || ts > latestTs) latestTs = ts;
+    }
   }
 
-  const timestamps = norm.map((s) => new Date(s.listenedAtUtc).getTime()).filter((n) => !Number.isNaN(n));
-
   return {
-    rawCount: raw.length,
+    rawCount,
     normalizedCount: norm.length,
     unprocessedCount,
     errorCount,
@@ -394,8 +579,8 @@ export function computeDataStatus(scrobblesInScope?: NormalizedScrobble[], zeroD
         : 'completed'
       : 'idle',
     sources: Array.from(sourceCounts.entries()).map(([sourceId, count]) => ({ sourceId, count })),
-    earliestScrobbleAt: timestamps.length > 0 ? new Date(Math.min(...timestamps)).toISOString() : null,
-    latestScrobbleAt: timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null,
+    earliestScrobbleAt: earliestTs !== null ? new Date(earliestTs).toISOString() : null,
+    latestScrobbleAt: latestTs !== null ? new Date(latestTs).toISOString() : null,
     dimensionCoverage: {
       releaseYearCount,
       genreCount,
@@ -418,79 +603,42 @@ export function computeDashboardSummary(
     rawTimeZone
   );
   const all = store.getNormalizedScrobbles();
+  const startMs = start.getTime();
+  const endMs = end.getTime();
+  const dimsCache = new WeakMap<NormalizedScrobble, ResolvedScrobbleDims>();
 
-  const earliestAllTs =
-    all.length > 0 ? Math.min(...all.map((s) => new Date(s.listenedAtUtc).getTime())) : null;
-
-  const scoped = all.filter((s) => {
-    const t = new Date(s.listenedAtUtc).getTime();
-    return t >= start.getTime() && t <= end.getTime();
-  });
-
-  // Daily Listening Activity (explicit Zero vs Missing distinction, in user timezone)
-  const dayCounts = new Map<string, number>();
-  for (const s of scoped) {
-    const day = getZonedParts(new Date(s.listenedAtUtc), timeZone).dayIso;
-    dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1);
-  }
-
-  const listeningActivity: DashboardSummary['listeningActivity'] = [];
-  let zeroDays = 0;
-  let missingDays = 0;
-
-  for (const iso of enumerateCalendarDays(startDayIso, endDayIso, 366)) {
-    const [y, m, d] = iso.split('-').map(Number);
-    const noonUtc = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-    const dayEndMs = dayIsoToEndUtc(iso, timeZone).getTime();
-    const count = dayCounts.get(iso) ?? 0;
-    const isBeforeEarliest = earliestAllTs === null || dayEndMs < earliestAllTs;
-    const isMissing = count === 0 && isBeforeEarliest;
-    const isZero = count === 0 && !isBeforeEarliest;
-    if (isZero) zeroDays++;
-    if (isMissing) missingDays++;
-
-    listeningActivity.push({
-      date: iso,
-      label: noonUtc.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
-      count,
-      isZero,
-      isMissing,
-    });
-  }
-
-  // 24-hour distribution in user timezone
-  const hourBuckets = new Array<number>(24).fill(0);
-  for (const s of scoped) {
-    const hr = getZonedParts(new Date(s.listenedAtUtc), timeZone).hour;
-    hourBuckets[hr]++;
-  }
-  const activeHours = hourBuckets.map((count, hour) => ({
-    hour,
-    label: `${String(hour).padStart(2, '0')}:00`,
-    count,
-    share: scoped.length > 0 ? Number(((count / scoped.length) * 100).toFixed(1)) : 0,
-  }));
-
-  // Top Artist, Top Track, Top Album, Top Genre
+  const artistsList = store.getArtists();
+  const albumsList = store.getAlbums();
   const lookups: EntityLookups = {
-    artists: new Map(store.getArtists().map((a) => [a.id, a])),
-    albums: new Map(store.getAlbums().map((a) => [a.id, a])),
+    artists: new Map(artistsList.map((a) => [a.id, a])),
+    albums: new Map(albumsList.map((a) => [a.id, a])),
   };
+
+  let earliestAllTs: number | null = null;
+  const scoped: NormalizedScrobble[] = [];
+  const dayCounts = new Map<string, number>();
+  const hourBuckets = new Array<number>(24).fill(0);
+  const uniqueDays = new Set<string>();
+
   const artistMap = new Map<string, { count: number; tracks: Set<string>; status: NormalizedScrobble['metadataStatus']; covers: Map<string, number> }>();
   const trackMap = new Map<string, { name: string; artistName: string; count: number; status: NormalizedScrobble['metadataStatus']; covers: Map<string, number> }>();
   const albumMap = new Map<string, { name: string; artistName: string; count: number; status: NormalizedScrobble['metadataStatus']; covers: Map<string, number> }>();
   const genreMap = new Map<string, { name: string; count: number; artists: Set<string>; covers: Map<string, number> }>();
-  const uniqueDays = new Set<string>();
 
+  const releaseCoverCache = new Map<string, string | null>();
   const getScrobbleCoverArt = (s: NormalizedScrobble): string | null => {
     if (s.coverArtUrl) return s.coverArtUrl;
     const album = s.albumId ? lookups.albums.get(s.albumId) : undefined;
     if (album?.coverArtUrl) return album.coverArtUrl;
     const relMbid = s.releaseMbid || album?.mbid || null;
-    if (relMbid && /^[0-9a-f-]{36}$/i.test(relMbid)) {
-      return `https://coverartarchive.org/release/${encodeURIComponent(relMbid)}/front-250`;
-    }
-    return null;
+    if (!relMbid) return null;
+    const cached = releaseCoverCache.get(relMbid);
+    if (cached !== undefined) return cached;
+    const resolved = /^[0-9a-f-]{36}$/i.test(relMbid)
+      ? `https://coverartarchive.org/release/${encodeURIComponent(relMbid)}/front-250`
+      : null;
+    releaseCoverCache.set(relMbid, resolved);
+    return resolved;
   };
 
   const bumpCover = (covers: Map<string, number>, url: string | null) => {
@@ -513,58 +661,160 @@ export function computeDashboardSummary(
     return out;
   };
 
-  for (const s of scoped) {
-    uniqueDays.add(getZonedParts(new Date(s.listenedAtUtc), timeZone).dayIso);
+  // Single pass over `all` to compute earliest timestamp, scoped slice, daily/hourly buckets, and top entities
+  for (let i = 0; i < all.length; i++) {
+    const s = all[i];
+    const t = Date.parse(s.listenedAtUtc);
+    if (!Number.isNaN(t) && (earliestAllTs === null || t < earliestAllTs)) {
+      earliestAllTs = t;
+    }
+    if (t < startMs || t > endMs) continue;
+
+    scoped.push(s);
+    const zoned = getZonedPartsFromMs(t, timeZone);
+    dayCounts.set(zoned.dayIso, (dayCounts.get(zoned.dayIso) ?? 0) + 1);
+    hourBuckets[zoned.hour]++;
+    uniqueDays.add(zoned.dayIso);
+
     const coverUrl = getScrobbleCoverArt(s);
 
-    const a = artistMap.get(s.artistName) ?? { count: 0, tracks: new Set(), status: s.metadataStatus, covers: new Map() };
+    let a = artistMap.get(s.artistName);
+    if (!a) {
+      a = { count: 0, tracks: new Set(), status: s.metadataStatus, covers: new Map() };
+      artistMap.set(s.artistName, a);
+    }
     a.count++;
     a.tracks.add(s.trackName);
     bumpCover(a.covers, coverUrl);
-    artistMap.set(s.artistName, a);
 
     const tKey = `${s.trackName}::${s.artistName}`;
-    const t = trackMap.get(tKey) ?? { name: s.trackName, artistName: s.artistName, count: 0, status: s.metadataStatus, covers: new Map() };
-    t.count++;
-    bumpCover(t.covers, coverUrl);
-    trackMap.set(tKey, t);
+    let tr = trackMap.get(tKey);
+    if (!tr) {
+      tr = { name: s.trackName, artistName: s.artistName, count: 0, status: s.metadataStatus, covers: new Map() };
+      trackMap.set(tKey, tr);
+    }
+    tr.count++;
+    bumpCover(tr.covers, coverUrl);
 
     if (s.albumName) {
       const alKey = `${s.albumName}::${s.artistName}`;
-      const al = albumMap.get(alKey) ?? { name: s.albumName, artistName: s.artistName, count: 0, status: s.metadataStatus, covers: new Map() };
+      let al = albumMap.get(alKey);
+      if (!al) {
+        al = { name: s.albumName, artistName: s.artistName, count: 0, status: s.metadataStatus, covers: new Map() };
+        albumMap.set(alKey, al);
+      }
       al.count++;
       bumpCover(al.covers, coverUrl);
-      albumMap.set(alKey, al);
     }
 
-    const dims = resolveScrobbleDimensions(s, lookups);
+    const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
     const genreLabel = dims.subGenre || dims.mainGenre;
     if (genreLabel) {
-      const g = genreMap.get(genreLabel) ?? { name: genreLabel, count: 0, artists: new Set<string>(), covers: new Map() };
+      let g = genreMap.get(genreLabel);
+      if (!g) {
+        g = { name: genreLabel, count: 0, artists: new Set<string>(), covers: new Map() };
+        genreMap.set(genreLabel, g);
+      }
       g.count++;
       g.artists.add(s.artistName);
       bumpCover(g.covers, coverUrl);
-      genreMap.set(genreLabel, g);
     }
   }
+
+  const listeningActivity: DashboardSummary['listeningActivity'] = [];
+  let zeroDays = 0;
+  let missingDays = 0;
+
+  for (const iso of enumerateCalendarDays(startDayIso, endDayIso, 366)) {
+    const [y, m, d] = iso.split('-').map(Number);
+    const noonUtc = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    const dayEndMs = dayIsoToEndUtc(iso, timeZone).getTime();
+    const count = dayCounts.get(iso) ?? 0;
+    const isBeforeEarliest = earliestAllTs === null || dayEndMs < earliestAllTs;
+    const isMissing = count === 0 && isBeforeEarliest;
+    const isZero = count === 0 && !isBeforeEarliest;
+    if (isZero) zeroDays++;
+    if (isMissing) missingDays++;
+
+    listeningActivity.push({
+      date: iso,
+      label: shortDateFormatter.format(noonUtc),
+      count,
+      isZero,
+      isMissing,
+    });
+  }
+
+  const activeHours = hourBuckets.map((count, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, '0')}:00`,
+    count,
+    share: scoped.length > 0 ? Number(((count / scoped.length) * 100).toFixed(1)) : 0,
+  }));
 
   const sortedArtists = Array.from(artistMap.entries()).sort((a, b) => b[1].count - a[1].count);
   const sortedTracks = Array.from(trackMap.values()).sort((a, b) => b.count - a.count);
   const sortedAlbums = Array.from(albumMap.values()).sort((a, b) => b.count - a.count);
   const sortedGenres = Array.from(genreMap.values()).sort((a, b) => b.count - a.count);
 
-  const collectFallbackCovers = (predicate: (s: NormalizedScrobble) => boolean): string[] => {
-    const counts = new Map<string, number>();
-    for (const s of all) {
-      if (!predicate(s)) continue;
-      bumpCover(counts, getScrobbleCoverArt(s));
+  const topArtistName = sortedArtists[0]?.[0] ?? null;
+  const topTrackEntry = sortedTracks[0] ?? null;
+  const topAlbumEntry = sortedAlbums[0] ?? null;
+  const topGenreEntry = sortedGenres[0] ?? null;
+  const matchingTrackAlbum = topTrackEntry
+    ? scoped.find(
+        (s) =>
+          s.trackName === topTrackEntry.name &&
+          s.artistName === topTrackEntry.artistName &&
+          s.albumName
+      )?.albumName ?? null
+    : null;
+
+  // Single pass over `all` to gather fallback covers for all winning entities simultaneously
+  const topArtistFallbackMap = new Map<string, number>();
+  const topTrackAlbumFallbackMap = new Map<string, number>();
+  const topTrackArtistFallbackMap = new Map<string, number>();
+  const topAlbumFallbackMap = new Map<string, number>();
+  const topGenreFallbackMap = new Map<string, number>();
+
+  if (topArtistName || topTrackEntry || topAlbumEntry || topGenreEntry) {
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i];
+      const matchArtist = topArtistName !== null && s.artistName === topArtistName;
+      const matchTrackAlbum =
+        topTrackEntry !== null &&
+        matchingTrackAlbum !== null &&
+        s.albumName === matchingTrackAlbum &&
+        s.artistName === topTrackEntry.artistName;
+      const matchTrackArtist =
+        topTrackEntry !== null && s.artistName === topTrackEntry.artistName;
+      const matchAlbum =
+        topAlbumEntry !== null &&
+        s.albumName === topAlbumEntry.name &&
+        s.artistName === topAlbumEntry.artistName;
+
+      let matchGenre = false;
+      if (topGenreEntry !== null) {
+        const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
+        matchGenre = (dims.subGenre || dims.mainGenre) === topGenreEntry.name;
+      }
+
+      if (!matchArtist && !matchTrackAlbum && !matchTrackArtist && !matchAlbum && !matchGenre) {
+        continue;
+      }
+      const coverUrl = getScrobbleCoverArt(s);
+      if (!coverUrl) continue;
+      if (matchArtist) bumpCover(topArtistFallbackMap, coverUrl);
+      if (matchTrackAlbum) bumpCover(topTrackAlbumFallbackMap, coverUrl);
+      if (matchTrackArtist) bumpCover(topTrackArtistFallbackMap, coverUrl);
+      if (matchAlbum) bumpCover(topAlbumFallbackMap, coverUrl);
+      if (matchGenre) bumpCover(topGenreFallbackMap, coverUrl);
     }
-    return rankCovers(counts);
-  };
+  }
 
   const total = scoped.length;
-  const artistByName = new Map<string, ReturnType<typeof store.getArtists>[number]>();
-  for (const a of store.getArtists()) {
+  const artistByName = new Map<string, ArtistEntity>();
+  for (const a of artistsList) {
     const k = a.name.trim().toLowerCase();
     const prev = artistByName.get(k);
     if (!prev) {
@@ -580,8 +830,8 @@ export function computeDashboardSummary(
       });
     }
   }
-  const albumByTitleAndArtist = new Map<string, ReturnType<typeof store.getAlbums>[number]>();
-  for (const al of store.getAlbums()) {
+  const albumByTitleAndArtist = new Map<string, AlbumEntity>();
+  for (const al of albumsList) {
     const ar = al.artistId ? lookups.artists.get(al.artistId) : undefined;
     const k = `${al.title.trim().toLowerCase()}::${(ar?.name ?? '').trim().toLowerCase()}`;
     const prev = albumByTitleAndArtist.get(k);
@@ -617,10 +867,7 @@ export function computeDashboardSummary(
     ? dedupeUrls([
         topArtistEntity?.imageWideUrl,
         topArtistEntity?.imageUrl,
-        ...rankCovers(
-          sortedArtists[0][1].covers,
-          collectFallbackCovers((s) => s.artistName === sortedArtists[0][0])
-        ),
+        ...rankCovers(sortedArtists[0][1].covers, rankCovers(topArtistFallbackMap)),
       ])
     : [];
   const topArtist = sortedArtists[0]
@@ -636,84 +883,65 @@ export function computeDashboardSummary(
     : null;
 
   let topTrackCovers: string[] = [];
-  if (sortedTracks[0]) {
-    const tt = sortedTracks[0];
-    const matchingTrack = scoped.find(
-      (s) => s.trackName === tt.name && s.artistName === tt.artistName && s.albumName
-    );
-    const trackAlbumExtras = matchingTrack?.albumName
-      ? collectFallbackCovers(
-          (s) => s.albumName === matchingTrack.albumName && s.artistName === tt.artistName
-        )
-      : [];
-    const trackArtistExtras = collectFallbackCovers((s) => s.artistName === tt.artistName);
-    const trackArtistEntity = artistByName.get(tt.artistName.trim().toLowerCase());
+  if (topTrackEntry) {
+    const trackAlbumExtras = matchingTrackAlbum ? rankCovers(topTrackAlbumFallbackMap) : [];
+    const trackArtistExtras = rankCovers(topTrackArtistFallbackMap);
+    const trackArtistEntity = artistByName.get(topTrackEntry.artistName.trim().toLowerCase());
     topTrackCovers = dedupeUrls([
-      ...rankCovers(tt.covers, [...trackAlbumExtras, ...trackArtistExtras]),
+      ...rankCovers(topTrackEntry.covers, [...trackAlbumExtras, ...trackArtistExtras]),
       trackArtistEntity?.imageWideUrl,
       trackArtistEntity?.imageUrl,
     ]);
   }
-  const topTrack = sortedTracks[0]
+  const topTrack = topTrackEntry
     ? {
-        name: sortedTracks[0].name,
-        artistName: sortedTracks[0].artistName,
-        count: sortedTracks[0].count,
-        share: total > 0 ? Number(((sortedTracks[0].count / total) * 100).toFixed(1)) : 0,
-        metadataStatus: sortedTracks[0].status,
+        name: topTrackEntry.name,
+        artistName: topTrackEntry.artistName,
+        count: topTrackEntry.count,
+        share: total > 0 ? Number(((topTrackEntry.count / total) * 100).toFixed(1)) : 0,
+        metadataStatus: topTrackEntry.status,
         coverArtUrl: topTrackCovers[0] ?? null,
         coverArtFallbacks: topTrackCovers.slice(1),
       }
     : null;
 
-  const topAlbumEntity = sortedAlbums[0]
+  const topAlbumEntity = topAlbumEntry
     ? albumByTitleAndArtist.get(
-        `${sortedAlbums[0].name.trim().toLowerCase()}::${sortedAlbums[0].artistName.trim().toLowerCase()}`
+        `${topAlbumEntry.name.trim().toLowerCase()}::${topAlbumEntry.artistName.trim().toLowerCase()}`
       )
     : undefined;
-  const topAlbumCovers = sortedAlbums[0]
+  const topAlbumCovers = topAlbumEntry
     ? dedupeUrls([
         topAlbumEntity?.coverArtUrl,
-        ...rankCovers(
-          sortedAlbums[0].covers,
-          collectFallbackCovers(
-            (s) => s.albumName === sortedAlbums[0].name && s.artistName === sortedAlbums[0].artistName
-          )
-        ),
+        ...rankCovers(topAlbumEntry.covers, rankCovers(topAlbumFallbackMap)),
       ])
     : [];
-  const topAlbum = sortedAlbums[0]
+  const topAlbum = topAlbumEntry
     ? {
-        name: sortedAlbums[0].name,
-        artistName: sortedAlbums[0].artistName,
-        count: sortedAlbums[0].count,
-        share: total > 0 ? Number(((sortedAlbums[0].count / total) * 100).toFixed(1)) : 0,
-        metadataStatus: sortedAlbums[0].status,
+        name: topAlbumEntry.name,
+        artistName: topAlbumEntry.artistName,
+        count: topAlbumEntry.count,
+        share: total > 0 ? Number(((topAlbumEntry.count / total) * 100).toFixed(1)) : 0,
+        metadataStatus: topAlbumEntry.status,
         coverArtUrl: topAlbumCovers[0] ?? null,
         coverArtFallbacks: topAlbumCovers.slice(1),
       }
     : null;
 
-  const topGenreCovers = sortedGenres[0]
+  const topGenreCovers = topGenreEntry
     ? dedupeUrls([
-        ...rankCovers(
-          sortedGenres[0].covers,
-          collectFallbackCovers((s) => {
-            const dims = resolveScrobbleDimensions(s, lookups);
-            return (dims.subGenre || dims.mainGenre) === sortedGenres[0].name;
-          })
-        ),
-        ...Array.from(sortedGenres[0].artists)
+        ...rankCovers(topGenreEntry.covers, rankCovers(topGenreFallbackMap)),
+        ...Array.from(topGenreEntry.artists)
           .map((name) => artistByName.get(name.trim().toLowerCase()))
           .flatMap((a) => [a?.imageWideUrl, a?.imageUrl]),
       ])
     : [];
-  const topGenre = sortedGenres[0]
+  const topGenre = topGenreEntry
     ? {
-        name: sortedGenres[0].name,
-        count: sortedGenres[0].count,
-        share: total > 0 ? Number(((sortedGenres[0].count / total) * 100).toFixed(1)) : 0,
-        uniqueArtists: sortedGenres[0].artists.size,
+        name: topGenreEntry.name,
+        count: topGenreEntry.count,
+        share: total > 0 ? Number(((topGenreEntry.count / total) * 100).toFixed(1)) : 0,
+        uniqueArtists: topGenreEntry.artists.size,
         coverArtUrl: topGenreCovers[0] ?? null,
         coverArtFallbacks: topGenreCovers.slice(1),
       }
@@ -739,7 +967,7 @@ export function computeDashboardSummary(
     topAlbum,
     topGenre,
     recentListening: scoped.slice(0, 15),
-    dataStatus: computeDataStatus(scoped, zeroDays, missingDays),
+    dataStatus: computeDataStatus(scoped, zeroDays, missingDays, dimsCache, lookups),
   };
 }
 
@@ -752,17 +980,28 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   );
 
   const all = store.getNormalizedScrobbles();
+  const startMs = start.getTime();
+  const endMs = end.getTime();
+  const dimsCache = new WeakMap<NormalizedScrobble, ResolvedScrobbleDims>();
   const lookups: EntityLookups = {
     artists: new Map(store.getArtists().map((a) => [a.id, a])),
     albums: new Map(store.getAlbums().map((a) => [a.id, a])),
   };
   const warnings: string[] = [];
 
-  // Scope + Include/Exclude filters
-  const scoped = all.filter((s) => {
-    const t = new Date(s.listenedAtUtc).getTime();
-    if (t < start.getTime() || t > end.getTime()) return false;
+  // Scope + Include/Exclude filters (also captures earliest timestamp and parsed ms in the same pass)
+  let earliestTs: number | null = null;
+  const scoped: NormalizedScrobble[] = [];
+  const scopedTs: number[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const s = all[i];
+    const t = Date.parse(s.listenedAtUtc);
+    if (!Number.isNaN(t) && (earliestTs === null || t < earliestTs)) {
+      earliestTs = t;
+    }
+    if (t < startMs || t > endMs) continue;
 
+    let excluded = false;
     for (const f of config.filters) {
       if (!f.value.trim()) continue;
       const needle = f.value.trim().toLowerCase();
@@ -773,7 +1012,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       else if (f.field === 'source') haystack = s.sourceId.toLowerCase();
       else if (f.field === 'metadata_status') haystack = s.metadataStatus.toLowerCase();
       else {
-        const dims = resolveScrobbleDimensions(s, lookups);
+        const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
         if (f.field === 'release_year') haystack = dims.releaseYear ? String(dims.releaseYear) : 'unavailable';
         else if (f.field === 'genre_main') haystack = (dims.mainGenre || 'unavailable').toLowerCase();
         else if (f.field === 'genre_sub') haystack = (dims.subGenre || 'unavailable').toLowerCase();
@@ -781,11 +1020,20 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       }
 
       const matches = haystack.includes(needle);
-      if (f.mode === 'include' && !matches) return false;
-      if (f.mode === 'exclude' && matches) return false;
+      if (f.mode === 'include' && !matches) {
+        excluded = true;
+        break;
+      }
+      if (f.mode === 'exclude' && matches) {
+        excluded = true;
+        break;
+      }
     }
-    return true;
-  });
+    if (!excluded) {
+      scoped.push(s);
+      scopedTs.push(t);
+    }
+  }
 
   // Group into buckets
   interface BucketAgg {
@@ -839,15 +1087,25 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     }
   }
 
-  for (const s of scoped) {
-    const { key, label } = getBucketKey(s, config.dimension, lookups, timeZone);
+  const secDim = config.secondaryDimension || (config.dimension === 'artist' ? 'album' : 'artist');
+  const needSecZoned = secDim.startsWith('time_');
+  const primaryBuckets = new Array<{ key: string; label: string }>(scoped.length);
+  const scopedZoned = needSecZoned ? new Array<ZonedParts>(scoped.length) : null;
+
+  for (let i = 0; i < scoped.length; i++) {
+    const s = scoped[i];
+    const zoned = getZonedPartsFromMs(scopedTs[i], timeZone);
+    if (scopedZoned) scopedZoned[i] = zoned;
+    const primaryBucket = getBucketKey(s, config.dimension, lookups, timeZone, dimsCache, zoned);
+    primaryBuckets[i] = primaryBucket;
+    const { key, label } = primaryBucket;
     const b = ensureBucket(key, label);
     b.scrobbles.push(s);
     b.artists.add(s.artistName);
     if (s.albumName) b.albums.add(s.albumName);
     b.tracks.add(s.trackName);
 
-    const dims = resolveScrobbleDimensions(s, lookups);
+    const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
     const albumEntity = s.albumId ? lookups.albums.get(s.albumId) : undefined;
     const scrobbleColorId = buildScrobbleColorIdentity(
       s,
@@ -863,14 +1121,12 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     if (dims.area) b.areas.add(dims.area);
     if (dims.releaseYear) b.releaseYears.push(dims.releaseYear);
 
-    const day = getZonedParts(new Date(s.listenedAtUtc), timeZone).dayIso;
+    const day = zoned.dayIso;
     b.days.add(day);
     b.dailyCounts.set(day, (b.dailyCounts.get(day) ?? 0) + 1);
   }
 
   const totalMatched = scoped.length;
-  const earliestTs =
-    all.length > 0 ? Math.min(...all.map((s) => new Date(s.listenedAtUtc).getTime())) : null;
 
   const computeDominantDecade = (years: number[]): number => {
     if (years.length === 0) return 0;
@@ -930,8 +1186,20 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
         const mid = Math.floor(sorted.length / 2);
         return sorted.length % 2 !== 0 ? sorted[mid] : Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(2));
       }
-      if (config.aggregation === 'min') return Math.min(...dailyVals);
-      if (config.aggregation === 'max') return Math.max(...dailyVals);
+      if (config.aggregation === 'min') {
+        let minVal = dailyVals[0];
+        for (let i = 1; i < dailyVals.length; i++) {
+          if (dailyVals[i] < minVal) minVal = dailyVals[i];
+        }
+        return minVal;
+      }
+      if (config.aggregation === 'max') {
+        let maxVal = dailyVals[0];
+        for (let i = 1; i < dailyVals.length; i++) {
+          if (dailyVals[i] > maxVal) maxVal = dailyVals[i];
+        }
+        return maxVal;
+      }
     }
 
     return baseMetric;
@@ -985,10 +1253,10 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     if (config.sortBy === 'chronological') {
       if (a.key === '__unavailable__' && b.key !== '__unavailable__') return 1;
       if (b.key === '__unavailable__' && a.key !== '__unavailable__') return -1;
-      return a.key.localeCompare(b.key);
+      return compareLexical(a.key, b.key);
     }
-    if (config.sortBy === 'label_asc') return a.label.localeCompare(b.label);
-    if (config.sortBy === 'label_desc') return b.label.localeCompare(a.label);
+    if (config.sortBy === 'label_asc') return baseCollator.compare(a.label, b.label);
+    if (config.sortBy === 'label_desc') return baseCollator.compare(b.label, a.label);
     if (config.sortBy === 'value_asc') return a.value - b.value;
     return b.value - a.value;
   });
@@ -1030,19 +1298,26 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   }
 
   // Secondary structures for Flow / Relationship / Hierarchy / Distribution / Multidimensional models
-  const secDim = config.secondaryDimension || (config.dimension === 'artist' ? 'album' : 'artist');
   const linkCounts = new Map<string, number>();
   const linkKeys = new Map<string, { sourceColorKey: string; targetColorKey: string }>();
   const treeMap = new Map<string, Map<string, number>>();
   const treeParentKeys = new Map<string, string>();
   const treeChildKeys = new Map<string, Map<string, string>>();
 
-  for (const s of scoped) {
-    const srcBucket = getBucketKey(s, config.dimension, lookups, timeZone);
-    const tgtBucket = getBucketKey(s, secDim, lookups, timeZone);
+  for (let i = 0; i < scoped.length; i++) {
+    const s = scoped[i];
+    const srcBucket = primaryBuckets[i];
+    const tgtBucket = getBucketKey(
+      s,
+      secDim,
+      lookups,
+      timeZone,
+      dimsCache,
+      scopedZoned ? scopedZoned[i] : undefined
+    );
     const src = srcBucket.label;
     const tgt = tgtBucket.label;
-    const dims = resolveScrobbleDimensions(s, lookups);
+    const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
     const albumMbid = s.albumId ? lookups.albums.get(s.albumId)?.mbid : undefined;
     const srcColorKey = buildScrobbleColorIdentity(
       s,
@@ -1226,26 +1501,24 @@ export function getPaginatedScrobbles(params: {
     let cmp = 0;
     switch (sortBy) {
       case 'timestamp':
-        cmp = a.listenedAtUtc.localeCompare(b.listenedAtUtc);
+        cmp = compareLexical(a.listenedAtUtc, b.listenedAtUtc);
         break;
       case 'track':
-        cmp = a.trackName.localeCompare(b.trackName, undefined, { sensitivity: 'base' });
+        cmp = baseCollator.compare(a.trackName, b.trackName);
         break;
       case 'artist':
-        cmp = a.artistName.localeCompare(b.artistName, undefined, { sensitivity: 'base' });
+        cmp = baseCollator.compare(a.artistName, b.artistName);
         break;
       case 'album':
-        cmp = (a.albumName || 'Unavailable').localeCompare(b.albumName || 'Unavailable', undefined, {
-          sensitivity: 'base',
-        });
+        cmp = baseCollator.compare(a.albumName || 'Unavailable', b.albumName || 'Unavailable');
         break;
       case 'metadata':
-        cmp = a.metadataStatus.localeCompare(b.metadataStatus, undefined, { sensitivity: 'base' });
+        cmp = baseCollator.compare(a.metadataStatus, b.metadataStatus);
         break;
     }
     if (cmp !== 0) return cmp * dir;
     // Deterministic tie-breaker: newest scrobble first
-    return b.listenedAtUtc.localeCompare(a.listenedAtUtc);
+    return compareLexical(b.listenedAtUtc, a.listenedAtUtc);
   });
 
   const total = all.length;
@@ -1263,3 +1536,46 @@ export function getPaginatedScrobbles(params: {
     sortDir,
   };
 }
+
+export async function computeDataStatusAsync(
+  zeroDays = 0,
+  missingDays = 0
+): Promise<DataStatusSummary> {
+  const fromDb = await store.computeDataStatusFromDb({ zeroDays, missingDays });
+  if (fromDb) return fromDb;
+  return computeDataStatus(undefined, zeroDays, missingDays);
+}
+
+export async function computeDashboardSummaryAsync(
+  preset: TimePreset = '7d',
+  startDate?: string,
+  endDate?: string,
+  rawTimeZone?: string
+): Promise<DashboardSummary> {
+  const fromDb = await store.computeDashboardSummaryFromDb({
+    preset,
+    startDate,
+    endDate,
+    timeZone: rawTimeZone,
+  });
+  if (fromDb) return fromDb;
+  return computeDashboardSummary(preset, startDate, endDate, rawTimeZone);
+}
+
+export async function executeDataQueryAsync(config: DataQueryConfig): Promise<DataQueryResult> {
+  const fromDb = await store.executeDataQueryFromDb(config);
+  if (fromDb) return fromDb;
+  return executeDataQuery(config);
+}
+
+export async function getPaginatedScrobblesAsync(params: {
+  page: number;
+  pageSize: 10 | 15 | 30 | 50;
+  sortBy: ScrobbleSortColumn;
+  sortDir: ScrobbleSortDirection;
+}): Promise<PaginatedScrobblesResult> {
+  const fromDb = await store.getPaginatedScrobblesFromDb(params);
+  if (fromDb) return fromDb;
+  return getPaginatedScrobbles(params);
+}
+

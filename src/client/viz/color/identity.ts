@@ -14,16 +14,30 @@ export type IdentityNamespace =
   | 'time'
   | 'entity';
 
+const MAX_NORMALIZE_CACHE_SIZE = 2048;
+const normalizeTextCache = new Map<string, string>();
+
 /**
  * Unicode NFC normalization + trim + collapsed internal spaces + lowercase.
  */
 export function normalizeIdentityText(raw: string | null | undefined): string {
   if (!raw) return '';
-  return raw
+  if (raw.length <= 128) {
+    const cached = normalizeTextCache.get(raw);
+    if (cached !== undefined) return cached;
+  }
+  const normalized = raw
     .normalize('NFC')
     .trim()
     .replace(/\s+/g, ' ')
     .toLowerCase();
+  if (raw.length <= 128) {
+    if (normalizeTextCache.size >= MAX_NORMALIZE_CACHE_SIZE) {
+      normalizeTextCache.clear();
+    }
+    normalizeTextCache.set(raw, normalized);
+  }
+  return normalized;
 }
 
 export function isSemanticMissingKey(keyOrLabel: string | null | undefined): boolean {

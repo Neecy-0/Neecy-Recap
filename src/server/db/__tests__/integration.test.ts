@@ -97,23 +97,27 @@ test('INT-002: End-to-end Ingestion -> Normalization -> Entity Resolution -> Bul
   const gateway = new NeonPersistenceGateway(conn);
   assert.equal(await gateway.initializeAndVerify(), true);
 
-  const ingestRes = await gateway.ingestBatchAndNormalize({
+  const ingestRes = await gateway.ingestRawBatch({
     sourceId: 'listenbrainz',
     batchType: 'integration_sync',
     items: [
       {
         sourceId: 'listenbrainz',
         sourceScrobbleId: 'alice:1700010000:rec-100',
-        rawPayload: { listened_at: 1700010000 },
-        trackName: 'Paranoid Android',
-        artistName: 'Radiohead',
-        albumName: 'OK Computer',
+        rawPayload: {
+          listened_at: 1700010000,
+          track_metadata: {
+            track_name: 'Paranoid Android',
+            artist_name: 'Radiohead',
+            release_name: 'OK Computer',
+            mbid_mapping: {
+              recording_mbid: 'rec-100',
+              artist_mbids: ['art-100'],
+              release_mbid: 'rel-100',
+            },
+          },
+        },
         listenedAtUtc: '2026-12-10T12:00:00.000Z',
-        originalTimestamp: '1700010000',
-        recordingMbid: 'rec-100',
-        artistMbid: 'art-100',
-        releaseMbid: 'rel-100',
-        metadataStatus: 'Pending',
       },
     ],
     checkpointAdvance: {
@@ -126,6 +130,17 @@ test('INT-002: End-to-end Ingestion -> Normalization -> Entity Resolution -> Bul
   });
 
   assert.equal(ingestRes.inserted, 1);
+  assert.equal(ingestRes.errors, 0);
+  assert.equal(adapter.getState().rawScrobbles.length, 1);
+  assert.equal(adapter.getState().normalizedScrobbles.length, 0, 'RAW ingestion must not normalize inline');
+  assert.equal(adapter.getState().rawScrobbles[0].processing_status, 'Unprocessed');
+
+  // Independent normalization step processes the stored RAW record
+  const normRes = await gateway.reprocessPendingOrAllRaw({ limit: 10 });
+  assert.equal(normRes.processed, 1);
+  assert.equal(normRes.normalized, 1);
+  assert.equal(normRes.failed, 0);
+  assert.equal(adapter.getState().normalizedScrobbles.length, 1);
 
   const metaMap = new Map([
     [
@@ -149,11 +164,17 @@ test('INT-002: End-to-end Ingestion -> Normalization -> Entity Resolution -> Bul
 
   const hydrated = await gateway.loadHydratedProjection();
   assert.equal(hydrated.rawScrobbles.length, 1);
+  assert.equal(hydrated.rawCount, 1);
   assert.equal(hydrated.normalizedScrobbles.length, 1);
   assert.equal(hydrated.normalizedScrobbles[0].releaseYear, 1997);
   assert.equal(hydrated.normalizedScrobbles[0].mainGenre, 'Alternative Rock');
   assert.equal(hydrated.normalizedScrobbles[0].area, 'United Kingdom');
   assert.equal(hydrated.settings.syncCheckpoints?.alice?.newestTs, 1700010000);
+
+  const lightHydrated = await gateway.loadHydratedProjection({ includeRaw: false });
+  assert.equal(lightHydrated.rawScrobbles.length, 0);
+  assert.equal(lightHydrated.rawCount, 1);
+  assert.equal(lightHydrated.normalizedScrobbles.length, 1);
 });
 
 test('INT-003: Full Legacy Migration from real .neecap-store.json + corrupted dead-letter items, idempotent re-run, and Reconciliation', async () => {

@@ -11,7 +11,7 @@ import type {
   BookletTimelinePoint,
   NormalizedScrobble,
 } from '../../../shared/types.ts';
-import { deriveMainAndSubGenre } from '../genreClassifier.ts';
+import { deriveMainAndSubGenreFromNames } from '../genreClassifier.ts';
 import {
   enumerateLocalDays,
   formatReadableDate,
@@ -110,7 +110,7 @@ function resolveDimensions(s: NormalizedScrobble, lookups: EntityLookups) {
   let subGenre = s.subGenre ?? album?.subGenre ?? artist?.subGenre ?? null;
 
   if (!mainGenre && s.tags && s.tags.length > 0) {
-    const derived = deriveMainAndSubGenre(s.tags.map((name) => ({ name })));
+    const derived = deriveMainAndSubGenreFromNames(s.tags);
     mainGenre = derived.mainGenre;
     subGenre = subGenre ?? derived.subGenre;
   }
@@ -293,7 +293,8 @@ export function aggregateBookletData(
   albumsList: AlbumEntity[],
   period: BookletPeriodMetadata,
   previousPeriod: BookletPeriodMetadata,
-  now: Date = new Date()
+  now: Date = new Date(),
+  priorKnownArtistsOverride?: Set<string>
 ): BookletAggregatedData {
   const inPeriod = filterScrobblesHalfOpen(allScrobbles, period.startUtc, period.endUtcExclusive);
   const inPrevPeriod = filterScrobblesHalfOpen(
@@ -321,11 +322,13 @@ export function aggregateBookletData(
   const startMs = Date.parse(period.startUtc);
 
   // Build set of artists heard strictly before startUtc for discovery vs returning classification
-  const priorKnownArtists = new Set<string>();
-  for (const s of allScrobbles) {
-    const t = Date.parse(s.listenedAtUtc);
-    if (!Number.isNaN(t) && t < startMs) {
-      priorKnownArtists.add(s.artistName.trim().toLowerCase());
+  const priorKnownArtists = priorKnownArtistsOverride ?? new Set<string>();
+  if (!priorKnownArtistsOverride) {
+    for (const s of allScrobbles) {
+      const t = Date.parse(s.listenedAtUtc);
+      if (!Number.isNaN(t) && t < startMs) {
+        priorKnownArtists.add(s.artistName.trim().toLowerCase());
+      }
     }
   }
   const hasAnyHistoryBeforePeriod = priorKnownArtists.size > 0;

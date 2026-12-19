@@ -1,5 +1,83 @@
 # Changelog
 
+## 2026-12-19 — Full SQL Read Pushdown for 40k+ Datasets (Fase D Option B)
+
+### Added
+- **`src/server/db/repositories/listeningReadRepository.ts`**: strictly parameterized SQL read repository using only existing schema tables/columns (zero migrations, zero `raw_scrobbles` payload reads, allowlisted dimensions/sorts, escaped `LIKE` filters, and trailing `$tz::text` parameter binding):
+  - `getPaginatedScrobbles()` (`ORDER BY ... LIMIT/OFFSET` + `COUNT(*)`).
+  - `computeDataStatus()` (single aggregate with `FILTER (WHERE ...)` and `artists`/`albums` dimension fallback joins + grouped source counts).
+  - `computeDashboardSummary()` (SQL totals, daily/hourly buckets via `AT TIME ZONE`, top artist/track/album/genre with targeted artwork lookups, recent 15 rows, SQL `dataStatus`).
+  - `executeDataQuery()` (parameterized filters, 16 allowlisted dimensions, `GROUP BY` buckets/daily distributions, top-28 `links`, top-8×6 `hierarchy`, summary counts; JS post-processing only on compact bucket arrays for transformations/quartiles/collation).
+  - `getBookletAvailablePeriods()` (distinct Makassar `year`/`iso_year` + `MIN/MAX`).
+  - `getBookletWindowData()` (loads only `[period]` + `[previousPeriod]` rows, scoped `artists`/`albums`, and distinct prior artist keys).
+
+### Changed
+- **`src/server/persistence/neonPersistenceGateway.ts`**:
+  - Added `includeListening?: boolean` (default `true`) and `normalizedCount?: number` on `loadHydratedProjection()`, skipping full `normalized_scrobbles`, `artists`, `albums`, `tracks`, and `external_entity_ids` hydration when `includeListening: false`.
+  - Exposed gateway read methods delegating to `ListeningReadRepository`.
+- **`src/server/persistence/store.ts`**:
+  - Updated `refreshFromNeon()` to call `loadHydratedProjection({ includeRaw: false, includeListening: false })` so startup and 30-second Workers refreshes transfer only operational state + counts (~0.2 KB on 40k rows).
+  - Added `normalizedCountOverride`, `getNormalizedScrobbleCount()`, and `*FromDb()` read helpers (returning `null` in `local_fallback`).
+- **`src/server/domain/booklet/bookletAggregationService.ts` & `src/server/domain/booklet/bookletService.ts`**:
+  - Added optional `priorKnownArtistsOverride` to `aggregateBookletData()` to reuse existing editorial/narrative logic with zero duplication.
+  - Exported `getBookletAvailablePeriodsAsync()` and `generateBookletReportAsync()`.
+- **`src/server/domain/dataEngine.ts` & `src/server/app.ts`**:
+  - Exported `computeDataStatusAsync()`, `computeDashboardSummaryAsync()`, `executeDataQueryAsync()`, and `getPaginatedScrobblesAsync()` (with JS fallback for `local_fallback`), and wired all read/status API routes to them.
+
+### Tests & Benchmarks
+- Updated `ST-4` in `src/server/persistence/__tests__/storeNeonLifecycle.test.ts` to assert `{ includeRaw: false, includeListening: false }`, empty `rawScrobbles`/`normalizedScrobbles`, and preserved `rawCount`/`normalizedCount` (40,500 / 40,120).
+- Verified 6/6 real PostgreSQL (PGlite) parity checks (including `Asia/Makassar` / `America/New_York`, escaped `LIKE` `_Head%`, dimension fallback joins, and exact booklet `totals`/`discovery`/`comparison` parity) and benchmarked 40,000 rows (`loadHydratedProjection(light)`: 0.2 KB, `getPaginatedScrobbles`: 10.4 ms / 17.3 KB, `computeDataStatus`: 0.5 KB, `computeDashboardSummary(30d)`: 4.3 KB, `executeDataQuery`: 24.0 KB, `getBookletAvailablePeriods`: 0.4 KB).
+
+### Notes
+- No database migration was added or executed.
+- In SQL mode, `genre_main`/`genre_sub` resolve from stored `normalized_scrobbles`/`albums`/`artists` columns (`COALESCE`); tag-only fallback (`deriveMainAndSubGenreFromNames(tags)`) remains active on the JS `local_fallback` path and during normalization/enrichment writes.
+- `package.json`, `bun.lock`, `wrangler.jsonc`, and GitHub Actions workflows are unchanged.
+
+## 2026-12-19 — Decouple RAW Archive & `dedupIndex` from Workers Hydration (Fase D Part 1)
+
+### Changed
+- **`src/server/persistence/neonPersistenceGateway.ts`**:
+  - Added optional `rawCount?: number` on `HydratedRelationalProjection` and optional `{ includeRaw?: boolean }` parameter on `loadHydratedProjection()` (defaults to `true` for backwards compatibility with full-projection callers/tests).
+  - When `includeRaw: false`, skips `listAllRawScrobbles()` (`raw_payload` JSONB) and uses the existing `countListeningTotals()` query to return only the authoritative `rawCount` with `rawScrobbles: []`.
+- **`src/server/persistence/store.ts`**:
+  - Updated `refreshFromNeon()` to call `loadHydratedProjection({ includeRaw: false })` and skip `rebuildDedupIndex()` in Neon mode (deduplication is enforced authoritatively by DB `ON CONFLICT` constraints; `dedupIndex` remains active solely for `local_fallback`).
+  - Added `rawCountOverride` and `getRawScrobbleCount()` so callers can read the authoritative RAW row count without hydrating `raw_scrobbles` into memory.
+- **`src/server/domain/dataEngine.ts`**:
+  - Updated `computeDataStatus()` to use `store.getRawScrobbleCount()` instead of `store.getRawScrobbles().length`.
+
+### Tests
+- Added `ST-4` in `src/server/persistence/__tests__/storeNeonLifecycle.test.ts` verifying `refreshFromNeon()` passes `{ includeRaw: false }`, keeps `rawScrobbles` empty in Workers memory, skips `rebuildDedupIndex()`, and preserves `rawCount`.
+- Extended `INT-002` in `src/server/db/__tests__/integration.test.ts` to assert `loadHydratedProjection({ includeRaw: false })` returns `rawScrobbles: []` and accurate `rawCount`.
+
+### Notes
+- No database migration was required. Read-path SQL pushdown for `getPaginatedScrobbles`, `computeDashboardSummary`, `executeDataQuery`, and `generateBookletReport` is deferred pending architectural selection.
+
+## 2026-12-19 — Decouple RAW Ingestion from NORMALIZED Processing
+
+### Changed
+- **RAW-only ingestion (`src/server/persistence/neonPersistenceGateway.ts`, `src/server/persistence/store.ts`, `src/server/integrations/listenbrainz.ts`)**:
+  - Replaced `NeonPersistenceGateway.ingestBatchAndNormalize()` with RAW-only `ingestRawBatch()`. It validates only source payload shape (non-null plain object + `sourceId`), preserves `raw_payload` verbatim (including incomplete rows missing artist/album/track or valid timestamp), computes SHA-256 `payload_hash`, deduplicates via DB constraints (`source_id + source_event_id` or `source_id + payload_hash`), sets `listened_at_hint` to `null` when timestamp is invalid, and advances `sync_checkpoints` atomically. It never calls `NormalizationService` or writes `normalized_scrobbles` / `artists` / `albums` / `tracks`.
+  - Updated `PersistenceStore.ingestScrobbleBatchAsync()` and `ingestScrobbleBatch()` to call `ingestRawBatch()`.
+  - Updated `PersistenceStore.ingestScrobbleBatchLocal()` (`local_fallback` mode) to be RAW-only (no inline entity or normalized record creation).
+  - Relaxed `fetchListenBrainzListens()` so listens with missing/invalid artist, track, or timestamp are preserved for RAW archival (falling back to `sourceScrobbleId: null` so dedup uses `payload_hash`, while computing checkpoint timestamps only from valid finite numeric `listened_at`).
+- **Atomic concurrency claim for normalization (`src/server/db/repositories/listeningRepository.ts`, `src/server/db/services/normalizationService.ts`)**:
+  - Added `ListeningRepository.claimNextRawForNormalization()` using `FOR UPDATE SKIP LOCKED` inside per-row transactions, requiring no schema migration and no `'Processing'` status (`CHECK` constraint on `raw_scrobbles.processing_status` stays `Unprocessed | Normalized | Error`).
+  - Updated `NormalizationService.normalizePendingRawScrobbles()` to claim rows atomically one-by-one (tracking `claimedIds` so failed/reprocess rows never loop within one invocation) and added `useSavepoint` (`SAVEPOINT` / `ROLLBACK TO SAVEPOINT`) to `normalizeSingleRawScrobble()` so SQL errors never abort the transaction before recording `processing_status = 'Error'`.
+- **Docs updated**: `src/server/domain/scrobbleSyncService.ts`, `src/server/app.ts`, `scripts/scrobble-sync.ts`, `worker/scheduled.ts`.
+
+### Added
+- **Standalone normalization entrypoint (`scripts/normalize-raw.ts`)**: independent CLI worker calling `store.reprocessRawScrobblesAsync()` with bounded `--limit` / `NORMALIZE_BATCH_LIMIT`, optional `--reprocess-all`, `--statuses`, and `--normalization-version`.
+- **Independent normalization workflow (`.github/workflows/normalize-raw.yml`)**: scheduled every 3 hours at `:15` UTC (`15 */3 * * *`) with `workflow_dispatch` inputs (`limit`, `reprocess_all`, `statuses`, `normalization_version`), dedicated concurrency group, and no `workflow_run` chaining. Existing `scrobble-sync.yml` and `metadata-enrichment.yml` remain untouched.
+
+### Tests
+- Updated `src/server/db/__tests__/testPostgresAdapter.ts` to simulate `FOR UPDATE SKIP LOCKED` row locks on `raw_scrobbles` (with `lockRawRowForTest()`).
+- Updated `INT-002` (`integration.test.ts`) and `FINAL-002` (`neonSchemaFinalization.test.ts`) to use `ingestRawBatch()` + independent normalization.
+- Added `FINAL-008` (`neonSchemaFinalization.test.ts`: separation, incomplete payload fidelity, dedup, bounded batch, idempotent reprocess, static guard, CLI entrypoint) and `CONC-002` (`recoveryAndConcurrency.test.ts`: `SKIP LOCKED` exclusion, concurrent zero-overlap normalization, `SAVEPOINT` error recovery).
+
+### Notes
+- No database migration was required; `raw_scrobbles` immutability, `loadHydratedProjection()`, dashboard read model, `computeDataStatus()`, enrichment queue, `wrangler.jsonc`, `package.json`, `scrobble-sync.yml`, and `metadata-enrichment.yml` are unchanged.
+- In `local_fallback` mode (no `DATABASE_URL`), `reprocessRawScrobblesAsync()` remains a no-op because `NormalizationService` requires PostgreSQL.
+
 ## 2026-12-20 — Fix: cross-request promise in store init ("promise was created by a request that has since ended")
 
 ### Context

@@ -187,9 +187,18 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
   private txTail: Promise<void> = Promise.resolve();
   private failTrigger: ((sql: string, params?: readonly unknown[]) => Error | null) | null = null;
   private beforeClaimHook: (() => Promise<void> | void) | null = null;
+  private lockedRawScrobbleIds = new Set<string>();
 
   public getState(): InMemoryPgState {
     return this.committedState;
+  }
+
+  /** Simulates another transaction holding a row lock on raw_scrobbles for SKIP LOCKED tests. */
+  public lockRawRowForTest(rawId: string): () => void {
+    this.lockedRawScrobbleIds.add(rawId);
+    return () => {
+      this.lockedRawScrobbleIds.delete(rawId);
+    };
   }
 
   public seedLegacyMasterStore(data: unknown, updatedAt = new Date().toISOString()) {
@@ -230,7 +239,15 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
   public async connectClient(): Promise<PooledClient> {
     let workingState: InMemoryPgState | null = null;
     const savepoints = new Map<string, InMemoryPgState>();
+    const txRawLocks = new Set<string>();
     let releaseLock: (() => void) | null = null;
+
+    const releaseRawLocks = () => {
+      for (const id of txRawLocks) {
+        this.lockedRawScrobbleIds.delete(id);
+      }
+      txRawLocks.clear();
+    };
 
     const acquireMutex = async () => {
       let release!: () => void;
@@ -262,6 +279,7 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
             workingState = null;
           }
           savepoints.clear();
+          releaseRawLocks();
           this.activeTxCount = Math.max(0, this.activeTxCount - 1);
           releaseLock?.();
           releaseLock = null;
@@ -270,6 +288,7 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         if (/^ROLLBACK$/i.test(clean)) {
           workingState = null;
           savepoints.clear();
+          releaseRawLocks();
           this.activeTxCount = Math.max(0, this.activeTxCount - 1);
           releaseLock?.();
           releaseLock = null;
@@ -297,9 +316,20 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         }
 
         const targetState = workingState ?? this.committedState;
-        return this.executeOnState<T>(targetState, sql, params);
+        const result = await this.executeOnState<T>(targetState, sql, params);
+        if (clean.includes('FROM raw_scrobbles') && clean.includes('FOR UPDATE SKIP LOCKED')) {
+          for (const row of result.rows) {
+            const id = (row as { id?: unknown }).id;
+            if (typeof id === 'string') {
+              this.lockedRawScrobbleIds.add(id);
+              txRawLocks.add(id);
+            }
+          }
+        }
+        return result;
       },
       release: () => {
+        releaseRawLocks();
         if (releaseLock) {
           releaseLock();
           releaseLock = null;
@@ -865,6 +895,12 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     // Artists
+    if (clean.includes('FROM artists WHERE id = ANY($1::uuid[])')) {
+      this.assertTableExists(state, 'artists');
+      const ids = new Set((params[0] as string[]) ?? []);
+      const rows = state.artists.filter((a) => ids.has(a.id));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
     if (clean.includes('FROM artists WHERE id = $1')) {
       this.assertTableExists(state, 'artists');
       const row = state.artists.find((a) => a.id === params[0]);
@@ -1450,6 +1486,37 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         const c = getRows(childTbl).filter((row) => row[childCol] !== null && row[childCol] !== undefined && !parentIds.has(row[childCol])).length;
         return { rows: [{ c }] as unknown as T[], rowCount: 1 };
       }
+    }
+    if (clean.includes('FROM raw_scrobbles') && clean.includes('FOR UPDATE SKIP LOCKED')) {
+      this.assertTableExists(state, 'raw_scrobbles');
+      const hasStatuses = clean.includes('processing_status = ANY');
+      const hasExclude = clean.includes('NOT (id = ANY');
+      let statuses: string[] | null = null;
+      let excludeIds = new Set<string>();
+      if (hasStatuses) {
+        statuses = (params[0] as string[]) ?? [];
+        if (hasExclude) {
+          excludeIds = new Set((params[1] as string[]) ?? []);
+        }
+      } else if (hasExclude) {
+        excludeIds = new Set((params[0] as string[]) ?? []);
+      }
+
+      const candidates = state.rawScrobbles
+        .filter((r) => {
+          if (this.lockedRawScrobbleIds.has(r.id)) return false;
+          if (excludeIds.has(r.id)) return false;
+          if (statuses && !statuses.includes(r.processing_status)) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          if (hasStatuses && a.normalization_attempts !== b.normalization_attempts) {
+            return a.normalization_attempts - b.normalization_attempts;
+          }
+          return a.received_at.localeCompare(b.received_at);
+        });
+      const first = candidates[0];
+      return { rows: first ? ([first] as unknown as T[]) : [], rowCount: first ? 1 : 0 };
     }
     if (clean.includes('FROM raw_scrobbles') && clean.includes('WHERE processing_status = ANY')) {
       this.assertTableExists(state, 'raw_scrobbles');

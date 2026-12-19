@@ -249,3 +249,91 @@ test('CONC-001: Concurrent duplicate batch ingestion, concurrent entity creation
   assert.equal(successes.length, 1);
   assert.equal(conflicts.length, 1);
 });
+
+test('CONC-002: Normalization uses FOR UPDATE SKIP LOCKED so concurrent workers never claim the same raw row, and SAVEPOINT isolates SQL errors', async () => {
+  const { adapter, conn } = await setupDb();
+  const rawSvc = new RawIngestionService(conn);
+  const normSvcA = new NormalizationService(conn);
+  const normSvcB = new NormalizationService(conn);
+
+  const items = Array.from({ length: 6 }, (_, i) => ({
+    sourceId: 'listenbrainz' as const,
+    sourceEventId: `norm-conc:${i}`,
+    rawPayload: {
+      listened_at: 1700040000 + i * 60,
+      track_metadata: {
+        track_name: `Track ${i}`,
+        artist_name: `Artist ${i % 2}`,
+      },
+    },
+  }));
+  const batch = await rawSvc.ingestBatch({
+    sourceId: 'listenbrainz',
+    batchType: 'concurrent_norm',
+    items,
+  });
+  assert.equal(batch.inserted, 6);
+
+  // 1. Explicit row-lock test: row 0 is locked by another transaction -> SKIP LOCKED skips it
+  const releaseRow0 = adapter.lockRawRowForTest(batch.insertedRows[0].id);
+  const whileLocked = await normSvcA.normalizePendingRawScrobbles({ limit: 1 });
+  assert.equal(whileLocked.processed, 1);
+  assert.equal(whileLocked.normalized, 1);
+  assert.notEqual(
+    whileLocked.normalizedRows[0].raw_scrobble_id,
+    batch.insertedRows[0].id,
+    'SKIP LOCKED must skip row locked by another transaction'
+  );
+  releaseRow0();
+
+  // 2. Concurrent normalizers drain the remaining 5 rows with zero overlap
+  const [runA, runB] = await Promise.all([
+    normSvcA.normalizePendingRawScrobbles({ limit: 10 }),
+    normSvcB.normalizePendingRawScrobbles({ limit: 10 }),
+  ]);
+  assert.equal(runA.processed + runB.processed, 5);
+  assert.equal(runA.normalized + runB.normalized, 5);
+  assert.equal(runA.failed + runB.failed, 0);
+  assert.equal(adapter.getState().normalizedScrobbles.length, 6);
+  for (const raw of adapter.getState().rawScrobbles) {
+    assert.equal(raw.processing_status, 'Normalized');
+    assert.equal(raw.normalization_attempts, 1, 'each raw row must be processed strictly once');
+  }
+
+  // 3. SAVEPOINT isolation: a SQL error inside normalization still records processing_status = 'Error'
+  const errBatch = await rawSvc.ingestBatch({
+    sourceId: 'listenbrainz',
+    batchType: 'savepoint_err',
+    items: [
+      {
+        sourceId: 'listenbrainz',
+        sourceEventId: 'norm-err:1',
+        rawPayload: {
+          listened_at: 1700050000,
+          track_metadata: { track_name: 'Boom Track', artist_name: 'Boom Artist' },
+        },
+      },
+    ],
+  });
+  adapter.setFailTrigger((sql) =>
+    sql.includes('INSERT INTO normalized_scrobbles') ? new Error('simulated normalized write failure') : null
+  );
+  const failRun = await normSvcA.normalizePendingRawScrobbles({ limit: 5 });
+  adapter.setFailTrigger(null);
+
+  assert.equal(failRun.processed, 1);
+  assert.equal(failRun.normalized, 0);
+  assert.equal(failRun.failed, 1);
+  const errRow = adapter.getState().rawScrobbles.find((r) => r.id === errBatch.insertedRows[0].id)!;
+  assert.equal(errRow.processing_status, 'Error');
+  assert.match(String(errRow.last_error), /simulated normalized write failure/);
+  assert.equal(errRow.normalization_attempts, 1);
+
+  // Subsequent invocation retries and recovers the failed row cleanly
+  const retryRun = await normSvcA.normalizePendingRawScrobbles({ limit: 5 });
+  assert.equal(retryRun.normalized, 1);
+  assert.equal(retryRun.failed, 0);
+  const retriedRow = adapter.getState().rawScrobbles.find((r) => r.id === errBatch.insertedRows[0].id)!;
+  assert.equal(retriedRow.processing_status, 'Normalized');
+  assert.equal(retriedRow.normalization_attempts, 2);
+});

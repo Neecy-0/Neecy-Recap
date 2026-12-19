@@ -253,6 +253,7 @@ export async function seedEnrichmentBacklog(
     const allEntityIds = Array.from(new Set([...trackIds, ...albumIds, ...artistIds]));
     if (allEntityIds.length === 0) continue;
 
+    const artistIdArray = Array.from(artistIds);
     const [externalRes, jobsRes, artistRows] = await Promise.all([
       connection.query<{ entity_type: string; entity_uuid: string; external_id: string }>(
         `SELECT entity_type, entity_uuid, external_id
@@ -266,13 +267,8 @@ export async function seedEnrichmentBacklog(
          WHERE entity_id = ANY($1::uuid[]);`,
         [allEntityIds]
       ),
-      artistIds.size > 0
-        ? Promise.all(
-            Array.from(artistIds).map(async (id) => {
-              const artist = await entityRepo.getArtistById(connection, id);
-              return { id, artist };
-            })
-          )
+      artistIdArray.length > 0
+        ? entityRepo.listArtistsByIds(connection, artistIdArray)
         : Promise.resolve([]),
     ]);
 
@@ -281,19 +277,24 @@ export async function seedEnrichmentBacklog(
       externalByEntity.set(`${ext.entity_type}:${ext.entity_uuid}`, ext.external_id);
     }
 
+    const existingJobKeys = new Set<string>();
+    for (const j of jobsRes.rows) {
+      existingJobKeys.add(`${j.entity_type}:${j.entity_id}:${j.target_provider}`);
+    }
+
     const hasExistingJob = (entityType: string, entityId: string, providers: readonly string[]) =>
-      jobsRes.rows.some(
-        (j) =>
-          j.entity_type === entityType &&
-          j.entity_id === entityId &&
-          providers.includes(j.target_provider)
-      );
+      providers.some((provider) => existingJobKeys.has(`${entityType}:${entityId}:${provider}`));
 
     // Artwork availability (not image_checked_at) decides whether an artist still needs art:
     // an artist whose artwork is missing stays eligible even if a previous check stamped
     // image_checked_at. Duplicate work is prevented by the existing-job check below.
+    const artistById = new Map<string, (typeof artistRows)[number]>();
+    for (const artist of artistRows) {
+      artistById.set(artist.id, artist);
+    }
     const artistArtUnknown = new Map<string, boolean>();
-    for (const { id, artist } of artistRows) {
+    for (const id of artistIdArray) {
+      const artist = artistById.get(id);
       artistArtUnknown.set(id, !artist || (!artist.image_url && !artist.image_wide_url));
     }
 

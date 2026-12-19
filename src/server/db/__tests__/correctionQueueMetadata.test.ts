@@ -329,7 +329,7 @@ test('B-2: dashboard response shape is preserved (summary computed and returned 
   for (const param of ['preset', 'startDate', 'endDate', 'tz']) {
     assert.ok(routeBody.includes(`req.query.${param}`), `dashboard still reads query.${param}`);
   }
-  assert.ok(routeBody.includes('computeDashboardSummary(preset, startDate, endDate, tz)'));
+  assert.ok(routeBody.includes('computeDashboardSummaryAsync(preset, startDate, endDate, tz)'));
   assert.ok(routeBody.includes('res.json(summary)'));
   assert.equal(routeBody.includes('res.json({'), false);
 });

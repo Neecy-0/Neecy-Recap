@@ -220,10 +220,12 @@ type HandlerOutcome =
       externalId?: string | null;
     };
 
+type LoadedTrackContext = Awaited<ReturnType<EnrichmentService['loadTrackContext']>>;
+
 /** Result of the per-batch ListenBrainz bulk prefetch for one job. */
 export type PreloadedListenBrainz =
-  | { kind: 'meta'; meta: RecordingDimensionMetadata }
-  | { kind: 'missing' }
+  | { kind: 'meta'; meta: RecordingDimensionMetadata; trackContext?: LoadedTrackContext }
+  | { kind: 'missing'; trackContext?: LoadedTrackContext }
   | { kind: 'error'; error: unknown }
   /** Lease ownership was lost while the bulk prefetch was in flight; the job must not be persisted. */
   | { kind: 'lost' };
@@ -251,7 +253,12 @@ function entityKindOf(entityType: string): EnrichmentEntityKind | null {
 }
 
 const trackListenBrainzHandler: EnrichmentHandler = async (_job, ctx) => {
-  const trackCtx = await ctx.service.loadTrackContext(ctx.entityId);
+  const preloaded = ctx.preloadedListenBrainz;
+  const cachedCtx =
+    preloaded && (preloaded.kind === 'meta' || preloaded.kind === 'missing')
+      ? preloaded.trackContext
+      : undefined;
+  const trackCtx = cachedCtx !== undefined ? cachedCtx : await ctx.service.loadTrackContext(ctx.entityId);
   if (!trackCtx) {
     throw new EnrichmentPermanentError(`Track entity ${ctx.entityId} not found`, 'entity_not_found', {
       markErrorState: false,
@@ -268,7 +275,6 @@ const trackListenBrainzHandler: EnrichmentHandler = async (_job, ctx) => {
   // Prefer the per-batch bulk prefetch result (one ListenBrainz call for up to 50 recordings);
   // fall back to a single-record fetch when the job is processed outside a batch prefetch.
   let meta: RecordingDimensionMetadata | undefined;
-  const preloaded = ctx.preloadedListenBrainz;
   if (preloaded) {
     if (preloaded.kind === 'lost') throw new LeaseLostError(ctx.entityId);
     if (preloaded.kind === 'error') throw preloaded.error;
@@ -586,14 +592,24 @@ async function prefetchListenBrainzBatch(
   const lostJobIds = new Set<string>();
   const mbidToJobIds = new Map<string, string[]>();
 
+  const trackCtxCache = new Map<string, LoadedTrackContext>();
+  const jobIdToEntityId = new Map<string, string>();
+
   for (const job of batch) {
     const provider = String(job.target_provider ?? '').trim().toLowerCase();
     const entityId = String(job.entity_id ?? '').trim();
     if (job.entity_type !== 'track' || provider !== 'listenbrainz' || !isUuidLike(entityId)) continue;
     try {
-      const ctx = await service.loadTrackContext(entityId);
+      let ctx: LoadedTrackContext;
+      if (trackCtxCache.has(entityId)) {
+        ctx = trackCtxCache.get(entityId) ?? null;
+      } else {
+        ctx = await service.loadTrackContext(entityId);
+        trackCtxCache.set(entityId, ctx);
+      }
       const mbid = ctx?.recordingMbid?.trim();
       if (!mbid) continue;
+      jobIdToEntityId.set(job.id, entityId);
       const list = mbidToJobIds.get(mbid) ?? [];
       list.push(job.id);
       mbidToJobIds.set(mbid, list);
@@ -639,7 +655,12 @@ async function prefetchListenBrainzBatch(
           const meta = metaMap.get(mbid);
           for (const jobId of mbidToJobIds.get(mbid) ?? []) {
             if (lostJobIds.has(jobId)) continue;
-            preloaded.set(jobId, meta ? { kind: 'meta', meta } : { kind: 'missing' });
+            const entityId = jobIdToEntityId.get(jobId);
+            const trackContext = entityId !== undefined ? trackCtxCache.get(entityId) : undefined;
+            preloaded.set(
+              jobId,
+              meta ? { kind: 'meta', meta, trackContext } : { kind: 'missing', trackContext }
+            );
           }
         }
       } catch (error) {

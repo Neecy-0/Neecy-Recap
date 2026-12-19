@@ -37,3 +37,44 @@ export function generateBookletReport(
     limitations,
   };
 }
+
+export async function getBookletAvailablePeriodsAsync(
+  now: Date = new Date()
+): Promise<BookletAvailablePeriodsResponse> {
+  const fromDb = await store.getBookletAvailablePeriodsFromDb(now);
+  if (fromDb) return fromDb;
+  return getBookletAvailablePeriods(now);
+}
+
+export async function generateBookletReportAsync(
+  request: BookletGenerateRequest,
+  now: Date = new Date()
+): Promise<BookletDocument> {
+  const { period, previousPeriod } = validateAndResolveBookletPeriod(request, now);
+  const windowData = await store.getBookletWindowDataFromDb(period, previousPeriod);
+  if (!windowData) {
+    return generateBookletReport(request, now);
+  }
+
+  const scopedScrobbles = [...windowData.periodScrobbles, ...windowData.previousScrobbles];
+  const data = aggregateBookletData(
+    scopedScrobbles,
+    windowData.artists,
+    windowData.albums,
+    period,
+    previousPeriod,
+    now,
+    windowData.priorKnownArtists
+  );
+  const { pages, limitations } = generateBookletNarratives(period, data);
+
+  return {
+    id: uuidv4(),
+    generatedAtUtc: now.toISOString(),
+    period,
+    data,
+    pages,
+    limitations,
+  };
+}
+

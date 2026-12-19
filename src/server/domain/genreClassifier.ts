@@ -315,10 +315,120 @@ const SPECIAL_UPPER: Record<string, string> = {
   'r&b / soul': 'R&B / Soul',
 };
 
+const MAX_GENRE_FORMAT_CACHE = 512;
+const formatGenreNameCache = new Map<string, string>();
+const MAX_DERIVED_GENRE_CACHE = 1024;
+const derivedGenreFromNamesCache = new Map<
+  string,
+  { mainGenre: string | null; subGenre: string | null }
+>();
+
 export function formatGenreName(raw: string): string {
   const clean = raw.trim().toLowerCase();
-  if (SPECIAL_UPPER[clean]) return SPECIAL_UPPER[clean];
-  return clean.replace(/\b\w/g, (c) => c.toUpperCase());
+  const cached = formatGenreNameCache.get(clean);
+  if (cached !== undefined) return cached;
+  const formatted = SPECIAL_UPPER[clean] || clean.replace(/\b\w/g, (c) => c.toUpperCase());
+  if (clean.length <= 64) {
+    if (formatGenreNameCache.size >= MAX_GENRE_FORMAT_CACHE) {
+      formatGenreNameCache.clear();
+    }
+    formatGenreNameCache.set(clean, formatted);
+  }
+  return formatted;
+}
+
+export function deriveMainAndSubGenreFromNames(tagNames: readonly string[]): {
+  mainGenre: string | null;
+  subGenre: string | null;
+} {
+  if (tagNames.length === 0) return { mainGenre: null, subGenre: null };
+  const canCache = tagNames.length <= 16;
+  const cacheKey = canCache ? tagNames.join('\u001f') : '';
+  if (canCache) {
+    const cached = derivedGenreFromNamesCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  let bestScore = -1;
+  let bestName = '';
+  let secondScore = -1;
+  let secondName = '';
+  let broadScore = -1;
+  let broadName = '';
+  const seen = tagNames.length > 1 ? new Set<string>() : null;
+
+  for (let i = 0; i < tagNames.length; i++) {
+    const clean = tagNames[i]?.trim().toLowerCase();
+    if (!clean || clean.length < 2) continue;
+    if (seen) {
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+    }
+    if (NOISE_TAGS.has(clean)) continue;
+    if (/^\d{4}$/.test(clean)) continue;
+
+    const weight = 1 + (SUBGENRE_TO_MAIN[clean] ? 10 : 0);
+    if (weight > bestScore) {
+      secondScore = bestScore;
+      secondName = bestName;
+      bestScore = weight;
+      bestName = clean;
+    } else if (weight > secondScore) {
+      secondScore = weight;
+      secondName = clean;
+    }
+    if (BROAD_GENRE_NAMES.has(clean) && weight > broadScore) {
+      broadScore = weight;
+      broadName = clean;
+    }
+  }
+
+  let result: { mainGenre: string | null; subGenre: string | null };
+  if (!bestName) {
+    result = { mainGenre: null, subGenre: null };
+  } else {
+    const mappedParent = SUBGENRE_TO_MAIN[bestName];
+    let mainGenre: string;
+    let subGenre: string | null = null;
+
+    if (mappedParent) {
+      mainGenre = mappedParent;
+      if (bestName !== mappedParent.toLowerCase()) {
+        subGenre = formatGenreName(bestName);
+      } else if (secondName) {
+        const cand = formatGenreName(secondName);
+        subGenre = cand !== mainGenre ? cand : null;
+      }
+    } else if (broadName) {
+      mainGenre = SUBGENRE_TO_MAIN[broadName] || formatGenreName(broadName);
+      for (let i = 0; i < tagNames.length; i++) {
+        const clean = tagNames[i]?.trim().toLowerCase();
+        if (!clean || clean === broadName || clean.length < 2 || NOISE_TAGS.has(clean) || /^\d{4}$/.test(clean)) {
+          continue;
+        }
+        const cand = formatGenreName(clean);
+        if (cand !== mainGenre) {
+          subGenre = cand;
+          break;
+        }
+      }
+    } else {
+      mainGenre = formatGenreName(bestName);
+      if (secondName) {
+        const cand = formatGenreName(secondName);
+        subGenre = cand !== mainGenre ? cand : null;
+      }
+    }
+    result = { mainGenre, subGenre };
+  }
+
+  if (canCache) {
+    if (derivedGenreFromNamesCache.size >= MAX_DERIVED_GENRE_CACHE) {
+      derivedGenreFromNamesCache.clear();
+    }
+    derivedGenreFromNamesCache.set(cacheKey, result);
+  }
+  return result;
 }
 
 export function deriveMainAndSubGenre(rawTags: RawGenreTag[]): {

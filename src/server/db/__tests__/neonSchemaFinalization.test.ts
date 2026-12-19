@@ -174,7 +174,7 @@ test('FINAL-002: ListenBrainz configuration and sync checkpoints keep working vi
   assert.equal(adapter.getState().appSettings[0].key, 'app_preferences');
 
   // Sync batch ingestion advances the relational checkpoint atomically with Raw persistence
-  const ingest = await gateway.ingestBatchAndNormalize({
+  const ingest = await gateway.ingestRawBatch({
     sourceId: 'listenbrainz',
     batchType: 'listenbrainz_forward_sync',
     items: [
@@ -201,6 +201,7 @@ test('FINAL-002: ListenBrainz configuration and sync checkpoints keep working vi
   });
   assert.equal(ingest.inserted, 1);
   assert.equal(ingest.errors, 0);
+  assert.equal(adapter.getState().normalizedScrobbles.length, 0);
 
   await gateway.updateSettings({ ...saved, lastSyncAt: '2026-12-18T11:00:00.000Z' });
 
@@ -582,4 +583,155 @@ test('FINAL-007: Operational code has no master_store, neecap_storage or legacy 
     ),
     'historical archive reader stays strictly read-only'
   );
+});
+
+test('FINAL-008: RAW ingestion is strictly decoupled from NormalizationService and preserves incomplete source payloads', async () => {
+  const { adapter, conn } = await setupMigratedDb();
+  const gateway = new NeonPersistenceGateway(conn);
+
+  // 1. Ingest a mix of complete, incomplete (missing artist/track/album/invalid timestamp), duplicate, and invalid-object items
+  const incompletePayload = {
+    listened_at: 'not-a-valid-date',
+    track_metadata: { raw_note: 'missing artist & track & album' },
+  };
+  const noEventIdPayload = {
+    listened_at: 1700002000,
+    track_metadata: { track_name: 'Angel', artist_name: 'Massive Attack' },
+  };
+
+  const first = await gateway.ingestRawBatch({
+    sourceId: 'listenbrainz',
+    batchType: 'separation_test',
+    items: [
+      {
+        sourceId: 'listenbrainz',
+        sourceScrobbleId: 'sep:1',
+        rawPayload: {
+          listened_at: 1700001900,
+          track_metadata: { track_name: 'Teardrop', artist_name: 'Massive Attack', release_name: 'Mezzanine' },
+        },
+        listenedAtUtc: '2023-11-14T22:31:40.000Z',
+      },
+      {
+        sourceId: 'listenbrainz',
+        sourceScrobbleId: null,
+        rawPayload: incompletePayload,
+        listenedAtUtc: 'not-a-valid-date',
+      },
+      {
+        sourceId: 'listenbrainz',
+        sourceScrobbleId: null,
+        rawPayload: noEventIdPayload,
+      },
+      // Invalid non-object payload must be rejected cleanly
+      {
+        sourceId: 'listenbrainz',
+        sourceScrobbleId: 'bad-obj',
+        rawPayload: ['not', 'an', 'object'] as unknown as Record<string, unknown>,
+      },
+    ],
+    checkpointAdvance: {
+      provider: 'listenbrainz',
+      accountKey: 'sep_user',
+      newestTs: 1700002000,
+      oldestTs: 1700001900,
+    },
+  });
+
+  assert.equal(first.inserted, 3, 'valid and incomplete source objects must both be persisted to RAW');
+  assert.equal(first.duplicates, 0);
+  assert.equal(first.errors, 1, 'non-object payload must be rejected as RAW validation error');
+  assert.equal(first.insertedIds.length, 3);
+  assert.equal(adapter.getState().rawScrobbles.length, 3);
+  assert.equal(adapter.getState().normalizedScrobbles.length, 0, 'no normalized_scrobbles created during RAW ingest');
+  assert.equal(adapter.getState().artists.length, 0, 'no artists created during RAW ingest');
+  assert.equal(adapter.getState().albums.length, 0, 'no albums created during RAW ingest');
+  assert.equal(adapter.getState().tracks.length, 0, 'no tracks created during RAW ingest');
+  assert.ok(adapter.getState().rawScrobbles.every((r) => r.processing_status === 'Unprocessed'));
+  assert.equal(adapter.getState().syncCheckpoints[0]?.newest_ts, 1700002000);
+
+  const storedIncomplete = adapter
+    .getState()
+    .rawScrobbles.find((r) => (r.raw_payload as { listened_at?: unknown }).listened_at === 'not-a-valid-date');
+  assert.ok(storedIncomplete, 'incomplete payload must be preserved verbatim in raw_scrobbles');
+  assert.deepEqual(storedIncomplete.raw_payload, incompletePayload);
+  assert.equal(storedIncomplete.listened_at_hint, null, 'invalid timestamp hint must become null rather than failing RAW insert');
+
+  // 2. Duplicate re-ingest (by source_event_id and by payload_hash) produces 0 new RAW rows
+  const dup = await gateway.ingestRawBatch({
+    sourceId: 'listenbrainz',
+    batchType: 'separation_test_dup',
+    items: [
+      {
+        sourceId: 'listenbrainz',
+        sourceScrobbleId: 'sep:1',
+        rawPayload: { listened_at: 1700001900 },
+      },
+      {
+        sourceId: 'listenbrainz',
+        sourceScrobbleId: null,
+        rawPayload: noEventIdPayload,
+      },
+    ],
+  });
+  assert.equal(dup.inserted, 0);
+  assert.equal(dup.duplicates, 2);
+  assert.equal(adapter.getState().rawScrobbles.length, 3);
+
+  // 3. Independent normalization respects batch limit (limit = 1)
+  const batch1 = await gateway.reprocessPendingOrAllRaw({ limit: 1 });
+  assert.equal(batch1.processed, 1);
+  assert.equal(adapter.getState().rawScrobbles.filter((r) => r.processing_status === 'Unprocessed').length, 2);
+
+  // 4. Subsequent independent invocation drains remaining pending rows (valid -> Normalized, incomplete -> Error)
+  const batch2 = await gateway.reprocessPendingOrAllRaw({ limit: 10 });
+  assert.equal(batch2.processed, 2);
+  assert.equal(batch2.normalized, 1);
+  assert.equal(batch2.failed, 1);
+  assert.equal(adapter.getState().rawScrobbles.length, 3, 'failed row stays permanently in raw_scrobbles');
+  assert.equal(adapter.getState().normalizedScrobbles.length, 2);
+  assert.equal(
+    adapter.getState().rawScrobbles.find((r) => r.id === storedIncomplete.id)?.processing_status,
+    'Error'
+  );
+
+  // 5. Idempotent reprocessAll never duplicates normalized_scrobbles
+  const reprocess = await gateway.reprocessPendingOrAllRaw({ reprocessAll: true, limit: 10 });
+  assert.equal(reprocess.processed, 3);
+  assert.equal(reprocess.normalized, 2);
+  assert.equal(reprocess.failed, 1);
+  assert.equal(adapter.getState().normalizedScrobbles.length, 2);
+
+  // 6. Static separation guard: no ingestion path references NormalizationService or inline normalization
+  const rawSvcSrc = stripComments(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'server', 'db', 'services', 'rawIngestionService.ts'), 'utf-8')
+  );
+  assert.equal(rawSvcSrc.includes('NormalizationService'), false);
+  assert.equal(rawSvcSrc.includes('normalizePendingRawScrobbles'), false);
+
+  const gatewaySrc = stripComments(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'server', 'persistence', 'neonPersistenceGateway.ts'), 'utf-8')
+  );
+  assert.equal(gatewaySrc.includes('ingestBatchAndNormalize'), false);
+  const ingestRawBlock = gatewaySrc.slice(
+    gatewaySrc.indexOf('public async ingestRawBatch('),
+    gatewaySrc.indexOf('public async reprocessPendingOrAllRaw(')
+  );
+  assert.equal(ingestRawBlock.includes('normalizationService'), false);
+  assert.equal(ingestRawBlock.includes('normalizePendingRawScrobbles'), false);
+
+  const storeSrc = stripComments(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'server', 'persistence', 'store.ts'), 'utf-8')
+  );
+  assert.equal(storeSrc.includes('ingestBatchAndNormalize'), false);
+  const localBlock = storeSrc.slice(
+    storeSrc.indexOf('private ingestScrobbleBatchLocal('),
+    storeSrc.indexOf('private resolveOrCreateArtistLocal(')
+  );
+  assert.equal(localBlock.includes('normalizedScrobbles'), false);
+  assert.equal(localBlock.includes('resolveOrCreateArtistLocal'), false);
+
+  // 7. Standalone CLI normalization entrypoint exists and delegates to store.reprocessRawScrobblesAsync
+  const cliSrc = fs.readFileSync(path.join(process.cwd(), 'scripts', 'normalize-raw.ts'), 'utf-8');
+  assert.ok(cliSrc.includes('store.reprocessRawScrobblesAsync'));
 });

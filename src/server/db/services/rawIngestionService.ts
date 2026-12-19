@@ -16,6 +16,7 @@ import type {
 export interface IngestRawItem {
   sourceId: SourceType;
   sourceEventId: string | null;
+  payloadHash?: string | null;
   rawPayload: Record<string, unknown>;
   listenedAtHint?: string | null;
 }
@@ -94,6 +95,7 @@ export class RawIngestionService {
         ingestionBatchId: batch.id,
         sourceId: item.sourceId,
         sourceEventId: item.sourceEventId,
+        payloadHash: item.payloadHash ?? null,
         rawPayload: item.rawPayload,
         listenedAtHint: item.listenedAtHint ?? null,
       };

@@ -53,16 +53,7 @@ export interface ZonedMakassarParts {
   isoWeek: number; // 1..53
 }
 
-const makassarFormatter = new Intl.DateTimeFormat('en-CA', {
-  timeZone: BOOKLET_TIMEZONE,
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
+const MAKASSAR_OFFSET_MS = 8 * 3_600_000;
 
 export function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -127,18 +118,17 @@ export function getIsoWeekStartCalendarDate(
 }
 
 export function getMakassarZonedParts(date: Date): ZonedMakassarParts {
-  const map: Record<string, string> = {};
-  for (const part of makassarFormatter.formatToParts(date)) {
-    map[part.type] = part.value;
-  }
-  const year = Number(map.year);
-  const month = Number(map.month);
-  const day = Number(map.day);
-  const hour = Number(map.hour) % 24;
-  const minute = Number(map.minute);
-  const second = Number(map.second);
+  // Asia/Makassar (WITA) is a fixed UTC+8 zone with no DST.
+  const shifted = new Date(date.getTime() + MAKASSAR_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const second = shifted.getUTCSeconds();
   const weekdayIso = getIsoWeekday(year, month, day);
   const { isoYear, isoWeek } = getIsoWeekParts(year, month, day);
+  const monthIso = `${year}-${pad2(month)}`;
 
   return {
     year,
@@ -148,8 +138,8 @@ export function getMakassarZonedParts(date: Date): ZonedMakassarParts {
     minute,
     second,
     weekdayIso,
-    dayIso: `${map.year}-${map.month}-${map.day}`,
-    monthIso: `${map.year}-${map.month}`,
+    dayIso: `${monthIso}-${pad2(day)}`,
+    monthIso,
     isoYear,
     isoWeek,
   };

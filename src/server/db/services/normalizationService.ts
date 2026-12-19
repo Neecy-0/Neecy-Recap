@@ -232,11 +232,16 @@ export class NormalizationService {
     options: {
       hint?: NormalizationOverrideHint;
       normalizationVersion?: string;
+      useSavepoint?: boolean;
     } = {}
   ): Promise<
     | { ok: true; normalized: NormalizedScrobbleRow }
     | { ok: false; error: string }
   > {
+    const savepointName = 'sp_norm_raw_row';
+    if (options.useSavepoint) {
+      await db.query(`SAVEPOINT ${savepointName}`);
+    }
     try {
       const fields = extractNormalizationFields(raw.source_id, raw.raw_payload, options.hint);
 
@@ -316,8 +321,14 @@ export class NormalizationService {
       });
 
       await this.listeningRepo.updateRawOperationalStatus(db, raw.id, 'Normalized', null);
+      if (options.useSavepoint) {
+        await db.query(`RELEASE SAVEPOINT ${savepointName}`);
+      }
       return { ok: true, normalized };
     } catch (err) {
+      if (options.useSavepoint) {
+        await db.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+      }
       const msg = err instanceof Error ? err.message : 'Normalization failed';
       await this.listeningRepo.updateRawOperationalStatus(db, raw.id, 'Error', msg);
       return { ok: false, error: msg };
@@ -325,8 +336,9 @@ export class NormalizationService {
   }
 
   /**
-   * Independent normalization worker pass: picks Unprocessed/Error (or all for reprocessing)
-   * raw scrobbles from DB without touching raw_payload or interfering with ingestion/enrichment.
+   * Independent normalization worker pass: atomically claims Unprocessed/Error (or all for
+   * reprocessing) raw scrobbles using FOR UPDATE SKIP LOCKED inside per-row transactions.
+   * Never modifies raw_payload or interferes with ingestion/enrichment.
    */
   public async normalizePendingRawScrobbles(
     options: {
@@ -338,38 +350,67 @@ export class NormalizationService {
       normalizationVersion?: string;
     } = {}
   ): Promise<NormalizationRunResult> {
-    const targetRows =
-      options.rawRows ??
-      (await this.listeningRepo.listRawForNormalization(this.connection, {
-        statuses: options.statuses,
-        limit: options.limit,
-        includeAllForReprocess: options.reprocessAll,
-      }));
-
     const result: NormalizationRunResult = {
-      processed: targetRows.length,
+      processed: 0,
       normalized: 0,
       failed: 0,
       normalizedRows: [],
       errors: [],
     };
 
-    for (const raw of targetRows) {
-      const hint = options.hintsByRawId?.get(raw.id);
-      const outcome = await this.txManager.withTransaction(async (tx) => {
-        const res = await this.normalizeSingleRawScrobble(tx, raw, {
+    if (options.rawRows) {
+      for (const raw of options.rawRows) {
+        const hint = options.hintsByRawId?.get(raw.id);
+        const outcome = await this.txManager.withTransaction((tx) =>
+          this.normalizeSingleRawScrobble(tx, raw, {
+            hint,
+            normalizationVersion: options.normalizationVersion,
+            useSavepoint: true,
+          })
+        );
+        result.processed++;
+        if (outcome.ok) {
+          result.normalized++;
+          result.normalizedRows.push(outcome.normalized);
+        } else {
+          result.failed++;
+          result.errors.push({ rawScrobbleId: raw.id, reason: outcome.error });
+        }
+      }
+      return result;
+    }
+
+    const limit = Math.min(Math.max(options.limit ?? 500, 1), 5000);
+    const claimedIds: string[] = [];
+
+    for (let i = 0; i < limit; i++) {
+      const step = await this.txManager.withTransaction(async (tx) => {
+        const raw = await this.listeningRepo.claimNextRawForNormalization(tx, {
+          statuses: options.statuses,
+          includeAllForReprocess: options.reprocessAll,
+          excludeIds: claimedIds,
+        });
+        if (!raw) return null;
+
+        const hint = options.hintsByRawId?.get(raw.id);
+        const outcome = await this.normalizeSingleRawScrobble(tx, raw, {
           hint,
           normalizationVersion: options.normalizationVersion,
+          useSavepoint: true,
         });
-        return res;
+        return { rawId: raw.id, outcome };
       });
 
-      if (outcome.ok) {
+      if (!step) break;
+
+      claimedIds.push(step.rawId);
+      result.processed++;
+      if (step.outcome.ok) {
         result.normalized++;
-        result.normalizedRows.push(outcome.normalized);
+        result.normalizedRows.push(step.outcome.normalized);
       } else {
         result.failed++;
-        result.errors.push({ rawScrobbleId: raw.id, reason: outcome.error });
+        result.errors.push({ rawScrobbleId: step.rawId, reason: step.outcome.error });
       }
     }
 

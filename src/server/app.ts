@@ -18,15 +18,15 @@ import type {
   WorkspaceConfig,
 } from '../shared/types.ts';
 import {
-  generateBookletReport,
-  getBookletAvailablePeriods,
+  generateBookletReportAsync,
+  getBookletAvailablePeriodsAsync,
 } from './domain/booklet/bookletService.ts';
 import { store } from './persistence/store.ts';
 import {
-  computeDashboardSummary,
-  computeDataStatus,
-  executeDataQuery,
-  getPaginatedScrobbles,
+  computeDashboardSummaryAsync,
+  computeDataStatusAsync,
+  executeDataQueryAsync,
+  getPaginatedScrobblesAsync,
 } from './domain/dataEngine.ts';
 import { generateSampleArchive } from './integrations/listenbrainz.ts';
 import { runScrobbleSync } from './domain/scrobbleSyncService.ts';
@@ -86,7 +86,7 @@ export function createApp(): express.Express {
     const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
     const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
     const tz = typeof req.query.tz === 'string' ? req.query.tz : undefined;
-    const summary = computeDashboardSummary(preset, startDate, endDate, tz);
+    const summary = await computeDashboardSummaryAsync(preset, startDate, endDate, tz);
     res.json(summary);
   });
 
@@ -106,7 +106,7 @@ export function createApp(): express.Express {
     const sortDir: ScrobbleSortDirection = req.query.sortDir === 'asc' ? 'asc' : 'desc';
 
     res.json(
-      getPaginatedScrobbles({
+      await getPaginatedScrobblesAsync({
         page: Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1,
         pageSize,
         sortBy,
@@ -122,14 +122,14 @@ export function createApp(): express.Express {
     if (!config || !config.dimension || !config.metric) {
       return res.status(400).json({ error: 'Invalid query configuration: dimension and metric are required.' });
     }
-    const result = executeDataQuery(config);
+    const result = await executeDataQueryAsync(config);
     res.json(result);
   });
 
   // Data Status
   app.get('/api/v1/data-status', async (_req, res) => {
     await store.ensureInitialized();
-    res.json(computeDataStatus());
+    res.json(await computeDataStatusAsync());
   });
 
   // ListenBrainz Incremental & Paginated Sync (async job with ACID page + checkpoint persistence)
@@ -171,7 +171,8 @@ export function createApp(): express.Express {
       const workers = isCloudflareWorkersRuntime();
       const sliceMaxPages = workers ? Math.min(maxPages, WORKER_SYNC_MAX_PAGES) : maxPages;
 
-      // Sync only fetches Raw listens, normalizes them and advances checkpoints.
+      // Sync only fetches Raw listens and advances checkpoints.
+      // Normalization runs independently via /api/v1/scrobbles/reprocess or scripts/normalize-raw.ts.
       // Metadata enrichment is decoupled and runs via the persistent enrichment queue.
       let latest = { processed: 0, inserted: 0, duplicates: 0, errors: 0 };
 
@@ -245,7 +246,7 @@ export function createApp(): express.Express {
       res.json({
         ok: true,
         ...result,
-        dataStatus: computeDataStatus(),
+        dataStatus: await computeDataStatusAsync(),
       });
     } catch (err) {
       res.status(503).json({
@@ -265,7 +266,7 @@ export function createApp(): express.Express {
         inserted: result.inserted,
         duplicates: result.duplicates,
         errors: result.errors,
-        dataStatus: computeDataStatus(),
+        dataStatus: await computeDataStatusAsync(),
       });
     } catch (err) {
       res.status(503).json({
@@ -359,7 +360,7 @@ export function createApp(): express.Express {
         inserted: result.inserted,
         duplicates: result.duplicates,
         errors: result.errors + parseErrors,
-        dataStatus: computeDataStatus(),
+        dataStatus: await computeDataStatusAsync(),
       });
     } catch (err) {
       res.status(503).json({
@@ -601,7 +602,7 @@ export function createApp(): express.Express {
   // Booklet editorial report endpoints (on-demand generation, Asia/Makassar reporting authority)
   app.get('/api/v1/booklet/periods', async (_req, res) => {
     await store.ensureInitialized();
-    res.json(getBookletAvailablePeriods());
+    res.json(await getBookletAvailablePeriodsAsync());
   });
 
   app.post('/api/v1/booklet/generate', async (req, res) => {
@@ -611,7 +612,7 @@ export function createApp(): express.Express {
       if (!body.reportType || typeof body.year !== 'number') {
         return res.status(400).json({ error: 'reportType and numeric year are required.' });
       }
-      const report = generateBookletReport({
+      const report = await generateBookletReportAsync({
         reportType: body.reportType,
         year: body.year,
         week: typeof body.week === 'number' ? body.week : undefined,

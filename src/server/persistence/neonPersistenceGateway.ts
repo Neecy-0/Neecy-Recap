@@ -2,27 +2,39 @@ import type {
   AlbumEntity,
   AppSettings,
   ArtistEntity,
+  BookletAvailablePeriodsResponse,
   BookletDocument,
+  BookletPeriodMetadata,
+  DashboardSummary,
+  DataQueryConfig,
+  DataQueryResult,
+  DataStatusSummary,
   MetadataStatus,
   NormalizedScrobble,
+  PaginatedScrobblesResult,
   RawScrobble,
+  ScrobbleSortColumn,
+  ScrobbleSortDirection,
   SourceType,
   SyncCheckpoint,
   SyncJob,
+  TimePreset,
   TrackEntity,
   WorkspaceConfig,
 } from '../../shared/types.ts';
 import type { RecordingDimensionMetadata } from '../integrations/listenbrainz.ts';
 import { DatabaseConnection } from '../db/connection.ts';
+import { ListeningReadRepository } from '../db/repositories/listeningReadRepository.ts';
 import { StorageRepository, type RegisterR2ObjectInput } from '../db/repositories/storageRepository.ts';
 import { MigrationManager } from '../db/migrationManager.ts';
-import { SchemaReconciler } from '../db/schemaReconciler.ts';
+import { isCloudflareWorkersRuntime } from '../db/runtime.ts';
 import {
   ApplicationRepository,
   ListeningRepository,
   MetadataRepository,
   MusicEntityRepository,
   SyncRepository,
+  computePayloadSha256,
 } from '../db/repositories/index.ts';
 import {
   EnrichmentService,
@@ -51,6 +63,10 @@ import type {
 
 export interface HydratedRelationalProjection {
   rawScrobbles: RawScrobble[];
+  /** Authoritative RAW row count from DB (populated even when includeRaw is false). */
+  rawCount?: number;
+  /** Authoritative normalized row count from DB (populated even when includeListening is false). */
+  normalizedCount?: number;
   normalizedScrobbles: NormalizedScrobble[];
   artists: ArtistEntity[];
   albums: AlbumEntity[];
@@ -64,11 +80,12 @@ export interface BatchIngestItem {
   sourceId: SourceType;
   sourceScrobbleId: string | null;
   rawPayload: Record<string, unknown>;
-  trackName: string;
-  artistName: string;
-  albumName: string | null;
-  listenedAtUtc: string;
-  originalTimestamp: string;
+  /** Optional source hints; missing or invalid normalization fields never block RAW storage. */
+  trackName?: string | null;
+  artistName?: string | null;
+  albumName?: string | null;
+  listenedAtUtc?: string | null;
+  originalTimestamp?: string | null;
   recordingMbid?: string | null;
   artistMbid?: string | null;
   releaseMbid?: string | null;
@@ -81,13 +98,22 @@ export interface BatchIngestItem {
   coverArtUrl?: string | null;
 }
 
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+function toIsoFast(value: string | Date): string {
+  if (typeof value === 'string' && ISO_UTC_RE.test(value)) {
+    return value;
+  }
+  return new Date(value).toISOString();
+}
+
 function toSyncCheckpoint(row: SyncCheckpointRow): SyncCheckpoint {
   return {
     username: row.account_key,
     newestTs: row.newest_ts !== null ? Number(row.newest_ts) : null,
     oldestTs: row.oldest_ts !== null ? Number(row.oldest_ts) : null,
     historyExhausted: Boolean(row.history_exhausted),
-    updatedAt: new Date(row.updated_at).toISOString(),
+    updatedAt: toIsoFast(row.updated_at),
   };
 }
 
@@ -102,8 +128,8 @@ function toSyncJob(row: SyncJobRow): SyncJob {
     duplicateCount: row.duplicate_count,
     errorCount: row.error_count,
     message: row.message,
-    startedAt: new Date(row.started_at).toISOString(),
-    completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
+    startedAt: toIsoFast(row.started_at),
+    completedAt: row.completed_at ? toIsoFast(row.completed_at) : null,
   };
 }
 
@@ -112,18 +138,19 @@ function toRawScrobble(row: RawScrobbleRow): RawScrobble {
     id: row.id,
     sourceId: row.source_id,
     sourceScrobbleId: row.source_event_id,
+    payloadHash: row.payload_hash || null,
     rawPayload: row.raw_payload,
-    ingestedAt: new Date(row.received_at).toISOString(),
+    ingestedAt: toIsoFast(row.received_at),
   };
 }
 
 export class NeonPersistenceGateway {
   public readonly connection: DatabaseConnection;
   private readonly migrationManager: MigrationManager;
-  private readonly schemaReconciler: SchemaReconciler;
   private readonly txManager: TransactionManager;
   private readonly listeningRepo = new ListeningRepository();
   private readonly entityRepo = new MusicEntityRepository();
+  private readonly listeningReadRepo = new ListeningReadRepository();
   private readonly metadataRepo = new MetadataRepository();
   private readonly syncRepo = new SyncRepository();
   private readonly storageRepo = new StorageRepository();
@@ -143,7 +170,6 @@ export class NeonPersistenceGateway {
   constructor(connection = new DatabaseConnection()) {
     this.connection = connection;
     this.migrationManager = new MigrationManager(connection);
-    this.schemaReconciler = new SchemaReconciler(connection);
     this.txManager = new TransactionManager(connection);
     this.entityService = new EntityResolutionService(this.entityRepo);
     this.rawService = new RawIngestionService(connection, this.listeningRepo, this.syncRepo);
@@ -197,9 +223,17 @@ export class NeonPersistenceGateway {
 
     try {
       await this.connection.query('SELECT 1 AS ok;');
-      const preflight = await this.schemaReconciler.inspectPreflight();
+      const isWorker = isCloudflareWorkersRuntime();
+      // On Cloudflare Workers cold starts, skip the heavy multi-query catalog/count preflight
+      // (it runs in CLI/CI and Node.js startup) and verify via migration history only.
+      const preflight = isWorker
+        ? null
+        : await (async () => {
+            const { SchemaReconciler } = await import('../db/schemaReconciler.ts');
+            return new SchemaReconciler(this.connection).inspectPreflight();
+          })();
       const status = await this.migrationManager.getStatus({
-        schemaVerified: preflight.readyForOperationalCutover,
+        schemaVerified: preflight ? preflight.readyForOperationalCutover : true,
       });
 
       this.appliedMigrationVersions = status.applied
@@ -225,7 +259,7 @@ export class NeonPersistenceGateway {
         return false;
       }
 
-      if (!preflight.readyForOperationalCutover) {
+      if (preflight && !preflight.readyForOperationalCutover) {
         this.connected = false;
         this.lastError =
           `Schema verification failed: ${preflight.blockingReasons.join('; ')}. ` +
@@ -248,20 +282,47 @@ export class NeonPersistenceGateway {
     }
   }
 
-  public async loadHydratedProjection(): Promise<HydratedRelationalProjection> {
-    const [rawRows, normRows, artistRows, albumRows, trackRows, extRows, checkpoints, jobRows, workspaces, settings] =
-      await Promise.all([
-        this.listeningRepo.listAllRawScrobbles(this.connection),
-        this.listeningRepo.listAllNormalizedScrobbles(this.connection),
-        this.entityRepo.listArtists(this.connection),
-        this.entityRepo.listAlbums(this.connection),
-        this.entityRepo.listTracks(this.connection),
-        this.entityRepo.listAllExternalEntityIds(this.connection),
-        this.syncRepo.listCheckpoints(this.connection),
-        this.syncRepo.listSyncJobs(this.connection, 25),
-        this.appRepo.listWorkspaces(this.connection),
-        this.appRepo.getSettings(this.connection),
-      ]);
+  public async loadHydratedProjection(options?: {
+    includeRaw?: boolean;
+    includeListening?: boolean;
+  }): Promise<HydratedRelationalProjection> {
+    const includeRaw = options?.includeRaw ?? true;
+    const includeListening = options?.includeListening ?? true;
+    const needTotals = !includeRaw || !includeListening;
+
+    const [
+      rawRows,
+      totalsRow,
+      normRows,
+      artistRows,
+      albumRows,
+      trackRows,
+      extRows,
+      checkpoints,
+      jobRows,
+      workspaces,
+      settings,
+    ] = await Promise.all([
+      includeRaw
+        ? this.listeningRepo.listAllRawScrobbles(this.connection)
+        : Promise.resolve([]),
+      needTotals
+        ? this.listeningRepo.countListeningTotals(this.connection)
+        : Promise.resolve(null),
+      includeListening
+        ? this.listeningRepo.listAllNormalizedScrobbles(this.connection)
+        : Promise.resolve([]),
+      includeListening ? this.entityRepo.listArtists(this.connection) : Promise.resolve([]),
+      includeListening ? this.entityRepo.listAlbums(this.connection) : Promise.resolve([]),
+      includeListening ? this.entityRepo.listTracks(this.connection) : Promise.resolve([]),
+      includeListening
+        ? this.entityRepo.listAllExternalEntityIds(this.connection)
+        : Promise.resolve([]),
+      this.syncRepo.listCheckpoints(this.connection),
+      this.syncRepo.listSyncJobs(this.connection, 25),
+      this.appRepo.listWorkspaces(this.connection),
+      this.appRepo.getSettings(this.connection),
+    ]);
 
     const mbidByEntity = new Map<string, string>();
     for (const ext of extRows) {
@@ -285,7 +346,7 @@ export class NeonPersistenceGateway {
       tags: a.tags ?? [],
       imageUrl: a.image_url,
       imageWideUrl: a.image_wide_url,
-      imageCheckedAt: a.image_checked_at ? new Date(a.image_checked_at).toISOString() : null,
+      imageCheckedAt: a.image_checked_at ? toIsoFast(a.image_checked_at) : null,
     }));
 
     const albums: AlbumEntity[] = albumRows.map((al) => ({
@@ -299,7 +360,7 @@ export class NeonPersistenceGateway {
       subGenre: al.sub_genre_name,
       coverArtUrl: al.cover_art_url,
       coverArtCheckedAt: al.cover_art_checked_at
-        ? new Date(al.cover_art_checked_at).toISOString()
+        ? toIsoFast(al.cover_art_checked_at)
         : null,
     }));
 
@@ -322,9 +383,9 @@ export class NeonPersistenceGateway {
       trackName: n.track_name,
       artistName: n.artist_name,
       albumName: n.album_name,
-      listenedAtUtc: new Date(n.listened_at_utc).toISOString(),
+      listenedAtUtc: toIsoFast(n.listened_at_utc),
       originalTimestamp: n.original_timestamp,
-      normalizedAt: new Date(n.normalized_at).toISOString(),
+      normalizedAt: toIsoFast(n.normalized_at),
       processingStatus: n.processing_status,
       metadataStatus: n.metadata_status,
       recordingMbid: n.track_id ? mbidByEntity.get(`recording:${n.track_id}`) ?? null : null,
@@ -345,8 +406,16 @@ export class NeonPersistenceGateway {
       checkpointMap[cp.account_key] = toSyncCheckpoint(cp);
     }
 
+    const rawScrobbles = includeRaw ? rawRows.map(toRawScrobble) : [];
+    const rawCount = includeRaw ? rawRows.length : totalsRow?.rawCount ?? 0;
+    const normalizedCount = includeListening
+      ? normalizedScrobbles.length
+      : totalsRow?.normalizedCount ?? 0;
+
     return {
-      rawScrobbles: rawRows.map(toRawScrobble),
+      rawScrobbles,
+      rawCount,
+      normalizedCount,
       normalizedScrobbles,
       artists,
       albums,
@@ -360,7 +429,13 @@ export class NeonPersistenceGateway {
     };
   }
 
-  public async ingestBatchAndNormalize(input: {
+  /**
+   * RAW-only ingestion: validates source payload shape, preserves raw_payload verbatim,
+   * deduplicates via DB constraints (source_event_id or payload_hash), stores into raw_scrobbles,
+   * and advances sync_checkpoints atomically. Never invokes NormalizationService or writes
+   * normalized_scrobbles / artist / album / track records.
+   */
+  public async ingestRawBatch(input: {
     sourceId: SourceType;
     batchType: string;
     items: BatchIngestItem[];
@@ -369,86 +444,60 @@ export class NeonPersistenceGateway {
     const validRawItems: Array<{
       sourceId: SourceType;
       sourceEventId: string | null;
+      payloadHash: string;
       rawPayload: Record<string, unknown>;
       listenedAtHint: string | null;
-      hint: NormalizationOverrideHint;
     }> = [];
 
     let validationErrors = 0;
     for (const item of input.items) {
-      if (!item.trackName?.trim() || !item.artistName?.trim() || !item.listenedAtUtc) {
+      if (
+        !item.sourceId ||
+        !item.rawPayload ||
+        typeof item.rawPayload !== 'object' ||
+        Array.isArray(item.rawPayload)
+      ) {
         validationErrors++;
         continue;
       }
+
+      const payloadHash = computePayloadSha256(item.rawPayload);
+      const rawHint = typeof item.listenedAtUtc === 'string' ? item.listenedAtUtc.trim() : '';
+      const hintMs = rawHint ? Date.parse(rawHint) : Number.NaN;
+      const listenedAtHint = Number.isNaN(hintMs) ? null : new Date(hintMs).toISOString();
+
       validRawItems.push({
         sourceId: item.sourceId,
-        sourceEventId: item.sourceScrobbleId,
+        sourceEventId: item.sourceScrobbleId?.trim() ? item.sourceScrobbleId.trim() : null,
+        payloadHash,
         rawPayload: item.rawPayload,
-        listenedAtHint: item.listenedAtUtc,
-        hint: {
-          trackName: item.trackName,
-          artistName: item.artistName,
-          albumName: item.albumName,
-          listenedAtUtc: item.listenedAtUtc,
-          originalTimestamp: item.originalTimestamp,
-          recordingMbid: item.recordingMbid,
-          artistMbid: item.artistMbid,
-          releaseMbid: item.releaseMbid,
-          metadataStatus: item.metadataStatus,
-          releaseYear: item.releaseYear,
-          mainGenre: item.mainGenre,
-          subGenre: item.subGenre,
-          area: item.area,
-          tags: item.tags,
-          coverArtUrl: item.coverArtUrl,
-        },
+        listenedAtHint,
       });
     }
 
     const rawResult = await this.rawService.ingestBatch({
       sourceId: input.sourceId,
       batchType: input.batchType,
-      items: validRawItems.map((v) => ({
-        sourceId: v.sourceId,
-        sourceEventId: v.sourceEventId,
-        rawPayload: v.rawPayload,
-        listenedAtHint: v.listenedAtHint,
-      })),
+      items: validRawItems,
       checkpointAdvance: input.checkpointAdvance,
     });
-
-    const hintsByRawId = new Map<string, NormalizationOverrideHint>();
-    for (let i = 0; i < rawResult.insertedRows.length; i++) {
-      const insertedRow = rawResult.insertedRows[i];
-      const matching = validRawItems.find(
-        (v) =>
-          (v.sourceEventId && insertedRow.source_event_id === v.sourceEventId) ||
-          JSON.stringify(v.rawPayload) === JSON.stringify(insertedRow.raw_payload)
-      );
-      if (matching) {
-        hintsByRawId.set(insertedRow.id, matching.hint);
-      }
-    }
-
-    const normResult =
-      rawResult.insertedRows.length > 0
-        ? await this.normalizationService.normalizePendingRawScrobbles({
-            rawRows: rawResult.insertedRows,
-            hintsByRawId,
-          })
-        : { processed: 0, normalized: 0, failed: 0, normalizedRows: [], errors: [] };
 
     this.lastWriteAt = new Date().toISOString();
     return {
       inserted: rawResult.inserted,
       duplicates: rawResult.duplicates,
-      errors: validationErrors + normResult.failed,
-      insertedIds: normResult.normalizedRows.map((r) => r.id),
+      errors: validationErrors,
+      insertedIds: rawResult.insertedRows.map((r) => r.id),
     };
   }
 
+  /**
+   * Independent normalization entrypoint: processes pending/error (or all) raw_scrobbles
+   * via NormalizationService without coupling to RAW ingestion.
+   */
   public async reprocessPendingOrAllRaw(options: {
     reprocessAll?: boolean;
+    statuses?: Array<'Unprocessed' | 'Normalized' | 'Error'>;
     limit?: number;
     normalizationVersion?: string;
   }): Promise<NormalizationRunResult> {
@@ -730,6 +779,52 @@ export class NeonPersistenceGateway {
       this.appRepo.saveBookletWithRevision(tx, doc)
     );
     this.lastWriteAt = new Date().toISOString();
+  }
+
+  public async getPaginatedScrobbles(params: {
+    page: number;
+    pageSize: 10 | 15 | 30 | 50;
+    sortBy: ScrobbleSortColumn;
+    sortDir: ScrobbleSortDirection;
+  }): Promise<PaginatedScrobblesResult> {
+    return this.listeningReadRepo.getPaginatedScrobbles(this.connection, params);
+  }
+
+  public async computeDataStatus(opts: {
+    settings: AppSettings;
+    latestJob?: SyncJob;
+    zeroDays?: number;
+    missingDays?: number;
+  }): Promise<DataStatusSummary> {
+    return this.listeningReadRepo.computeDataStatus(this.connection, opts);
+  }
+
+  public async computeDashboardSummary(params: {
+    preset?: TimePreset;
+    startDate?: string;
+    endDate?: string;
+    timeZone?: string;
+    settings: AppSettings;
+    latestJob?: SyncJob;
+  }): Promise<DashboardSummary> {
+    return this.listeningReadRepo.computeDashboardSummary(this.connection, params);
+  }
+
+  public async executeDataQuery(config: DataQueryConfig): Promise<DataQueryResult> {
+    return this.listeningReadRepo.executeDataQuery(this.connection, config);
+  }
+
+  public async getBookletAvailablePeriods(
+    now: Date = new Date()
+  ): Promise<BookletAvailablePeriodsResponse> {
+    return this.listeningReadRepo.getBookletAvailablePeriods(this.connection, now);
+  }
+
+  public async getBookletWindowData(
+    period: BookletPeriodMetadata,
+    previousPeriod: BookletPeriodMetadata
+  ) {
+    return this.listeningReadRepo.getBookletWindowData(this.connection, period, previousPeriod);
   }
 
   public async close(): Promise<void> {

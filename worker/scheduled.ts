@@ -7,7 +7,7 @@
  *
  * One cron invocation has ONE subrequest budget (Free plan: 50). Sync and enrichment share it:
  * - a sync that stops because the budget ran out is set back to `queued` and continues on the next tick
- *   (its checkpoint already reflects every ingested page);
+ *   (it stores RAW listens only and its checkpoint already reflects every ingested page; normalization runs independently);
  * - enrichment that finds too little budget is left `queued` untouched.
  */
 import { runScrobbleSync } from '../src/server/domain/scrobbleSyncService.ts';

@@ -8,6 +8,7 @@
  *
  * Usage: node scripts/generate-migration-bundle.mjs
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +26,8 @@ const entries = files.map((filename) => {
   const match = /^(\d+)_(.+)\.sql$/i.exec(filename);
   if (!match) throw new Error(`Unexpected migration filename: ${filename}`);
   const sql = fs.readFileSync(path.join(migrationsDir, filename), 'utf-8');
-  return { version: match[1], name: match[2], filename, sql };
+  const checksum = crypto.createHash('sha256').update(sql, 'utf-8').digest('hex');
+  return { version: match[1], name: match[2], filename, checksum, sql };
 });
 
 const out = [];
@@ -42,6 +44,7 @@ out.push('export interface BundledMigrationFile {');
 out.push('  version: string;');
 out.push('  name: string;');
 out.push('  filename: string;');
+out.push('  checksum: string;');
 out.push('  sql: string;');
 out.push('}');
 out.push('');
@@ -51,6 +54,7 @@ for (const entry of entries) {
   out.push(`    version: ${JSON.stringify(entry.version)},`);
   out.push(`    name: ${JSON.stringify(entry.name)},`);
   out.push(`    filename: ${JSON.stringify(entry.filename)},`);
+  out.push(`    checksum: ${JSON.stringify(entry.checksum)},`);
   out.push(`    sql: ${JSON.stringify(entry.sql)},`);
   out.push('  },');
 }
