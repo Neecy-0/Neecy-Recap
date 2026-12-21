@@ -4,6 +4,16 @@ import type {
   ArtistEntity,
   BookletAvailablePeriodsResponse,
   BookletPeriodMetadata,
+  ContinuityFlowDataset,
+  ContinuityFlowDimensionDefinition,
+  ContinuityFlowDimensionId,
+  ContinuityFlowEntity,
+  ContinuityFlowMetricDefinition,
+  ContinuityFlowMetricId,
+  ContinuityFlowObservation,
+  ContinuityFlowPeriodInput,
+  ContinuityFlowRelationObservation,
+  ContinuityFlowRequest,
   DashboardSummary,
   DataQueryConfig,
   DataQueryResult,
@@ -34,7 +44,7 @@ import {
   getIsoWeeksInYear,
   getMakassarZonedParts,
 } from '../../domain/booklet/bookletPeriodService.ts';
-import { buildFallbackColorKey } from '../../../client/viz/color/identity.ts';
+import { buildFallbackColorKey, normalizeIdentityText } from '../../../client/viz/color/identity.ts';
 
 const HOUR_MS = 3_600_000;
 const HALF_HOUR_MS = 1_800_000;
@@ -967,29 +977,13 @@ export class ListeningReadRepository {
     const topGenreRow = topGenreRes.rows[0];
 
     const fetchArtistImages = async (artistName: string): Promise<string[]> => {
-      const [entRes, covRes] = await Promise.all([
-        db.query<{ image_wide_url: string | null; image_url: string | null }>(
-          `SELECT image_wide_url, image_url FROM artists
-           WHERE LOWER(TRIM(canonical_name)) = LOWER(TRIM($1))
-           LIMIT 3;`,
-          [artistName]
-        ),
-        db.query<{ url: string | null; rel_mbid: string | null }>(
-          `SELECT COALESCE(NULLIF(n.cover_art_url, ''), NULLIF(al.cover_art_url, '')) AS url,
-                  ext.external_id AS rel_mbid
-           ${buildNormalizedJoinSql()}
-           LEFT JOIN external_entity_ids ext
-             ON ext.provider = 'musicbrainz' AND ext.entity_type = 'release' AND ext.entity_uuid = n.album_id AND ext.is_primary = TRUE
-           WHERE n.artist_name = $1
-           ORDER BY n.listened_at_utc DESC
-           LIMIT 24;`,
-          [artistName]
-        ),
-      ]);
-      return dedupeUrls([
-        ...entRes.rows.flatMap((r) => [r.image_wide_url, r.image_url]),
-        ...covRes.rows.map((r) => r.url || coverArtFromMbid(r.rel_mbid)),
-      ]);
+      const entRes = await db.query<{ image_wide_url: string | null; image_url: string | null }>(
+        `SELECT image_wide_url, image_url FROM artists
+         WHERE LOWER(TRIM(canonical_name)) = LOWER(TRIM($1))
+         LIMIT 3;`,
+        [artistName]
+      );
+      return dedupeUrls(entRes.rows.flatMap((r) => [r.image_wide_url, r.image_url]));
     };
 
     const fetchTrackCovers = async (trackName: string, artistName: string, albumName: string | null): Promise<string[]> => {
@@ -1771,6 +1765,403 @@ export class ListeningReadRepository {
       priorKnownArtists: new Set(priorArtistsRes.rows.map((r) => r.artist_key)),
       artists,
       albums,
+    };
+  }
+
+  /**
+   * Normalized-only source adapter query for Continuity Flow (CON-CF-018).
+   * Never reads raw_scrobbles or raw provider payloads.
+   */
+  public async getContinuityFlowData(
+    db: DbQueryable,
+    req: ContinuityFlowRequest
+  ): Promise<ContinuityFlowDataset> {
+    const dimDefs: Record<ContinuityFlowDimensionId, ContinuityFlowDimensionDefinition> = {
+      artist: { id: 'artist', label: 'Artist', shortLabel: 'ART' },
+      album: { id: 'album', label: 'Album', shortLabel: 'ALB' },
+      track: { id: 'track', label: 'Track', shortLabel: 'TRK' },
+      genre_main: { id: 'genre_main', label: 'Genre (Main)', shortLabel: 'GEN' },
+      genre_sub: { id: 'genre_sub', label: 'Genre (Sub)', shortLabel: 'SUB' },
+      area: { id: 'area', label: 'Area / Origin', shortLabel: 'ARE' },
+      release_year: { id: 'release_year', label: 'Release Year', shortLabel: 'YR' },
+      release_decade: { id: 'release_decade', label: 'Release Decade', shortLabel: 'DEC' },
+      source: { id: 'source', label: 'Source', shortLabel: 'SRC' },
+      metadata_status: { id: 'metadata_status', label: 'Metadata Status', shortLabel: 'STA' },
+    };
+    const metricDefs: Record<ContinuityFlowMetricId, ContinuityFlowMetricDefinition> = {
+      total_scrobbles: {
+        id: 'total_scrobbles',
+        label: 'Scrobbles',
+        unit: 'plays',
+        unitComparableAcrossDimensions: true,
+        description: 'Count of normalized listening events within each period.',
+      },
+      unique_tracks: {
+        id: 'unique_tracks',
+        label: 'Unique Tracks',
+        unit: 'tracks',
+        unitComparableAcrossDimensions: true,
+        description: 'Distinct tracks associated with the entity in each period.',
+      },
+      unique_albums: {
+        id: 'unique_albums',
+        label: 'Unique Albums',
+        unit: 'albums',
+        unitComparableAcrossDimensions: true,
+        description: 'Distinct albums associated with the entity in each period.',
+      },
+      unique_artists: {
+        id: 'unique_artists',
+        label: 'Unique Artists',
+        unit: 'artists',
+        unitComparableAcrossDimensions: false,
+        description: 'Distinct artists associated with the entity in each period.',
+      },
+      listening_days: {
+        id: 'listening_days',
+        label: 'Active Days',
+        unit: 'days',
+        unitComparableAcrossDimensions: true,
+        description: 'Distinct calendar days with normalized activity in each period.',
+      },
+    };
+
+    const timeZone = safeSqlTimeZone(req.timeZone);
+    const metricDef = metricDefs[req.metric];
+    const sortedPeriods = [...req.periods].sort((a, b) => a.order - b.order);
+    const globalStartUtc = sortedPeriods[0].startUtc;
+    const globalEndUtc = sortedPeriods[sortedPeriods.length - 1].endUtcExclusive;
+
+    const filterParams: unknown[] = [globalStartUtc, globalEndUtc];
+    const filterClauses = buildFilterWhereClauses(req.filters ?? [], filterParams);
+    const extraWhere = filterClauses.length > 0 ? `AND ${filterClauses.join(' AND ')}` : '';
+
+    // Single parameterized SELECT from normalized_scrobbles joined with entity tables
+    interface CfNormRow {
+      [key: string]: unknown;
+      listened_at_utc: string | Date;
+      source_id: string;
+      artist_id: string | null;
+      album_id: string | null;
+      track_id: string | null;
+      artist_name: string;
+      album_name: string | null;
+      track_name: string;
+      metadata_status: MetadataStatus;
+      release_year: number | null;
+      main_genre_name: string | null;
+      sub_genre_name: string | null;
+      area_name: string | null;
+      day_key: string;
+    }
+    const tzParamIdx = filterParams.push(timeZone);
+    const rowsRes = await db.query<CfNormRow>(
+      `SELECT
+         n.listened_at_utc,
+         n.source_id,
+         n.artist_id,
+         n.album_id,
+         n.track_id,
+         n.artist_name,
+         n.album_name,
+         n.track_name,
+         n.metadata_status,
+         COALESCE(n.release_year, al.release_year) AS release_year,
+         NULLIF(COALESCE(n.main_genre_name, al.main_genre_name, ar.main_genre_name), '') AS main_genre_name,
+         NULLIF(COALESCE(n.sub_genre_name, al.sub_genre_name, ar.sub_genre_name), '') AS sub_genre_name,
+         NULLIF(COALESCE(n.area_name, ar.area_name, ar.country_code), '') AS area_name,
+         TO_CHAR(n.listened_at_utc AT TIME ZONE $${tzParamIdx}, 'YYYY-MM-DD') AS day_key
+       FROM normalized_scrobbles n
+       LEFT JOIN artists ar ON ar.id = n.artist_id
+       LEFT JOIN albums al ON al.id = n.album_id
+       WHERE n.listened_at_utc >= $1::timestamptz
+         AND n.listened_at_utc < $2::timestamptz
+         ${extraWhere};`,
+      filterParams
+    );
+
+    const periodRanges = sortedPeriods.map((p) => ({
+      ...p,
+      startMs: Date.parse(p.startUtc),
+      endMs: Date.parse(p.endUtcExclusive),
+      count: 0,
+    }));
+
+    const entityMap = new Map<string, ContinuityFlowEntity>();
+    type AggBucket = {
+      rawCount: number;
+      uniqueTracks: Set<string>;
+      uniqueAlbums: Set<string>;
+      uniqueArtists: Set<string>;
+      uniqueDays: Set<string>;
+    };
+    const obsBuckets = new Map<
+      string,
+      AggBucket & { periodId: string; dimensionId: string; identityKey: string; displayLabel: string }
+    >();
+    const relBuckets = new Map<
+      string,
+      AggBucket & {
+        periodId: string;
+        relationType: string;
+        sourceDimensionId: string;
+        sourceIdentityKey: string;
+        targetDimensionId: string;
+        targetIdentityKey: string;
+      }
+    >();
+
+    const extractDim = (row: CfNormRow, dim: ContinuityFlowDimensionId) => {
+      switch (dim) {
+        case 'artist': {
+          const label = (row.artist_name || '').trim();
+          if (!label) return null;
+          const stableId = row.artist_id || null;
+          return {
+            identityKey: stableId
+              ? `artist:id:${normalizeIdentityText(stableId)}`
+              : `artist:name:${normalizeIdentityText(label)}`,
+            stableId,
+            displayLabel: label,
+          };
+        }
+        case 'album': {
+          const label = (row.album_name || '').trim();
+          if (!label) return null;
+          const stableId = row.album_id || null;
+          const artistNorm = normalizeIdentityText(row.artist_name || '');
+          return {
+            identityKey: stableId
+              ? `album:id:${normalizeIdentityText(stableId)}`
+              : `album:name:${artistNorm}::${normalizeIdentityText(label)}`,
+            stableId,
+            displayLabel: label,
+          };
+        }
+        case 'track': {
+          const label = (row.track_name || '').trim();
+          if (!label) return null;
+          const stableId = row.track_id || null;
+          const artistNorm = normalizeIdentityText(row.artist_name || '');
+          return {
+            identityKey: stableId
+              ? `track:id:${normalizeIdentityText(stableId)}`
+              : `track:name:${artistNorm}::${normalizeIdentityText(label)}`,
+            stableId,
+            displayLabel: label,
+          };
+        }
+        case 'genre_main': {
+          const label = (row.main_genre_name || '').trim();
+          if (!label) return null;
+          return {
+            identityKey: `genre_main:name:${normalizeIdentityText(label)}`,
+            stableId: null,
+            displayLabel: label,
+          };
+        }
+        case 'genre_sub': {
+          const label = (row.sub_genre_name || '').trim();
+          if (!label) return null;
+          return {
+            identityKey: `genre_sub:name:${normalizeIdentityText(label)}`,
+            stableId: null,
+            displayLabel: label,
+          };
+        }
+        case 'area': {
+          const label = (row.area_name || '').trim();
+          if (!label) return null;
+          return {
+            identityKey: `area:name:${normalizeIdentityText(label)}`,
+            stableId: null,
+            displayLabel: label,
+          };
+        }
+        case 'release_year': {
+          if (!row.release_year) return null;
+          const label = String(row.release_year);
+          return { identityKey: `release_year:name:${label}`, stableId: null, displayLabel: label };
+        }
+        case 'release_decade': {
+          if (!row.release_year) return null;
+          const label = `${Math.floor(row.release_year / 10) * 10}s`;
+          return { identityKey: `release_decade:name:${label}`, stableId: null, displayLabel: label };
+        }
+        case 'source': {
+          const label = row.source_id || 'unknown';
+          return {
+            identityKey: `source:name:${normalizeIdentityText(label)}`,
+            stableId: null,
+            displayLabel: label,
+          };
+        }
+        case 'metadata_status': {
+          const label = row.metadata_status || 'Pending';
+          return {
+            identityKey: `metadata_status:name:${normalizeIdentityText(label)}`,
+            stableId: null,
+            displayLabel: label,
+          };
+        }
+      }
+    };
+
+    let totalMatched = 0;
+    for (const row of rowsRes.rows) {
+      const tsMs = new Date(row.listened_at_utc).getTime();
+      if (!Number.isFinite(tsMs)) continue;
+      const period = periodRanges.find((p) => tsMs >= p.startMs && tsMs < p.endMs);
+      if (!period) continue;
+
+      period.count += 1;
+      totalMatched += 1;
+      const trackKey =
+        row.track_id || `${normalizeIdentityText(row.artist_name)}::${normalizeIdentityText(row.track_name)}`;
+      const albumKey =
+        row.album_id ||
+        (row.album_name
+          ? `${normalizeIdentityText(row.artist_name)}::${normalizeIdentityText(row.album_name)}`
+          : '');
+      const artistKey = row.artist_id || normalizeIdentityText(row.artist_name);
+
+      const perDim = new Map<ContinuityFlowDimensionId, { identityKey: string; displayLabel: string }>();
+      for (const dim of req.dimensions) {
+        const ext = extractDim(row, dim);
+        if (!ext) continue;
+        perDim.set(dim, { identityKey: ext.identityKey, displayLabel: ext.displayLabel });
+        if (!entityMap.has(ext.identityKey)) {
+          entityMap.set(ext.identityKey, {
+            identityKey: ext.identityKey,
+            dimensionId: dim,
+            sourceId: row.source_id || 'normalized',
+            stableId: ext.stableId,
+            displayLabel: ext.displayLabel,
+          });
+        }
+        const bKey = `${period.id}|${dim}|${ext.identityKey}`;
+        let bucket = obsBuckets.get(bKey);
+        if (!bucket) {
+          bucket = {
+            periodId: period.id,
+            dimensionId: dim,
+            identityKey: ext.identityKey,
+            displayLabel: ext.displayLabel,
+            rawCount: 0,
+            uniqueTracks: new Set(),
+            uniqueAlbums: new Set(),
+            uniqueArtists: new Set(),
+            uniqueDays: new Set(),
+          };
+          obsBuckets.set(bKey, bucket);
+        }
+        bucket.rawCount += 1;
+        if (trackKey) bucket.uniqueTracks.add(trackKey);
+        if (albumKey) bucket.uniqueAlbums.add(albumKey);
+        if (artistKey) bucket.uniqueArtists.add(artistKey);
+        if (row.day_key) bucket.uniqueDays.add(row.day_key);
+      }
+
+      for (const rel of req.relations) {
+        const src = perDim.get(rel.sourceDimensionId);
+        const tgt = perDim.get(rel.targetDimensionId);
+        if (!src || !tgt) continue;
+        const relationType = `${rel.sourceDimensionId}->${rel.targetDimensionId}`;
+        const rKey = `${period.id}|${relationType}|${src.identityKey}|${tgt.identityKey}`;
+        let rb = relBuckets.get(rKey);
+        if (!rb) {
+          rb = {
+            periodId: period.id,
+            relationType,
+            sourceDimensionId: rel.sourceDimensionId,
+            sourceIdentityKey: src.identityKey,
+            targetDimensionId: rel.targetDimensionId,
+            targetIdentityKey: tgt.identityKey,
+            rawCount: 0,
+            uniqueTracks: new Set(),
+            uniqueAlbums: new Set(),
+            uniqueArtists: new Set(),
+            uniqueDays: new Set(),
+          };
+          relBuckets.set(rKey, rb);
+        }
+        rb.rawCount += 1;
+        if (trackKey) rb.uniqueTracks.add(trackKey);
+        if (albumKey) rb.uniqueAlbums.add(albumKey);
+        if (artistKey) rb.uniqueArtists.add(artistKey);
+        if (row.day_key) rb.uniqueDays.add(row.day_key);
+      }
+    }
+
+    const pickVal = (agg: AggBucket): number => {
+      switch (req.metric) {
+        case 'unique_tracks':
+          return agg.uniqueTracks.size;
+        case 'unique_albums':
+          return agg.uniqueAlbums.size;
+        case 'unique_artists':
+          return agg.uniqueArtists.size;
+        case 'listening_days':
+          return agg.uniqueDays.size;
+        case 'total_scrobbles':
+        default:
+          return agg.rawCount;
+      }
+    };
+
+    const observations: ContinuityFlowObservation[] = Array.from(obsBuckets.values()).map((b) => ({
+      periodId: b.periodId,
+      dimensionId: b.dimensionId,
+      identityKey: b.identityKey,
+      displayLabel: b.displayLabel,
+      metricValue: pickVal(b),
+      rawCount: b.rawCount,
+    }));
+
+    const relations: ContinuityFlowRelationObservation[] = Array.from(relBuckets.values()).map(
+      (rb, idx) => ({
+        id: `rel:${rb.periodId}:${rb.relationType}:${idx}:${rb.sourceIdentityKey}=>${rb.targetIdentityKey}`,
+        periodId: rb.periodId,
+        relationType: rb.relationType,
+        sourceDimensionId: rb.sourceDimensionId,
+        sourceIdentityKey: rb.sourceIdentityKey,
+        targetDimensionId: rb.targetDimensionId,
+        targetIdentityKey: rb.targetIdentityKey,
+        relationValue: pickVal(rb),
+      })
+    );
+
+    const periods: ContinuityFlowPeriodInput[] = periodRanges.map((p) => ({
+      id: p.id,
+      label: p.label,
+      shortLabel: p.shortLabel,
+      order: p.order,
+      startUtc: p.startUtc,
+      endUtcExclusive: p.endUtcExclusive,
+      durationDays: p.durationDays,
+      availability: p.count > 0 ? 'available' : 'empty',
+    }));
+
+    const warnings: string[] = [];
+    if (req.dimensions.length > 1 && !metricDef.unitComparableAcrossDimensions) {
+      warnings.push(
+        `Metric "${metricDef.label}" is not comparable across dimensions for unified ranking.`
+      );
+    }
+
+    return {
+      adapterId: 'neecap_normalized',
+      generatedAtUtc: new Date().toISOString(),
+      timeZone,
+      metric: metricDef,
+      dimensions: req.dimensions.map((d) => dimDefs[d]),
+      periods,
+      entities: Array.from(entityMap.values()),
+      observations,
+      relations,
+      warnings,
+      dataAvailability: totalMatched > 0 ? 'available' : 'empty',
+      totalNormalizedScrobblesInScope: totalMatched,
     };
   }
 }

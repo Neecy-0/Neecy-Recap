@@ -5,6 +5,8 @@ import type {
   BookletAvailablePeriodsResponse,
   BookletDocument,
   BookletPeriodMetadata,
+  ContinuityFlowDataset,
+  ContinuityFlowRequest,
   DashboardSummary,
   DataQueryConfig,
   DataQueryResult,
@@ -812,6 +814,12 @@ export class NeonPersistenceGateway {
 
   public async executeDataQuery(config: DataQueryConfig): Promise<DataQueryResult> {
     return this.listeningReadRepo.executeDataQuery(this.connection, config);
+  }
+
+  public async getContinuityFlowData(
+    req: ContinuityFlowRequest
+  ): Promise<ContinuityFlowDataset> {
+    return this.listeningReadRepo.getContinuityFlowData(this.connection, req);
   }
 
   public async getBookletAvailablePeriods(

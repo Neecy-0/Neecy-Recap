@@ -8,6 +8,8 @@ import type {
   BookletAvailablePeriodsResponse,
   BookletDocument,
   BookletPeriodMetadata,
+  ContinuityFlowDataset,
+  ContinuityFlowRequest,
   DashboardSummary,
   DataQueryConfig,
   DataQueryResult,
@@ -459,6 +461,14 @@ export class PersistenceStore {
     await this.ensureInitialized();
     if (!this.neonGateway.isConnected()) return null;
     return this.neonGateway.executeDataQuery(config);
+  }
+
+  public async getContinuityFlowFromDb(
+    req: ContinuityFlowRequest
+  ): Promise<ContinuityFlowDataset | null> {
+    await this.ensureInitialized();
+    if (!this.neonGateway.isConnected()) return null;
+    return this.neonGateway.getContinuityFlowData(req);
   }
 
   public async getBookletAvailablePeriodsFromDb(

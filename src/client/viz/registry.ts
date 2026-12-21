@@ -34,10 +34,11 @@ export const VIZ_SKELETON_MAP: Record<VizModelId, VizSkeletonArchetype> = {
   chord: 'radial_ring',
   radar: 'radial_ring',
   parallel_coordinates: 'multidim_axes',
+  continuity_flow: 'flow_ribbons',
 };
 
 /**
- * Stable module-scope React.lazy registry for all 17 visualization models.
+ * Stable module-scope React.lazy registry for all 18 visualization models.
  * Keeping imports at module scope prevents remounting or re-fetching on card resize.
  */
 export const VIZ_REGISTRY: Record<VizModelId, LazyVizComponent> = {
@@ -58,4 +59,5 @@ export const VIZ_REGISTRY: Record<VizModelId, LazyVizComponent> = {
   chord: React.lazy(() => import('./models/ChordDiagram.tsx')),
   radar: React.lazy(() => import('./models/RadarChart.tsx')),
   parallel_coordinates: React.lazy(() => import('./models/ParallelCoordinates.tsx')),
+  continuity_flow: React.lazy(() => import('./models/ContinuityFlowChart.tsx')),
 };

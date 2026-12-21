@@ -103,3 +103,171 @@ export function exportSvgAsPng(
   };
   img.src = url;
 }
+
+export type VizExportResult = { ok: true; filename: string } | { ok: false; error: string };
+
+/**
+ * Error-reporting SVG export (CON-CF-018 Section 15.4 / 23.10).
+ * Always cleans up object URLs on both success and failure.
+ */
+export function exportSvgElementSafe(
+  svgEl: SVGSVGElement | null,
+  filenameBase: string
+): VizExportResult {
+  if (!svgEl) {
+    return { ok: false, error: 'Visualization SVG element is not available for export.' };
+  }
+  let url: string | null = null;
+  try {
+    const source = serializeSvgForExport(svgEl);
+    if (!source || source.trim().length === 0) {
+      return { ok: false, error: 'SVG serialization returned empty content.' };
+    }
+    const blob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
+    const filename = `${filenameBase}.svg`;
+    url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      document.body.removeChild(a);
+    }
+    return { ok: true, filename };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'SVG export failed.',
+    };
+  } finally {
+    if (url) {
+      const toRevoke = url;
+      setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
+    }
+  }
+}
+
+/**
+ * Error-reporting PNG export (CON-CF-018 Section 15.4 / 23.10).
+ * Handles serialization errors, image.onerror, null Canvas 2D context, null toBlob,
+ * and cleans up all object URLs across success and failure paths.
+ */
+export function exportSvgAsPngSafe(
+  svgEl: SVGSVGElement | null,
+  filenameBase: string,
+  options?: {
+    width?: number;
+    height?: number;
+    backgroundColor?: string;
+    scale?: number;
+  }
+): Promise<VizExportResult> {
+  if (!svgEl) {
+    return Promise.resolve({
+      ok: false,
+      error: 'Visualization SVG element is not available for PNG export.',
+    });
+  }
+
+  let svgUrl: string | null = null;
+  try {
+    const dims = getSvgDimensions(svgEl);
+    const scale = options?.scale && options.scale > 0 ? options.scale : 1;
+    const targetWidth = Math.max(
+      100,
+      Math.round((options?.width ?? dims.width) * scale)
+    );
+    const targetHeight = Math.max(
+      100,
+      Math.round(
+        options?.height !== undefined
+          ? options.height * scale
+          : (targetWidth * dims.height) / Math.max(1, dims.width)
+      )
+    );
+    const resolvedBg =
+      options?.backgroundColor ||
+      svgEl.style.backgroundColor ||
+      (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+        ? '#1A1A18'
+        : '#FFFFFF');
+
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    if (!clone.getAttribute('viewBox')) {
+      clone.setAttribute('viewBox', `0 0 ${dims.width} ${dims.height}`);
+    }
+    clone.setAttribute('width', String(targetWidth));
+    clone.setAttribute('height', String(targetHeight));
+    clone.removeAttribute('class');
+
+    const serializer = new XMLSerializer();
+    const svgStr = serializer.serializeToString(clone);
+    const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+    svgUrl = URL.createObjectURL(svgBlob);
+    const localSvgUrl = svgUrl;
+
+    return new Promise<VizExportResult>((resolve) => {
+      const img = new Image();
+      const cleanupSvgUrl = () => {
+        URL.revokeObjectURL(localSvgUrl);
+      };
+
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = targetWidth;
+          canvas.height = targetHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            cleanupSvgUrl();
+            resolve({ ok: false, error: 'Canvas 2D context is unavailable.' });
+            return;
+          }
+          ctx.fillStyle = resolvedBg;
+          ctx.fillRect(0, 0, targetWidth, targetHeight);
+          ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+          canvas.toBlob((pngBlob) => {
+            cleanupSvgUrl();
+            if (!pngBlob) {
+              resolve({ ok: false, error: 'PNG blob creation failed.' });
+              return;
+            }
+            const filename = `${filenameBase}.png`;
+            try {
+              triggerBlobDownload(pngBlob, filename);
+              resolve({ ok: true, filename });
+            } catch (err) {
+              resolve({
+                ok: false,
+                error: err instanceof Error ? err.message : 'Failed to trigger PNG download.',
+              });
+            }
+          }, 'image/png');
+        } catch (err) {
+          cleanupSvgUrl();
+          resolve({
+            ok: false,
+            error: err instanceof Error ? err.message : 'PNG rendering failed.',
+          });
+        }
+      };
+
+      img.onerror = () => {
+        cleanupSvgUrl();
+        resolve({ ok: false, error: 'Failed to load serialized SVG into image for PNG export.' });
+      };
+
+      img.src = localSvgUrl;
+    });
+  } catch (err) {
+    if (svgUrl) URL.revokeObjectURL(svgUrl);
+    return Promise.resolve({
+      ok: false,
+      error: err instanceof Error ? err.message : 'PNG export failed.',
+    });
+  }
+}
+

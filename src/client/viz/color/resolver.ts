@@ -45,6 +45,7 @@ export const MODEL_COLOR_STRATEGY: Record<VizModelId, VizColorStrategy> = {
   chord: 'categorical',
   radar: 'series',
   parallel_coordinates: 'series',
+  continuity_flow: 'categorical',
 };
 
 export function resolveThemePalette(paletteId: VizPaletteId, isDark: boolean): VizResolvedPalette {

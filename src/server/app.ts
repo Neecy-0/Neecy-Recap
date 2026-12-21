@@ -28,6 +28,10 @@ import {
   executeDataQueryAsync,
   getPaginatedScrobblesAsync,
 } from './domain/dataEngine.ts';
+import {
+  executeContinuityFlowAsync,
+  validateContinuityFlowRequest,
+} from './domain/continuityFlowAdapter.ts';
 import { generateSampleArchive } from './integrations/listenbrainz.ts';
 import { runScrobbleSync } from './domain/scrobbleSyncService.ts';
 import { getNeonStatus } from './persistence/neonSync.ts';
@@ -124,6 +128,23 @@ export function createApp(): express.Express {
     }
     const result = await executeDataQueryAsync(config);
     res.json(result);
+  });
+
+  // Continuity Flow (CON-CF-018) Normalized Source Adapter Endpoint
+  app.post('/api/v1/continuity-flow', async (req, res) => {
+    try {
+      await store.ensureInitialized();
+      const validated = validateContinuityFlowRequest(req.body);
+      if (!validated.ok) {
+        return res.status(400).json({ error: validated.error });
+      }
+      const dataset = await executeContinuityFlowAsync(validated.request);
+      res.json(dataset);
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Continuity Flow query failed.',
+      });
+    }
   });
 
   // Data Status

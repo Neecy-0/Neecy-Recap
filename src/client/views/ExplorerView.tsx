@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, Layers, Plus, Trash2 } from 'lucide-react';
 import type {
   AggregationKey,
+  ContinuityFlowConfig,
   DataQueryConfig,
   DataQueryResult,
   DimensionKey,
@@ -26,6 +27,8 @@ import {
 } from '../viz/catalog.ts';
 import { VisualizationRenderer } from '../viz/VisualizationRenderer.tsx';
 import { exportSvgAsPng, exportSvgElement } from '../viz/exportViz.ts';
+import { ContinuityFlowStudio } from '../viz/continuity/ContinuityFlowStudio.tsx';
+import { createDefaultContinuityFlowConfig } from '../viz/continuity/defaults.ts';
 import { getVisualizationConstraints } from '../viz/shared/responsive.ts';
 import type { AppRoute } from '../components/TopBar.tsx';
 
@@ -54,6 +57,9 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
   const [query, setQuery] = useState<DataQueryConfig>(DEFAULT_QUERY_CONFIG);
   const [model, setModel] = useState<VizModelId>('bar');
   const [encoding, setEncoding] = useState<VizEncodingConfig>(DEFAULT_ENCODING_CONFIG);
+  const [continuityConfig, setContinuityConfig] = useState<ContinuityFlowConfig>(() =>
+    createDefaultContinuityFlowConfig()
+  );
   const [result, setResult] = useState<DataQueryResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +73,10 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
+    if (model === 'continuity_flow') {
+      // Continuity Flow Studio manages its own cached normalized dataset queries.
+      return;
+    }
     let active = true;
     setLoading(true);
     setError(null);
@@ -87,7 +97,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
     return () => {
       active = false;
     };
-  }, [query, refreshToken]);
+  }, [query, refreshToken, model]);
 
   const openTransferDialog = async () => {
     try {
@@ -105,21 +115,25 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
     setTransferring(true);
     try {
       const vizConfig: VisualizationConfiguration = {
-        schemaVersion: 1,
+        schemaVersion: model === 'continuity_flow' ? 2 : 1,
         model,
         query: JSON.parse(JSON.stringify(query)),
         encoding: JSON.parse(JSON.stringify(encoding)),
+        ...(model === 'continuity_flow'
+          ? { continuityFlow: JSON.parse(JSON.stringify(continuityConfig)) }
+          : {}),
       };
 
       const mins = getVisualizationConstraints(model);
+      const isPortraitFlow = model === 'continuity_flow';
       const newBlock = {
         id: crypto.randomUUID ? crypto.randomUUID() : `blk-${Date.now()}`,
         kind: 'visualization' as const,
-        title: encoding.title || 'Explorer Visualization',
+        title: encoding.title || (isPortraitFlow ? 'Continuity Flow' : 'Explorer Visualization'),
         x: 40,
         y: 40,
-        width: Math.max(560, mins.minWidth),
-        height: Math.max(380, mins.minHeight),
+        width: isPortraitFlow ? Math.max(460, mins.minWidth) : Math.max(560, mins.minWidth),
+        height: isPortraitFlow ? Math.max(760, mins.minHeight) : Math.max(380, mins.minHeight),
         zIndex: 1,
         groupId: null,
         config: vizConfig,
@@ -198,7 +212,8 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
             </p>
           </div>
 
-          {/* Time Scope */}
+          {/* Time Scope (hidden when Continuity Flow Studio manages multi-period windows) */}
+          {model !== 'continuity_flow' && (
           <div className="p-5 space-y-3">
             <label className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
               Time Scope
@@ -246,8 +261,10 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               </div>
             )}
           </div>
+          )}
 
-          {/* Dimensions & Metrics */}
+          {/* Dimensions & Metrics (hidden when Continuity Flow Studio manages them) */}
+          {model !== 'continuity_flow' && (
           <div className="p-5 space-y-4">
             <div>
               <label htmlFor="exp-dim" className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] mb-1.5">
@@ -408,6 +425,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               </div>
             </div>
           </div>
+          )}
 
           {/* Filters */}
           <div className="p-5 space-y-3">
@@ -477,7 +495,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           <div className="p-5 space-y-3">
             <div className="flex items-baseline justify-between">
               <span className="text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
-                Visualization Catalog (17 Models)
+                Visualization Catalog ({VIZ_CATALOG.length} Models)
               </span>
             </div>
 
@@ -521,23 +539,29 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           {/* Visual Encoding */}
           <div className="p-5 space-y-3">
             <span className="block text-xs font-mono font-semibold text-[#111111] dark:text-[#E1DCC9]">
-              Visual Encoding & Labels
+              {model === 'continuity_flow' ? 'Title & Palette' : 'Visual Encoding & Labels'}
             </span>
+
+            {model === 'continuity_flow' && (
+              <p className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
+                All Continuity Flow dimensions, multi-period windows, Top N, re-entry traces, geometry, and Snapshot settings are configured in the Studio panel on the right.
+              </p>
+            )}
 
             <input
               type="text"
               value={encoding.title}
               onChange={(e) => setEncoding((prev) => ({ ...prev, title: e.target.value }))}
-              placeholder="Chart title"
+              placeholder={model === 'continuity_flow' ? 'Continuity Flow' : 'Chart title'}
               className="w-full px-2.5 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] placeholder:text-[#5C5C58] dark:placeholder:text-[#A1A19A]"
             />
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className={model === 'continuity_flow' ? '' : 'grid grid-cols-2 gap-2'}>
               <select
                 value={encoding.palette}
                 onChange={(e) => setEncoding((prev) => ({ ...prev, palette: e.target.value as VizPaletteId }))}
                 aria-label="Palette"
-                className="px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
               >
                 {Object.entries(VIZ_PALETTES).map(([id, pal]) => (
                   <option key={id} value={id}>
@@ -546,19 +570,22 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 ))}
               </select>
 
-              <select
-                value={encoding.scaleType}
-                onChange={(e) =>
-                  setEncoding((prev) => ({ ...prev, scaleType: e.target.value as 'linear' | 'log' }))
-                }
-                aria-label="Scale type"
-                className="px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-              >
-                <option value="linear">Linear Scale</option>
-                <option value="log">Logarithmic Scale</option>
-              </select>
+              {model !== 'continuity_flow' && (
+                <select
+                  value={encoding.scaleType}
+                  onChange={(e) =>
+                    setEncoding((prev) => ({ ...prev, scaleType: e.target.value as 'linear' | 'log' }))
+                  }
+                  aria-label="Scale type"
+                  className="px-2 py-1.5 text-xs bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                >
+                  <option value="linear">Linear Scale</option>
+                  <option value="log">Logarithmic Scale</option>
+                </select>
+              )}
             </div>
 
+            {model !== 'continuity_flow' && (
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-[#111111] dark:text-[#E1DCC9]">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
@@ -593,73 +620,96 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                 <span>Reference Line</span>
               </label>
             </div>
+            )}
           </div>
         </aside>
 
         {/* Right Exploration Area */}
         <section className="lg:col-span-8 space-y-6">
-          <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DDDCD5] dark:border-[#333330]">
-              <div>
-                <h2 className="font-display text-xl font-bold text-[#111111] dark:text-[#E1DCC9]">
-                  {encoding.title || activeModelSpec.name}
-                </h2>
-                <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
-                  {activeModelSpec.name} · {activeModelSpec.description}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => exportSvgElement(svgRef.current, `neecap-${model}`)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>SVG</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => exportSvgAsPng(svgRef.current, `neecap-${model}`)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>PNG</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openTransferDialog}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer whitespace-nowrap"
-                >
-                  <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Add to Workbench</span>
-                </button>
-              </div>
-            </div>
-
-            <VisualizationRenderer
-              model={model}
-              query={query}
-              encoding={encoding}
-              result={result}
-              loading={loading}
-              error={error}
-              svgRef={svgRef}
+          {model === 'continuity_flow' ? (
+            <ContinuityFlowStudio
+              config={continuityConfig}
+              onChangeConfig={setContinuityConfig}
+              paletteId={encoding.palette}
+              onChangePalette={(next) => setEncoding((prev) => ({ ...prev, palette: next }))}
+              title={encoding.title === 'Top Artists by Scrobbles' ? 'Continuity Flow' : encoding.title}
+              subtitle={
+                encoding.subtitle === 'Normalized listening events in scope'
+                  ? undefined
+                  : encoding.subtitle
+              }
+              filters={query.filters}
+              refreshToken={refreshToken}
+              onAddToWorkbench={(snapshotCfg) => {
+                setContinuityConfig(snapshotCfg);
+                void openTransferDialog();
+              }}
+              onNotify={onNotify}
             />
+          ) : (
+            <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DDDCD5] dark:border-[#333330]">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-[#111111] dark:text-[#E1DCC9]">
+                    {encoding.title || activeModelSpec.name}
+                  </h2>
+                  <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
+                    {activeModelSpec.name} · {activeModelSpec.description}
+                  </p>
+                </div>
 
-            {result && (
-              <div className="pt-3 border-t border-[#DDDCD5] dark:border-[#333330] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
-                <span>
-                  Matched: {result.summary.matchedScrobbles} / {result.summary.totalScrobbles} scrobbles · Zero buckets:{' '}
-                  {result.summary.zeroCount} · Unavailable metadata: {result.summary.unavailableCount}
-                </span>
-                <span>{result.summary.integrityNote}</span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => exportSvgElement(svgRef.current, `neecap-${model}`)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>SVG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportSvgAsPng(svgRef.current, `neecap-${model}`)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openTransferDialog}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer whitespace-nowrap"
+                  >
+                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add to Workbench</span>
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
+
+              <VisualizationRenderer
+                model={model}
+                query={query}
+                encoding={encoding}
+                result={result}
+                loading={loading}
+                error={error}
+                svgRef={svgRef}
+              />
+
+              {result && (
+                <div className="pt-3 border-t border-[#DDDCD5] dark:border-[#333330] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
+                  <span>
+                    Matched: {result.summary.matchedScrobbles} / {result.summary.totalScrobbles} scrobbles · Zero buckets:{' '}
+                    {result.summary.zeroCount} · Unavailable metadata: {result.summary.unavailableCount}
+                  </span>
+                  <span>{result.summary.integrityNote}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Underlying Data Engine Output Table */}
-          {result && result.rows.length > 0 && (
+          {model !== 'continuity_flow' && result && result.rows.length > 0 && (
             <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330]">
               <div className="px-6 py-3.5 border-b border-[#DDDCD5] dark:border-[#333330] flex items-center justify-between">
                 <h3 className="font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9]">

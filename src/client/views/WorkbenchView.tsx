@@ -17,6 +17,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type {
+  ContinuityFlowDataset,
   DataQueryResult,
   EditorialBlock,
   VisualizationBlock,
@@ -24,6 +25,7 @@ import type {
   WorkspaceConfig,
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
+import { getBrowserTimeZone } from '../lib/time.ts';
 import { clearWorkspaceDraft, getWorkspaceDraft, saveWorkspaceDraft } from '../lib/idb.ts';
 import { DEFAULT_ENCODING_CONFIG, DEFAULT_QUERY_CONFIG } from '../viz/catalog.ts';
 import {
@@ -31,6 +33,13 @@ import {
   EDITORIAL_MIN_DIMENSIONS,
   getVisualizationConstraints,
 } from '../viz/shared/responsive.ts';
+import { resolveVizPalette, useIsDarkTheme } from '../viz/shared/theme.ts';
+import { ContinuityFlowSvgCanvas } from '../viz/continuity/ContinuityFlowSvgCanvas.tsx';
+import { analyzeContinuityFlow } from '../viz/continuity/continuityProcessor.ts';
+import { createDefaultContinuityFlowConfig } from '../viz/continuity/defaults.ts';
+import { computeContinuityGeometry } from '../viz/continuity/geometryEngine.ts';
+import { createContinuityPaletteAllocator } from '../viz/continuity/paletteAllocator.ts';
+import { buildContinuityPeriods, toRequestPeriods } from '../viz/continuity/periodBuilder.ts';
 import { VisualizationRenderer } from '../viz/VisualizationRenderer.tsx';
 import { WorkbenchInspector } from '../components/WorkbenchInspector.tsx';
 import { exportWorkbenchAsPng, exportWorkbenchAsSvg } from '../lib/exportWorkbench.ts';
@@ -42,7 +51,171 @@ interface WorkbenchViewProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-const VizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: number }> = ({
+const ContinuityFlowBlockContent: React.FC<{
+  block: VisualizationBlock;
+  refreshToken: number;
+}> = ({ block, refreshToken }) => {
+  const cfConfig = React.useMemo(
+    () => block.config.continuityFlow ?? createDefaultContinuityFlowConfig(),
+    [block.config.continuityFlow]
+  );
+  const isDark = useIsDarkTheme();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
+    width: Math.max(120, Math.round(block.width - 24)),
+    height: Math.max(120, Math.round(block.height - 44)),
+  }));
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') {
+      setViewport({
+        width: Math.max(120, Math.round(block.width - 24)),
+        height: Math.max(120, Math.round(block.height - 44)),
+      });
+      return;
+    }
+    const updateSize = (w: number, h: number) => {
+      const rw = Math.round(w);
+      const rh = Math.round(h);
+      if (rw < 80 || rh < 80) return;
+      setViewport((prev) =>
+        Math.abs(prev.width - rw) >= 2 || Math.abs(prev.height - rh) >= 2
+          ? { width: rw, height: rh }
+          : prev
+      );
+    };
+    const rect = el.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      updateSize(entry.contentRect.width, entry.contentRect.height);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [block.width, block.height]);
+  const [dataset, setDataset] = useState<ContinuityFlowDataset | null>(
+    cfConfig.refreshMode === 'snapshot' && cfConfig.snapshotDataset
+      ? cfConfig.snapshotDataset
+      : null
+  );
+  const [loading, setLoading] = useState(
+    !(cfConfig.refreshMode === 'snapshot' && cfConfig.snapshotDataset)
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchKey = JSON.stringify({
+    dimensions: cfConfig.dimensions,
+    metric: cfConfig.metric,
+    anchorDate: cfConfig.anchorDate,
+    anchorSide: cfConfig.anchorSide,
+    periodMode: cfConfig.periodMode,
+    periodCount: cfConfig.periodCount,
+    intervalDays: cfConfig.intervalDays,
+    customDurations: cfConfig.customDurations,
+    relations: cfConfig.relations,
+    filters: block.config.query.filters,
+    refreshMode: cfConfig.refreshMode,
+  });
+
+  useEffect(() => {
+    if (cfConfig.refreshMode === 'snapshot' && cfConfig.snapshotDataset) {
+      setDataset(cfConfig.snapshotDataset);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    const built = buildContinuityPeriods(cfConfig);
+    if (built.periods.length === 0) {
+      setError(built.errors[0] || 'Invalid period configuration.');
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    api
+      .runContinuityFlow({
+        dimensions: cfConfig.dimensions,
+        metric: cfConfig.metric,
+        periods: toRequestPeriods(built.periods),
+        relations: cfConfig.relations
+          .filter((r) => r.enabled)
+          .map((r) => ({
+            sourceDimensionId: r.sourceDimensionId,
+            targetDimensionId: r.targetDimensionId,
+          })),
+        timeZone: getBrowserTimeZone(),
+        filters: block.config.query.filters,
+      })
+      .then((ds) => {
+        if (!active) return;
+        setDataset(ds);
+        setLoading(false);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Continuity Flow load error');
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchKey, refreshToken]);
+
+  const rendered = React.useMemo(() => {
+    if (!dataset) return null;
+    const pal = resolveVizPalette(block.config.encoding.palette, isDark);
+    const analysis = analyzeContinuityFlow(dataset, cfConfig);
+    const allocator = createContinuityPaletteAllocator({
+      paletteId: block.config.encoding.palette,
+      isDark,
+      entities: dataset.entities,
+      overrides: cfConfig.entityColorOverrides,
+    });
+    const geometry = computeContinuityGeometry(analysis, cfConfig, allocator, viewport);
+    return { pal, analysis, geometry };
+  }, [dataset, block.config.encoding.palette, isDark, cfConfig, viewport]);
+
+  return (
+    <div className="w-full h-full flex flex-col p-3 overflow-hidden">
+      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+        <div className="font-display text-xs font-bold text-[#111111] dark:text-[#E1DCC9] truncate">
+          {block.title}
+        </div>
+        <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] shrink-0">
+          {cfConfig.refreshMode === 'snapshot' ? 'continuity_flow · snapshot' : 'continuity_flow'}
+        </div>
+      </div>
+      <div ref={containerRef} className="flex-1 min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
+        {loading && (
+          <span className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
+            Loading Continuity Flow…
+          </span>
+        )}
+        {!loading && error && (
+          <span className="text-[11px] font-mono text-[#DC2626] dark:text-[#F87171]">{error}</span>
+        )}
+        {!loading && !error && rendered && (
+          <div className="w-full h-full min-w-0 min-h-0">
+            <ContinuityFlowSvgCanvas
+              title={block.config.encoding.title || block.title}
+              subtitle={block.config.encoding.subtitle}
+              analysis={rendered.analysis}
+              geometry={rendered.geometry}
+              config={cfConfig}
+              palette={rendered.pal}
+              accessibleDescription={`Continuity Flow ${block.title}`}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const StandardVizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: number }> = ({
   block,
   refreshToken,
 }) => {
@@ -96,6 +269,16 @@ const VizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: numbe
       </div>
     </div>
   );
+};
+
+const VizBlockContent: React.FC<{ block: VisualizationBlock; refreshToken: number }> = ({
+  block,
+  refreshToken,
+}) => {
+  if (block.config.model === 'continuity_flow') {
+    return <ContinuityFlowBlockContent block={block} refreshToken={refreshToken} />;
+  }
+  return <StandardVizBlockContent block={block} refreshToken={refreshToken} />;
 };
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({

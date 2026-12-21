@@ -369,7 +369,8 @@ export type VizModelId =
   | 'sankey'
   | 'chord'
   | 'radar'
-  | 'parallel_coordinates';
+  | 'parallel_coordinates'
+  | 'continuity_flow';
 
 export type VizCategory =
   | 'Comparison'
@@ -410,6 +411,7 @@ export interface VisualizationConfiguration {
   model: VizModelId;
   query: DataQueryConfig;
   encoding: VizEncodingConfig;
+  continuityFlow?: ContinuityFlowConfig;
 }
 
 export interface BaseBlock {
@@ -721,3 +723,195 @@ export interface BookletDocument {
   pages: [BookletPageCopy, BookletPageCopy, BookletPageCopy, BookletPageCopy];
   limitations: string[];
 }
+
+// ---------------------------------------------------------------------------
+// CON-CF-018: CONTINUITY FLOW (VISUALIZATION MODEL 18) TYPES
+// ---------------------------------------------------------------------------
+
+export type ContinuityFlowLayoutMode = 'unified' | 'separate_lanes';
+export type ContinuityFlowTopNScope = 'per_period' | 'global';
+export type ContinuityFlowRankingMode = 'independent' | 'unified';
+export type ContinuityFlowPeriodMode = 'equal' | 'custom';
+export type ContinuityFlowRefreshMode = 'live' | 'snapshot';
+export type ContinuityFlowSelectionMode = 'highlight' | 'isolation';
+export type ContinuityFlowDataAvailability = 'available' | 'empty' | 'unavailable';
+
+export type ContinuityFlowDimensionId =
+  | 'artist'
+  | 'album'
+  | 'track'
+  | 'genre_main'
+  | 'genre_sub'
+  | 'area'
+  | 'release_year'
+  | 'release_decade'
+  | 'source'
+  | 'metadata_status';
+
+export type ContinuityFlowMetricId =
+  | 'total_scrobbles'
+  | 'unique_tracks'
+  | 'unique_albums'
+  | 'unique_artists'
+  | 'listening_days';
+
+export type ContinuityFlowStatKey =
+  | 'nodes'
+  | 'transitions'
+  | 'reentries'
+  | 'periods'
+  | 'total_activity'
+  | 'avg_persistence';
+
+export interface ContinuityFlowMetricDefinition {
+  id: ContinuityFlowMetricId;
+  label: string;
+  unit: string;
+  unitComparableAcrossDimensions: boolean;
+  description: string;
+}
+
+export interface ContinuityFlowDimensionDefinition {
+  id: string;
+  label: string;
+  shortLabel: string;
+}
+
+export interface ContinuityFlowPeriodInput {
+  id: string;
+  label: string;
+  shortLabel: string;
+  order: number;
+  startUtc: string;
+  endUtcExclusive: string;
+  durationDays: number;
+  availability: ContinuityFlowDataAvailability;
+}
+
+export interface ContinuityFlowEntity {
+  identityKey: string;
+  dimensionId: string;
+  sourceId: string;
+  stableId: string | null;
+  displayLabel: string;
+}
+
+export interface ContinuityFlowObservation {
+  periodId: string;
+  dimensionId: string;
+  identityKey: string;
+  displayLabel: string;
+  metricValue: number;
+  /** Distinct tie-break & metadata fields */
+  rawCount: number;
+}
+
+export interface ContinuityFlowRelationObservation {
+  id: string;
+  periodId: string;
+  relationType: string;
+  sourceDimensionId: string;
+  sourceIdentityKey: string;
+  targetDimensionId: string;
+  targetIdentityKey: string;
+  relationValue: number;
+}
+
+export interface ContinuityFlowRelationPairConfig {
+  id: string;
+  sourceDimensionId: ContinuityFlowDimensionId;
+  targetDimensionId: ContinuityFlowDimensionId;
+  enabled: boolean;
+}
+
+export interface ContinuityFlowDataset {
+  adapterId: string;
+  generatedAtUtc: string;
+  timeZone: string;
+  metric: ContinuityFlowMetricDefinition;
+  dimensions: ContinuityFlowDimensionDefinition[];
+  periods: ContinuityFlowPeriodInput[];
+  entities: ContinuityFlowEntity[];
+  observations: ContinuityFlowObservation[];
+  relations: ContinuityFlowRelationObservation[];
+  warnings: string[];
+  dataAvailability: ContinuityFlowDataAvailability;
+  totalNormalizedScrobblesInScope: number;
+}
+
+export interface ContinuityFlowRequest {
+  dimensions: ContinuityFlowDimensionId[];
+  metric: ContinuityFlowMetricId;
+  periods: {
+    id: string;
+    label: string;
+    shortLabel: string;
+    order: number;
+    startUtc: string;
+    endUtcExclusive: string;
+    durationDays: number;
+  }[];
+  relations: {
+    sourceDimensionId: ContinuityFlowDimensionId;
+    targetDimensionId: ContinuityFlowDimensionId;
+  }[];
+  timeZone?: string;
+  filters?: QueryFilter[];
+}
+
+export interface ContinuityFlowGeometryOverrides {
+  barWidth: number;
+  nodeGap: number;
+  minNodeHeight: number;
+  pxPerMetricUnit: number | null; // null = auto global fit
+  rankStagger: number;
+  minBendWidth: number;
+  ribbonOpacity: number;
+  traceOpacity: number;
+  rowGap: number;
+  columnGap: number;
+  outerMargin: number;
+}
+
+export interface ContinuityFlowConfig {
+  schemaVersion: 1;
+  adapterId: 'neecap_normalized';
+  dimensions: ContinuityFlowDimensionId[];
+  metric: ContinuityFlowMetricId;
+  relations: ContinuityFlowRelationPairConfig[];
+  // Time & periods
+  datePreset: TimePreset;
+  anchorDate: string; // YYYY-MM-DD (end anchor or start anchor)
+  anchorSide: 'end' | 'start';
+  periodMode: ContinuityFlowPeriodMode;
+  periodCount: number;
+  intervalDays: number;
+  customDurations: number[]; // durationDays per period when periodMode === 'custom'
+  // Selection & ranking
+  topN: number;
+  topNScope: ContinuityFlowTopNScope;
+  rankingMode: ContinuityFlowRankingMode;
+  // Layout & flow
+  layoutMode: ContinuityFlowLayoutMode;
+  showHistoricalTrace: boolean;
+  showRankLabels: boolean;
+  showEntityLabels: boolean;
+  showMetricValues: boolean;
+  showLegend: boolean;
+  visibleStats: ContinuityFlowStatKey[];
+  // Interaction & theme overrides
+  selectionMode: ContinuityFlowSelectionMode;
+  surfaceColorOverride: string | null;
+  entityColorOverrides: Record<string, string>;
+  geometry: ContinuityFlowGeometryOverrides;
+  // Persistence
+  refreshMode: ContinuityFlowRefreshMode;
+  savedAtUtc?: string | null;
+  snapshotDataset?: ContinuityFlowDataset | null;
+}
+
+export interface ContinuityFlowValidationResult {
+  hardErrors: string[];
+  softWarnings: string[];
+}
+

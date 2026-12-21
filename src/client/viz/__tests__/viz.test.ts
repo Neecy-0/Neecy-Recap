@@ -43,6 +43,7 @@ const ALL_17_MODELS: VizModelId[] = [
   'chord',
   'radar',
   'parallel_coordinates',
+  'continuity_flow',
 ];
 
 const MODEL_FILES: Record<VizModelId, string> = {
@@ -63,6 +64,7 @@ const MODEL_FILES: Record<VizModelId, string> = {
   chord: '../models/ChordDiagram.tsx',
   radar: '../models/RadarChart.tsx',
   parallel_coordinates: '../models/ParallelCoordinates.tsx',
+  continuity_flow: '../models/ContinuityFlowChart.tsx',
 };
 
 function buildSampleResult(opts?: { negative?: boolean; highCardinality?: boolean; singlePoint?: boolean }): DataQueryResult {
@@ -156,8 +158,8 @@ function buildSampleResult(opts?: { negative?: boolean; highCardinality?: boolea
   };
 }
 
-test('Registry, catalog, skeleton map, and minimum constraints cover all 17 models', () => {
-  assert.equal(VIZ_CATALOG.length, 17);
+test('Registry, catalog, skeleton map, and minimum constraints cover all 18 models', () => {
+  assert.equal(VIZ_CATALOG.length, 18);
   for (const id of ALL_17_MODELS) {
     assert.ok(VIZ_CATALOG.some((c) => c.id === id), `Missing catalog entry for ${id}`);
     assert.ok(VIZ_REGISTRY[id], `Missing lazy registry entry for ${id}`);
@@ -168,10 +170,10 @@ test('Registry, catalog, skeleton map, and minimum constraints cover all 17 mode
   }
 });
 
-test('17 model leaf modules maintain strict dependency boundaries (no cross-model or Booklet imports)', () => {
+test('18 model leaf modules maintain strict dependency boundaries (no cross-model or Booklet imports)', () => {
   const modelsDir = path.resolve(process.cwd(), 'src/client/viz/models');
   const files = fs.readdirSync(modelsDir).filter((f) => f.endsWith('.tsx'));
-  assert.equal(files.length, 17, 'Expected exactly 17 independent model files');
+  assert.equal(files.length, 18, 'Expected exactly 18 independent model files');
 
   for (const file of files) {
     const content = fs.readFileSync(path.join(modelsDir, file), 'utf8');

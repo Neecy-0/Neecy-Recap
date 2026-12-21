@@ -21,6 +21,7 @@ export const MODEL_MIN_DIMENSIONS: Record<VizModelId, VizMinDimensions> = {
   chord: { minWidth: 220, minHeight: 220 },
   radar: { minWidth: 220, minHeight: 220 },
   parallel_coordinates: { minWidth: 300, minHeight: 220 },
+  continuity_flow: { minWidth: 260, minHeight: 360 },
 };
 
 export const EDITORIAL_MIN_DIMENSIONS: VizMinDimensions = {

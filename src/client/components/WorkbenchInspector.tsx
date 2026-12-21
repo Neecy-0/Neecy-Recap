@@ -33,6 +33,8 @@ import {
   EDITORIAL_MIN_DIMENSIONS,
   getVisualizationConstraints,
 } from '../viz/shared/responsive.ts';
+import { createDefaultContinuityFlowConfig } from '../viz/continuity/defaults.ts';
+import { ContinuityFlowInspectorSection } from './ContinuityFlowInspectorSection.tsx';
 
 interface FreeNumberInputProps {
   value: number;
@@ -540,6 +542,51 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
       });
     };
 
+    const switchVizModel = (nextModel: VizModelId) => {
+      const mins = getVisualizationConstraints(nextModel);
+      onUpdateBlock(vb.id, (prev) => {
+        const cur = prev as VisualizationBlock;
+        const isFlow = nextModel === 'continuity_flow';
+        const targetMinW = isFlow ? Math.max(420, mins.minWidth) : mins.minWidth;
+        const targetMinH = isFlow ? Math.max(680, mins.minHeight) : mins.minHeight;
+        const desiredW = isFlow ? Math.max(cur.width, Math.min(460, workspace.canvas.width)) : Math.max(cur.width, mins.minWidth);
+        const desiredH = isFlow ? Math.max(cur.height, Math.min(760, workspace.canvas.height)) : Math.max(cur.height, mins.minHeight);
+        const nextX =
+          cur.width < targetMinW && cur.x + targetMinW > workspace.canvas.width
+            ? Math.max(0, workspace.canvas.width - targetMinW)
+            : cur.x;
+        const nextY =
+          cur.height < targetMinH && cur.y + targetMinH > workspace.canvas.height
+            ? Math.max(0, workspace.canvas.height - targetMinH)
+            : cur.y;
+        const nextSize = clampBlockDimensionsToCanvas(
+          desiredW,
+          desiredH,
+          nextX,
+          nextY,
+          workspace.canvas.width,
+          workspace.canvas.height,
+          mins.minWidth,
+          mins.minHeight
+        );
+        return {
+          ...cur,
+          x: nextX,
+          y: nextY,
+          width: nextSize.width,
+          height: nextSize.height,
+          config: {
+            ...cur.config,
+            model: nextModel,
+            schemaVersion: isFlow ? 2 : cur.config.schemaVersion,
+            ...(isFlow
+              ? { continuityFlow: cur.config.continuityFlow ?? createDefaultContinuityFlowConfig() }
+              : {}),
+          },
+        };
+      });
+    };
+
     const sections = [
       '1. Data Source',
       '2. Dimensions',
@@ -552,7 +599,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
     return (
       <div className="p-5 space-y-4 text-xs">
         <div className="pb-3 border-b border-[#DDDCD5] dark:border-[#333330]">
-          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Inspector · Visualization Block</div>
+          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
+            {vb.config.model === 'continuity_flow'
+              ? 'Inspector · Continuity Flow'
+              : 'Inspector · Visualization Block'}
+          </div>
           <input
             type="text"
             value={vb.title}
@@ -565,6 +616,15 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
         {renderGeometryHeader(vb)}
 
+        {vb.config.model === 'continuity_flow' ? (
+          <ContinuityFlowInspectorSection
+            block={vb}
+            openSection={vizSection}
+            onToggleSection={setVizSection}
+            onSwitchModel={switchVizModel}
+            onUpdateConfig={(updater) => onUpdateBlock(vb.id, (prev) => updater(prev as VisualizationBlock))}
+          />
+        ) : (
         <div className="space-y-1.5">
           {sections.map((secTitle, idx) => {
             const isOpen = vizSection === idx;
@@ -735,41 +795,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                         <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Model</label>
                         <select
                           value={vb.config.model}
-                          onChange={(e) => {
-                            const nextModel = e.target.value as VizModelId;
-                            const mins = getVisualizationConstraints(nextModel);
-                            onUpdateBlock(vb.id, (prev) => {
-                              const cur = prev as VisualizationBlock;
-                              const nextX =
-                                cur.width < mins.minWidth &&
-                                cur.x + mins.minWidth > workspace.canvas.width
-                                  ? Math.max(0, workspace.canvas.width - mins.minWidth)
-                                  : cur.x;
-                              const nextY =
-                                cur.height < mins.minHeight &&
-                                cur.y + mins.minHeight > workspace.canvas.height
-                                  ? Math.max(0, workspace.canvas.height - mins.minHeight)
-                                  : cur.y;
-                              const nextSize = clampBlockDimensionsToCanvas(
-                                Math.max(cur.width, mins.minWidth),
-                                Math.max(cur.height, mins.minHeight),
-                                nextX,
-                                nextY,
-                                workspace.canvas.width,
-                                workspace.canvas.height,
-                                mins.minWidth,
-                                mins.minHeight
-                              );
-                              return {
-                                ...cur,
-                                x: nextX,
-                                y: nextY,
-                                width: nextSize.width,
-                                height: nextSize.height,
-                                config: { ...cur.config, model: nextModel },
-                              };
-                            });
-                          }}
+                          onChange={(e) => switchVizModel(e.target.value as VizModelId)}
                           className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
                         >
                           {VIZ_CATALOG.map((m) => (
@@ -829,6 +855,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
             );
           })}
         </div>
+        )}
       </div>
     );
   }

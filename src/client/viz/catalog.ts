@@ -265,6 +265,25 @@ export const VIZ_CATALOG: VizModelSpec[] = [
       return { warnings: ['Each vertical axis is scaled 0-100% of the scope maximum.'] };
     },
   },
+  {
+    id: 'continuity_flow',
+    name: 'Continuity Flow',
+    categories: ['Flow', 'Temporal'],
+    description:
+      'Adaptive serpentine Top-N ranking flow tracking persistence, re-entry traces, and cross-dimension relations across synchronized periods.',
+    accessibleSummary: (r) =>
+      `Continuity flow tracking ranked ${r.summary.dimensionLabel} entities using ${r.summary.metricLabel}.`,
+    validate: (r) => {
+      if (r.rows.length === 0) {
+        return { invalidReason: 'Continuity flow requires at least one normalized observation.', warnings: [] };
+      }
+      return {
+        warnings: [
+          'Continuity ribbon thickness reflects source-period activity and is not flow-conserving.',
+        ],
+      };
+    },
+  },
 ];
 
 export const DEFAULT_QUERY_CONFIG: DataQueryConfig = {

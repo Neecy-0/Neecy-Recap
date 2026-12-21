@@ -867,7 +867,6 @@ export function computeDashboardSummary(
     ? dedupeUrls([
         topArtistEntity?.imageWideUrl,
         topArtistEntity?.imageUrl,
-        ...rankCovers(sortedArtists[0][1].covers, rankCovers(topArtistFallbackMap)),
       ])
     : [];
   const topArtist = sortedArtists[0]

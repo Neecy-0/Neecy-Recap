@@ -3,6 +3,8 @@ import type {
   BookletAvailablePeriodsResponse,
   BookletDocument,
   BookletGenerateRequest,
+  ContinuityFlowDataset,
+  ContinuityFlowRequest,
   DashboardSummary,
   DataQueryConfig,
   DataQueryResult,
@@ -72,6 +74,13 @@ export const api = {
     return requestJson<DataQueryResult>('/api/v1/query', {
       method: 'POST',
       body: JSON.stringify({ ...config, timeZone: config.timeZone || getBrowserTimeZone() }),
+    });
+  },
+
+  runContinuityFlow(request: ContinuityFlowRequest): Promise<ContinuityFlowDataset> {
+    return requestJson<ContinuityFlowDataset>('/api/v1/continuity-flow', {
+      method: 'POST',
+      body: JSON.stringify({ ...request, timeZone: request.timeZone || getBrowserTimeZone() }),
     });
   },
 
