@@ -67,7 +67,7 @@ const ParallelCoordinates: React.FC<VizModelProps> = ({
               textAnchor="end"
               fill={palette.muted}
               fontFamily={VIZ_FONT_MONO}
-              fontSize={8.5}
+              fontSize={11}
             >
               {tick}%
             </text>
@@ -151,7 +151,7 @@ const ParallelCoordinates: React.FC<VizModelProps> = ({
             return (
               <g key={s.label} transform={`translate(${colIdx * colW}, ${rowIdx * 16})`}>
                 <rect x={0} y={2} width={9} height={9} fill={col} />
-                <text x={13} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9}>
+                <text x={13} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={11}>
                   {fitLabelToWidth(s.label, colW - 20, 9)}
                 </text>
               </g>

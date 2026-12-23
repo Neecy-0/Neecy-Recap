@@ -1,29 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Database,
-  Download,
+  Disc3,
 } from 'lucide-react';
 import type {
   DashboardSummary,
   PaginatedScrobblesResult,
   ScrobbleSortColumn,
   ScrobbleSortDirection,
-  TimePreset,
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
-import {
-  formatListenBrainzTimestamp,
-  formatListenBrainzTooltip,
-  formatLocalDateTime,
-  getBrowserTimeZone,
-} from '../lib/time.ts';
+import { formatListenBrainzTooltip, getBrowserTimeZone } from '../lib/time.ts';
 import { ListeningActivityBarChart, MostActiveHourCircularChart } from '../components/DashboardCharts.tsx';
 import type { AppRoute } from '../components/TopBar.tsx';
+import { TimeSpine } from '../components/TimeSpine.tsx';
+import { useTimeScope } from '../components/TimeScope.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
+import { Button } from '../components/ui/Button.tsx';
+import { Segmented } from '../components/ui/Segmented.tsx';
+import { PageMasthead, SectionMark } from '../components/editorial.tsx';
+import { Reveal } from '../components/motion/Reveal.tsx';
+import { CountUp } from '../components/motion/CountUp.tsx';
 
 interface DashboardViewProps {
   refreshToken: number;
@@ -32,7 +35,12 @@ interface DashboardViewProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-const PAGE_SIZE_OPTIONS: (10 | 15 | 30 | 50)[] = [10, 15, 30, 50];
+const PAGE_SIZE_OPTIONS: { value: string; label: string }[] = [
+  { value: '10', label: '10' },
+  { value: '15', label: '15' },
+  { value: '30', label: '30' },
+  { value: '50', label: '50' },
+];
 
 function buildPageNumbers(current: number, total: number): (number | 'ellipsis')[] {
   if (total <= 7) {
@@ -58,24 +66,42 @@ function computeAvgPerDay(summary: DashboardSummary): number {
   return Math.round(summary.totals.scrobbles / Math.max(1, scopeDays));
 }
 
-function formatLocalCalDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+function formatScopeDate(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).format(
+    new Date(y, m - 1, d)
+  );
 }
 
-function getDefaultCustomDates(): { start: string; end: string } {
-  const now = new Date();
-  const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startLocal = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 6);
-  return {
-    start: formatLocalCalDate(startLocal),
-    end: formatLocalCalDate(endLocal),
-  };
+function formatScrobbleTime(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const dt = new Date(typeof value === 'number' ? value * 1000 : value);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
 }
 
-const EntityCardCoverArt: React.FC<{ url?: string | null; fallbacks?: string[] }> = ({
+function formatShortDateTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
+}
+
+const ArtworkPlate: React.FC<{ url?: string | null; fallbacks?: string[] }> = ({
   url,
   fallbacks = [],
 }) => {
@@ -88,22 +114,88 @@ const EntityCardCoverArt: React.FC<{ url?: string | null; fallbacks?: string[] }
   }, [candidatesKey]);
 
   const activeUrl = candidates[attemptIndex];
-  if (!activeUrl) return null;
 
   return (
-    <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none overflow-hidden">
-      <img
-        key={activeUrl}
-        src={activeUrl}
-        alt=""
-        loading="lazy"
-        onError={() => setAttemptIndex((prev) => prev + 1)}
-        className="absolute inset-y-0 right-0 w-[68%] h-full object-cover object-center opacity-85 dark:opacity-70"
-      />
-      <div className="absolute inset-0 bg-gradient-to-r from-[#FFFFFF] from-30% via-[#FFFFFF]/88 via-62% to-[#FFFFFF]/25 dark:from-[#1A1A18] dark:from-30% dark:via-[#1A1A18]/88 dark:via-62% dark:to-[#1A1A18]/30" />
+    <div className="w-16 h-16 shrink-0 bg-surface-muted border border-border overflow-hidden flex items-center justify-center">
+      {activeUrl ? (
+        <img
+          key={activeUrl}
+          src={activeUrl}
+          alt=""
+          loading="lazy"
+          onError={() => setAttemptIndex((prev) => prev + 1)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <Disc3 className="w-5 h-5 text-ink-muted" aria-hidden="true" />
+      )}
     </div>
   );
 };
+
+interface RecordEntryProps {
+  rank: string;
+  label: string;
+  title: string;
+  metric: string;
+  coverArtUrl?: string | null;
+  fallbacks?: string[];
+  emptyText: string;
+}
+
+const RecordEntry: React.FC<RecordEntryProps> = ({
+  rank,
+  label,
+  title,
+  metric,
+  coverArtUrl,
+  fallbacks,
+  emptyText,
+}) => (
+  <article className="group relative flex flex-col gap-4 bg-surface border-r border-b border-border p-4 md:p-5 min-w-0 transition-colors hover:bg-surface-muted">
+    <div className="flex items-center gap-3">
+      <span className="font-mono text-[11px] leading-[14px] tabular-nums text-ink-muted">{rank}</span>
+      <span className="text-[12px] leading-[16px] text-ink-muted">{label}</span>
+      <span
+        aria-hidden="true"
+        className="ml-auto w-[7px] h-[7px] bg-signal opacity-0 group-hover:opacity-100 transition-opacity"
+      />
+    </div>
+
+    {title ? (
+      <>
+        <div className="flex items-start gap-4 min-w-0">
+          <ArtworkPlate url={coverArtUrl} fallbacks={fallbacks} />
+          <div className="min-w-0 flex-1">
+            <div
+              className="font-display text-[20px] leading-[24px] md:text-[22px] md:leading-[26px] font-semibold tracking-[-0.02em] text-ink break-words line-clamp-2"
+              title={title}
+            >
+              {title}
+            </div>
+          </div>
+        </div>
+        <div
+          className="mt-auto font-mono text-[11px] leading-[16px] text-ink-muted tabular-nums border-t border-border pt-3 line-clamp-2"
+          title={metric}
+        >
+          {metric}
+        </div>
+      </>
+    ) : (
+      <div className="flex-1 flex items-center text-[13px] leading-[18px] text-ink-muted">{emptyText}</div>
+    )}
+  </article>
+);
+
+const StatBig: React.FC<{ label: string; value: number }> = ({ label, value }) => (
+  <div className="border-t border-border pt-3">
+    <dt className="font-mono text-[11px] leading-[14px] text-ink-muted">{label}</dt>
+    <dd className="mt-1.5 font-display font-bold text-[36px] leading-[36px] md:text-[44px] md:leading-[42px] tracking-[-0.04em] text-ink tabular-nums">
+      <CountUp value={value} />
+    </dd>
+  </div>
+);
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   refreshToken,
@@ -111,9 +203,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onDataLoaded,
   onNotify,
 }) => {
-  const [preset, setPreset] = useState<TimePreset>('7d');
-  const [customStart, setCustomStart] = useState(() => getDefaultCustomDates().start);
-  const [customEnd, setCustomEnd] = useState(() => getDefaultCustomDates().end);
+  const { scope, apiRequest, label: scopeLabel } = useTimeScope();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingSample, setLoadingSample] = useState(false);
@@ -124,16 +214,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [sortDir, setSortDir] = useState<ScrobbleSortDirection>('desc');
   const [scrobbleResult, setScrobbleResult] = useState<PaginatedScrobblesResult | null>(null);
   const [scrobblesLoading, setScrobblesLoading] = useState(true);
+  const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [healthOpen, setHealthOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     api
-      .getDashboard(
-        preset,
-        preset === 'custom' ? customStart : undefined,
-        preset === 'custom' ? customEnd : undefined
-      )
+      .getDashboard(apiRequest.preset, apiRequest.startDate, apiRequest.endDate)
       .then((res) => {
         if (active) {
           setSummary(res);
@@ -143,13 +231,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .catch((err) => {
         if (active) {
           setLoading(false);
-          onNotify(err.message || 'Failed to load dashboard summary', 'error');
+          onNotify(err.message || 'Could not load the dashboard. Refresh the page to try again.', 'error');
         }
       });
     return () => {
       active = false;
     };
-  }, [preset, customStart, customEnd, refreshToken]);
+  }, [apiRequest.preset, apiRequest.startDate, apiRequest.endDate, refreshToken]);
 
   useEffect(() => {
     let active = true;
@@ -173,7 +261,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .catch((err) => {
         if (active) {
           setScrobblesLoading(false);
-          onNotify(err.message || 'Failed to load scrobble history', 'error');
+          onNotify(err.message || 'Could not load recent listening.', 'error');
         }
       });
     return () => {
@@ -191,8 +279,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  const handlePageSizeChange = (size: 10 | 15 | 30 | 50) => {
-    setScrobblePageSize(size);
+  const handlePageSizeChange = (value: string) => {
+    setScrobblePageSize(Number(value) as 10 | 15 | 30 | 50);
     setScrobblePage(1);
   };
 
@@ -200,559 +288,515 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setLoadingSample(true);
     try {
       const res = await api.loadSampleArchive();
-      onNotify(`Loaded ${res.inserted} sample scrobbles (${res.duplicates} duplicates skipped).`);
+      onNotify(`Loaded ${res.inserted.toLocaleString()} sample plays (${res.duplicates} duplicates skipped).`);
       onDataLoaded();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load sample archive', 'error');
+      onNotify(err instanceof Error ? err.message : 'Could not load the sample archive. Try again.', 'error');
     } finally {
       setLoadingSample(false);
     }
   };
 
-  const mobilePresets: { id: TimePreset; label: string }[] = [
-    { id: '7d', label: '7 Days' },
-    { id: '30d', label: '30 Days' },
-    { id: '12m', label: '12 Months' },
-    { id: 'all', label: 'All Time' },
-    { id: 'custom', label: 'Custom' },
-  ];
-
-  const desktopFixedPresets: { id: TimePreset; label: string }[] = [
-    { id: '7d', label: '7 Days' },
-    { id: '14d', label: '14 Days' },
-    { id: '30d', label: '30 Days' },
-    { id: '12m', label: '12 Months' },
-    { id: 'all', label: 'All Time' },
-  ];
-
   const isEmpty = summary && summary.dataStatus.normalizedCount === 0;
+  const timeZone = getBrowserTimeZone();
+  const metadataErrors = summary
+    ? summary.dataStatus.errorCount + summary.dataStatus.metadataErrorCount
+    : 0;
+
+  const records = summary
+    ? [
+        {
+          rank: '01',
+          label: 'Most played artist',
+          title: summary.topArtist?.name || '',
+          metric: summary.topArtist
+            ? `${summary.topArtist.count.toLocaleString()} plays · ${summary.topArtist.share.toFixed(1)}%`
+            : '',
+          coverArtUrl: summary.topArtist?.coverArtUrl,
+          fallbacks: summary.topArtist?.coverArtFallbacks,
+          emptyText: 'No plays in this range',
+        },
+        {
+          rank: '02',
+          label: 'Most played track',
+          title: summary.topTrack?.name || '',
+          metric: summary.topTrack
+            ? `${summary.topTrack.artistName} · ${summary.topTrack.count.toLocaleString()} plays · ${summary.topTrack.share.toFixed(1)}%`
+            : '',
+          coverArtUrl: summary.topTrack?.coverArtUrl,
+          fallbacks: summary.topTrack?.coverArtFallbacks,
+          emptyText: 'No plays in this range',
+        },
+        {
+          rank: '03',
+          label: 'Most played album',
+          title: summary.topAlbum?.name || '',
+          metric: summary.topAlbum
+            ? `${summary.topAlbum.artistName} · ${summary.topAlbum.count.toLocaleString()} plays · ${summary.topAlbum.share.toFixed(1)}%`
+            : '',
+          coverArtUrl: summary.topAlbum?.coverArtUrl,
+          fallbacks: summary.topAlbum?.coverArtFallbacks,
+          emptyText: 'No album metadata in this range',
+        },
+        {
+          rank: '04',
+          label: 'Most played genre',
+          title: summary.topGenre?.name || '',
+          metric: summary.topGenre
+            ? `${summary.topGenre.count.toLocaleString()} plays · ${summary.topGenre.share.toFixed(1)}% · ${summary.topGenre.uniqueArtists} artists`
+            : '',
+          coverArtUrl: summary.topGenre?.coverArtUrl,
+          fallbacks: summary.topGenre?.coverArtFallbacks,
+          emptyText: 'No genre metadata in this range',
+        },
+      ]
+    : [];
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto px-4 md:px-8 flex-1 flex flex-col justify-between min-h-[calc(100vh-54px)]">
-      <div className="flex-1 flex flex-col">
-        {/* Subheader */}
-        <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-[14px] pb-[12px] border-b-[1.5px] border-[#DDDCD5] dark:border-[#333330] shrink-0">
-          <div>
-            <h1 className="font-display text-[1.6rem] font-extrabold tracking-[-0.035em] leading-[1.1] text-[#111111] dark:text-[#E1DCC9]">
-              Listening Overview
-            </h1>
-          </div>
-
-          {/* Mobile Date Scope (current model preserved) */}
-          <div className="flex md:hidden flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label="Dashboard Date Scope"
-              className="inline-flex flex-wrap items-center bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] p-[3px] gap-[4px]"
-            >
-              {mobilePresets.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPreset(p.id)}
-                  className={`px-3 py-[5px] text-[0.72rem] font-semibold text-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    preset === p.id
-                      ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
-                      : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            {preset === 'custom' && (
-              <div className="flex items-center gap-2 text-xs font-mono">
-                <input
-                  id="mobile-custom-from"
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  aria-label="Start date"
-                  className="px-2.5 py-1 bg-[#FFFFFF] dark:bg-[#181816] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-                />
-                <span className="text-[#5C5C58] dark:text-[#A1A19A]">to</span>
-                <input
-                  id="mobile-custom-to"
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  aria-label="End date"
-                  className="px-2.5 py-1 bg-[#FFFFFF] dark:bg-[#181816] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-                />
+    <main id="main" className="w-full max-w-[1600px] mx-auto px-4 md:px-8 pt-2 md:pt-4 pb-10 flex-1">
+      <PageMasthead
+        index="01"
+        section="Overview"
+        title="Listening overview"
+        deck="Plays, artists and hours from your archive. Every module below answers to the same time range."
+        meta={
+          summary ? (
+            <div className="font-mono text-[11px] leading-[17px] text-ink-muted md:text-right tabular-nums">
+              <div className="text-ink">
+                {formatScopeDate(summary.timeScope.startDate)} – {formatScopeDate(summary.timeScope.endDate)}
               </div>
-            )}
-          </div>
-
-          {/* Desktop Date Scope (2-row layout) */}
-          <div
-            role="group"
-            aria-label="Dashboard Date Scope"
-            className="hidden md:flex flex-col justify-between gap-[4px] bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] p-[3px] shrink-0"
-          >
-            <div className="grid grid-cols-5 gap-[4px]">
-              {desktopFixedPresets.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPreset(p.id)}
-                  className={`px-3 py-[5px] text-[0.72rem] font-semibold text-center transition-colors whitespace-nowrap cursor-pointer ${
-                    preset === p.id
-                      ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
-                      : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 border-t border-[#ECEBE4] dark:border-[#2A2A27] pt-[4px]">
-              <button
-                type="button"
-                onClick={() => setPreset('custom')}
-                className={`px-3 py-[4px] text-[0.72rem] font-semibold text-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  preset === 'custom'
-                    ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
-                    : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
-                }`}
-              >
-                Custom
-              </button>
-
-              <div className="flex items-center gap-2 font-mono text-[0.7rem]">
-                <label
-                  htmlFor="desktop-custom-from"
-                  className="text-[#5C5C58] dark:text-[#A1A19A] uppercase tracking-[0.04em] text-[0.65rem] font-semibold"
-                >
-                  From
-                </label>
-                <input
-                  id="desktop-custom-from"
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => {
-                    setCustomStart(e.target.value);
-                    setPreset('custom');
-                  }}
-                  aria-label="From date"
-                  className={`px-2 py-[3px] bg-[#FFFFFF] dark:bg-[#181816] border text-[0.7rem] text-[#111111] dark:text-[#E1DCC9] transition-colors ${
-                    preset === 'custom'
-                      ? 'border-[#111111] dark:border-[#FFE8A3]'
-                      : 'border-[#DDDCD5] dark:border-[#333330]'
-                  }`}
-                />
-                <label
-                  htmlFor="desktop-custom-to"
-                  className="text-[#5C5C58] dark:text-[#A1A19A] uppercase tracking-[0.04em] text-[0.65rem] font-semibold ml-1"
-                >
-                  To
-                </label>
-                <input
-                  id="desktop-custom-to"
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => {
-                    setCustomEnd(e.target.value);
-                    setPreset('custom');
-                  }}
-                  aria-label="To date"
-                  className={`px-2 py-[3px] bg-[#FFFFFF] dark:bg-[#181816] border text-[0.7rem] text-[#111111] dark:text-[#E1DCC9] transition-colors ${
-                    preset === 'custom'
-                      ? 'border-[#111111] dark:border-[#FFE8A3]'
-                      : 'border-[#DDDCD5] dark:border-[#333330]'
-                  }`}
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Empty State when no scrobbles exist yet */}
-        {!loading && isEmpty && (
-          <section className="mt-[14px] bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] p-8 md:p-10">
-            <div className="max-w-2xl space-y-4">
-              <h2 className="font-display text-xl font-extrabold text-[#111111] dark:text-[#E1DCC9]">
-                No listening records ingested yet
-              </h2>
-              <p className="text-sm text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
-                Neecap starts clean with manual synchronization. Connect a public ListenBrainz username, import a CSV or JSON scrobble file in Settings, or load the deterministic 30-day sample archive to inspect all visualizations immediately.
-              </p>
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('settings', '/settings')}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Database className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Configure ListenBrainz or Import</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadSample}
-                  disabled={loadingSample}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold font-mono bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] border-[1.5px] border-[#111111] dark:border-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{loadingSample ? 'Loading Archive...' : 'Load Sample Scrobble Archive'}</span>
-                </button>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* Variation 9 Balanced 2-Column Grid */}
-        {summary && !isEmpty && (
-          <main className="grid grid-cols-1 md:grid-cols-[minmax(0,1.55fr)_1fr] xl:grid-cols-[800px_1fr] md:grid-rows-[auto_auto_auto] gap-[14px] pt-[14px] pb-4 flex-1">
-            {/* Row 1, Col 1: Activity Card */}
-            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] py-[14px] flex flex-col justify-between md:col-start-1 md:row-start-1">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
-                <div>
-                  <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
-                    Listening Activity
-                  </h2>
-                </div>
-                <div className="flex items-baseline gap-2.5 text-[0.76rem] tabular-nums whitespace-nowrap">
-                  <span>
-                    <strong className="font-bold text-[#111111] dark:text-[#E1DCC9]">
-                      {summary.totals.scrobbles.toLocaleString()}
-                    </strong>{' '}
-                    <span className="font-normal text-[#5C5C58] dark:text-[#A1A19A]">Song</span>
-                  </span>
-                  <span className="text-[#DDDCD5] dark:text-[#333330]" aria-hidden="true">·</span>
-                  <span>
-                    <strong className="font-bold text-[#111111] dark:text-[#E1DCC9]">
-                      {computeAvgPerDay(summary).toLocaleString()}
-                    </strong>{' '}
-                    <span className="font-normal text-[#5C5C58] dark:text-[#A1A19A]">/ Day</span>
-                  </span>
-                </div>
-              </div>
-
-              <ListeningActivityBarChart data={summary.listeningActivity} />
-            </section>
-
-            {/* Row 1, Col 2: Most Active Hour */}
-            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] py-[14px] flex flex-col justify-between md:col-start-2 md:row-start-1">
-              <div className="mb-1">
-                <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
-                  Most Active Hour
-                </h2>
-              </div>
-
-              <MostActiveHourCircularChart data={summary.activeHours} />
-
-              <div className="border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] pt-2 flex items-center justify-between font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums">
-                <span>Active days: {summary.totals.listeningDays}</span>
-                <span>Unique tracks: {summary.totals.uniqueTracks}</span>
-              </div>
-            </section>
-
-            {/* Row 2, Col 1: 4 Top Cards (2x2 Grid) */}
-            <section
-              aria-label="Top Entities in Scope"
-              className="grid grid-cols-1 sm:grid-cols-2 sm:grid-rows-2 gap-[10px] md:col-start-1 md:row-start-2"
-            >
-              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <EntityCardCoverArt
-                  url={summary.topArtist?.coverArtUrl}
-                  fallbacks={summary.topArtist?.coverArtFallbacks}
-                />
-                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
-                  Top Artist
-                </div>
-                {summary.topArtist ? (
-                  <div className="relative z-10 mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topArtist.name}>
-                      {summary.topArtist.name}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
-                      {summary.topArtist.count} scrobbles · {summary.topArtist.share}% share · {summary.topArtist.uniqueTracks} tracks
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Zero scrobbles in selected range</div>
-                )}
-              </div>
-
-              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <EntityCardCoverArt
-                  url={summary.topTrack?.coverArtUrl}
-                  fallbacks={summary.topTrack?.coverArtFallbacks}
-                />
-                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
-                  Top Track
-                </div>
-                {summary.topTrack ? (
-                  <div className="relative z-10 mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topTrack.name}>
-                      {summary.topTrack.name}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
-                      {summary.topTrack.artistName} · {summary.topTrack.count} scrobbles · {summary.topTrack.share}% share
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Zero scrobbles in selected range</div>
-                )}
-              </div>
-
-              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <EntityCardCoverArt
-                  url={summary.topAlbum?.coverArtUrl}
-                  fallbacks={summary.topAlbum?.coverArtFallbacks}
-                />
-                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
-                  Top Album
-                </div>
-                {summary.topAlbum ? (
-                  <div className="relative z-10 mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topAlbum.name}>
-                      {summary.topAlbum.name}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
-                      {summary.topAlbum.artistName} · {summary.topAlbum.count} scrobbles · {summary.topAlbum.share}% share
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Unavailable / no album metadata in range</div>
-                )}
-              </div>
-
-              <div className="relative overflow-hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[14px] py-[10px] flex flex-col justify-between min-w-0">
-                <EntityCardCoverArt
-                  url={summary.topGenre?.coverArtUrl}
-                  fallbacks={summary.topGenre?.coverArtFallbacks}
-                />
-                <div className="relative z-10 font-mono text-[0.62rem] font-semibold tracking-[0.08em] uppercase text-[#5C5C58] dark:text-[#A1A19A]">
-                  Top Genre
-                </div>
-                {summary.topGenre ? (
-                  <div className="relative z-10 mt-1">
-                    <div className="font-display text-[1.02rem] font-bold text-[#111111] dark:text-[#E1DCC9] truncate" title={summary.topGenre.name}>
-                      {summary.topGenre.name}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[0.65rem] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums truncate">
-                      {summary.topGenre.count} scrobbles · {summary.topGenre.share}% share · {summary.topGenre.uniqueArtists} artists
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative z-10 mt-1 text-xs text-[#5C5C58] dark:text-[#A1A19A]">Unavailable / enrich metadata in Settings</div>
-                )}
-              </div>
-            </section>
-
-            {/* Row 2, Col 2: Data Status */}
-            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] py-[14px] flex flex-col justify-between md:col-start-2 md:row-start-2">
               <div>
-                <div className="mb-1">
-                  <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
-                    Data Status
-                  </h2>
-                </div>
+                {scopeLabel} · {timeZone}
+              </div>
+            </div>
+          ) : null
+        }
+      />
 
-                <dl className="w-full text-[0.73rem]">
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Raw Scrobbles (Immutable)</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.rawCount}</dd>
+      <TimeSpine className="mt-5 md:mt-6" />
+
+      {/* Loading skeleton */}
+      {loading && !summary && (
+        <div className="mt-8 md:mt-10 space-y-8" aria-busy="true" aria-label="Loading listening overview">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="lg:col-span-3 space-y-4" aria-hidden="true">
+              <div className="h-4 w-24 bg-surface-sunken animate-pulse" />
+              <div className="h-14 w-40 bg-surface-sunken animate-pulse" />
+              <div className="h-3 w-28 bg-surface-sunken animate-pulse" />
+            </div>
+            <div className="lg:col-span-9 h-[240px] bg-surface-sunken animate-pulse" aria-hidden="true" />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 border-t border-l border-border" aria-hidden="true">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="h-[176px] bg-surface border-r border-b border-border p-5">
+                <div className="h-3 w-20 bg-surface-sunken animate-pulse" />
+                <div className="mt-6 h-16 w-16 bg-surface-sunken animate-pulse" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Empty state */}
+      {!loading && isEmpty && (
+        <Reveal className="mt-8 md:mt-10 border border-border bg-surface p-6 md:p-10">
+          <div className="max-w-xl">
+            <div className="font-mono text-[11px] text-accent">00 / No data</div>
+            <h2 className="mt-3 font-display text-[30px] leading-[34px] md:text-[40px] md:leading-[42px] font-bold tracking-[-0.03em] text-ink">
+              The archive is empty.
+            </h2>
+            <p className="mt-3 text-[14px] leading-[21px] text-ink-muted">
+              Connect ListenBrainz in Settings, import a file, or load the 30-day sample. Nothing is guessed;
+              modules stay blank until there are plays to count.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <Button variant="primary" onClick={() => onNavigate('settings', '/settings')}>
+                Open Settings
+              </Button>
+              <Button variant="secondary" loading={loadingSample} onClick={handleLoadSample}>
+                {loadingSample ? 'Loading sample…' : 'Load 30-day sample'}
+              </Button>
+            </div>
+          </div>
+        </Reveal>
+      )}
+
+      {summary && !isEmpty && (
+        <>
+          {/* 01 — Listening activity: big figure + full chart */}
+          <Reveal className="mt-8 md:mt-10" as="section">
+            <SectionMark
+              index="01"
+              title="Listening activity"
+              meta={`${summary.listeningActivity.length.toLocaleString()} days in range`}
+            />
+            <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
+              <div className="lg:col-span-3 flex flex-col justify-between gap-6 lg:border-r lg:border-border lg:pr-8">
+                <div>
+                  <div className="font-display font-bold text-[64px] leading-[58px] md:text-[76px] md:leading-[68px] tracking-[-0.045em] text-ink tabular-nums">
+                    <CountUp value={summary.totals.scrobbles} />
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Normalized Records</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.normalizedCount}</dd>
+                  <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-[11px] leading-[16px] text-ink-muted tabular-nums">
+                    <span>plays</span>
+                    <span className="text-border-strong" aria-hidden="true">
+                      /
+                    </span>
+                    <span>{computeAvgPerDay(summary).toLocaleString()} plays per day</span>
                   </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Zero Days in Scope</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.zeroDaysInScope}</dd>
-                  </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Missing Days (Pre-History)</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.missingDaysInScope}</dd>
-                  </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Metadata Available</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.metadataAvailableCount}</dd>
-                  </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Metadata Pending</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.metadataPendingCount}</dd>
-                  </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Metadata Unavailable</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">{summary.dataStatus.metadataUnavailableCount}</dd>
-                  </div>
-                  <div className="flex items-center justify-between py-[3px] border-b border-[#ECEBE4] dark:border-[#2A2A27]">
-                    <dt className="text-[#5C5C58] dark:text-[#A1A19A]">Unprocessed / Error</dt>
-                    <dd className="font-mono font-semibold text-[#111111] dark:text-[#E1DCC9] tabular-nums">
-                      {summary.dataStatus.unprocessedCount} / {summary.dataStatus.errorCount + summary.dataStatus.metadataErrorCount}
-                    </dd>
-                  </div>
+                </div>
+                <p className="text-[12px] leading-[17px] text-ink-muted">
+                  <span className="font-mono text-[11px] text-ink">Fig. 01</span> — Plays per day across{' '}
+                  {summary.listeningActivity.length.toLocaleString()} days in range. Zero days are solid ticks;
+                  days before your first scrobble are dashed.
+                </p>
+              </div>
+              <div className="lg:col-span-9 min-w-0">
+                <ListeningActivityBarChart data={summary.listeningActivity} />
+              </div>
+            </div>
+          </Reveal>
+
+          {/* 02 — Most played: record index */}
+          <Reveal className="mt-10 md:mt-14" as="section">
+            <SectionMark
+              index="02"
+              title="Most played"
+              meta={`ranked in ${scopeLabel.toLowerCase()}`}
+              action={
+                <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                  {summary.totals.uniqueTracks.toLocaleString()} unique tracks
+                </span>
+              }
+            />
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 border-t border-l border-border">
+              {records.map((record) => (
+                <RecordEntry key={record.rank} {...record} />
+              ))}
+            </div>
+          </Reveal>
+
+          {/* 03 — Rhythm and 04 — Archive health */}
+          <div className="mt-10 md:mt-14 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:gap-8">
+            <Reveal className="lg:col-span-5 min-w-0" as="section" delay={40}>
+              <SectionMark index="03" title="Rhythm" meta="by hour of day" />
+              <div className="mt-5 flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-6">
+                <MostActiveHourCircularChart data={summary.activeHours} />
+                <dl className="flex-1 w-full grid grid-cols-2 xl:grid-cols-1 gap-x-6 gap-y-5">
+                  <StatBig label="Active days" value={summary.totals.listeningDays} />
+                  <StatBig label="Unique tracks" value={summary.totals.uniqueTracks} />
                 </dl>
               </div>
+            </Reveal>
 
-              <div className="border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] mt-1.5 pt-1.5 font-mono text-[9.5px] text-[#5C5C58] dark:text-[#A1A19A] flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  Last sync:{' '}
-                  {summary.dataStatus.lastSyncAt
-                    ? formatLocalDateTime(summary.dataStatus.lastSyncAt)
-                    : 'Not synced yet'}
-                </span>
-                <span>
-                  Sources:{' '}
-                  {summary.dataStatus.sources.length > 0
-                    ? summary.dataStatus.sources.map((s) => `${s.sourceId} (${s.count})`).join(' · ')
-                    : 'None'}
-                </span>
-              </div>
-            </section>
-
-            {/* Row 3, Span 2: Full Width Recent Listening (Full History, Paginated & Sortable) */}
-            <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#DDDCD5] dark:border-[#333330] px-[18px] pt-[12px] pb-[10px] flex flex-col md:col-span-2 md:row-start-3">
-              <div className="flex items-center justify-between gap-3 mb-2">
-                <h2 className="font-display text-[0.95rem] font-extrabold tracking-[-0.02em] text-[#111111] dark:text-[#E1DCC9]">
-                  Recent Listening
-                </h2>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">Scrobbles:</span>
-                  <div
-                    role="group"
-                    aria-label="Scrobbles per page"
-                    className="inline-flex items-center bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] p-[2px] gap-[2px]"
+            <Reveal className="lg:col-span-7 min-w-0 lg:border-l lg:border-border lg:pl-8" as="section" delay={80}>
+              <SectionMark
+                index="04"
+                title="Archive health"
+                action={
+                  <button
+                    type="button"
+                    aria-expanded={healthOpen}
+                    onClick={() => setHealthOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 h-11 md:h-9 px-2 rounded-[2px] text-[12px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
                   >
-                    {PAGE_SIZE_OPTIONS.map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        onClick={() => handlePageSizeChange(size)}
-                        className={`px-2 py-[2px] font-mono text-[10px] cursor-pointer transition-colors whitespace-nowrap ${
-                          scrobblePageSize === size
-                            ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] font-bold'
-                            : 'border border-transparent text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9]'
-                        }`}
+                    {healthOpen ? 'Hide details' : 'Details'}
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform duration-200 ${healthOpen ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                }
+              />
+              <p className="mt-4 text-[14px] leading-[22px] text-ink tabular-nums">
+                Raw <strong className="font-semibold">{summary.dataStatus.rawCount.toLocaleString()}</strong>
+                <span className="text-ink-muted"> · </span>
+                Normalized <strong className="font-semibold">{summary.dataStatus.normalizedCount.toLocaleString()}</strong>
+                <span className="text-ink-muted"> · </span>
+                Metadata{' '}
+                <strong className="font-semibold">
+                  {summary.dataStatus.metadataAvailableCount.toLocaleString()} /{' '}
+                  {summary.dataStatus.metadataPendingCount.toLocaleString()} /{' '}
+                  {summary.dataStatus.metadataUnavailableCount.toLocaleString()}
+                </strong>
+                <span className="text-ink-muted"> · </span>
+                <span className={metadataErrors > 0 ? 'text-danger font-semibold' : ''}>
+                  {metadataErrors.toLocaleString()} {metadataErrors === 1 ? 'error' : 'errors'}
+                </span>
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {summary.dataStatus.lastSyncAt ? (
+                  <StatusBadge
+                    tone={
+                      summary.dataStatus.lastSyncStatus === 'failed'
+                        ? 'danger'
+                        : summary.dataStatus.lastSyncStatus === 'running'
+                        ? 'warning'
+                        : 'success'
+                    }
+                    label={`Last sync: ${formatShortDateTime(summary.dataStatus.lastSyncAt)}`}
+                  />
+                ) : (
+                  <StatusBadge tone="neutral" label="Not synced yet. Sync to fetch your latest plays." />
+                )}
+              </div>
+
+              <div className="nc-collapse" data-open={healthOpen ? 'true' : 'false'}>
+                <div>
+                  <dl className="mt-5 border-t border-border text-[13px] leading-[18px]">
+                    {[
+                      ['Raw scrobbles (source of truth)', summary.dataStatus.rawCount.toLocaleString()],
+                      ['Normalized records', summary.dataStatus.normalizedCount.toLocaleString()],
+                      ['Days with no plays', summary.dataStatus.zeroDaysInScope.toLocaleString()],
+                      ['Days before your first scrobble', summary.dataStatus.missingDaysInScope.toLocaleString()],
+                      ['Metadata available', summary.dataStatus.metadataAvailableCount.toLocaleString()],
+                      ['Metadata pending', summary.dataStatus.metadataPendingCount.toLocaleString()],
+                      ['Metadata unavailable', summary.dataStatus.metadataUnavailableCount.toLocaleString()],
+                      ['Metadata errors', summary.dataStatus.metadataErrorCount.toLocaleString()],
+                      ['Not processed', summary.dataStatus.unprocessedCount.toLocaleString()],
+                      ['Errors', summary.dataStatus.errorCount.toLocaleString()],
+                    ].map(([term, value]) => (
+                      <div
+                        key={term}
+                        className="flex items-center justify-between gap-3 py-2 border-b border-border"
                       >
-                        {size}
-                      </button>
+                        <dt className="text-ink-muted">{term}</dt>
+                        <dd className="font-mono text-ink tabular-nums">{value}</dd>
+                      </div>
                     ))}
-                  </div>
+                  </dl>
+                  <p className="mt-3 text-[12px] leading-[17px] text-ink-muted">
+                    Sources:{' '}
+                    {summary.dataStatus.sources.length > 0
+                      ? summary.dataStatus.sources.map((s) => `${s.sourceId} (${s.count.toLocaleString()})`).join(' · ')
+                      : 'None'}
+                  </p>
                 </div>
               </div>
+            </Reveal>
+          </div>
 
+          {/* 05 — Recent listening ledger */}
+          <Reveal className="mt-10 md:mt-14" as="section">
+            <SectionMark
+              index="05"
+              title="Recent listening"
+              meta={scrobbleResult ? `${scrobbleResult.total.toLocaleString()} plays` : undefined}
+              action={
+                <div className="flex items-center gap-2">
+                  <span className="hidden sm:inline font-mono text-[11px] text-ink-muted whitespace-nowrap">
+                    Rows
+                  </span>
+                  <Segmented
+                    ariaLabel="Rows per page"
+                    value={String(scrobblePageSize)}
+                    onChange={handlePageSizeChange}
+                    options={PAGE_SIZE_OPTIONS}
+                  />
+                </div>
+              }
+            />
+
+            <div className="mt-4">
               {scrobbleResult && scrobbleResult.total === 0 ? (
-                <div className="py-4 text-xs text-[#5C5C58] dark:text-[#A1A19A]">
-                  No scrobbles recorded yet. Run a sync or import listening data in Settings.
+                <div className="py-6 text-[13px] text-ink-muted">
+                  No plays recorded yet. Sync or import listening data in Settings.
                 </div>
               ) : (
                 <>
-                  <div className="w-full overflow-x-auto">
-                    <table className="w-full border-collapse text-[0.74rem] text-left">
-                      <thead className="sticky top-0 z-10">
-                        <tr className="bg-[#F5F4EF] dark:bg-[#181816] border-b-[1.5px] border-[#DDDCD5] dark:border-[#333330] font-mono text-[9.5px] font-semibold text-[#5C5C58] dark:text-[#A1A19A]">
+                  <div className="nc-table-scroll w-full" tabIndex={0} aria-label="Recent listening table">
+                    <table className="w-full border-collapse text-left text-[13px] leading-[18px]">
+                      <thead>
+                        <tr className="bg-surface-muted border-y border-border-strong text-[12px] font-medium text-ink-muted">
+                          <th className="hidden sm:table-cell w-10 p-0">
+                            <span className="sr-only">Row number</span>
+                          </th>
                           {(
                             [
-                              { id: 'timestamp', label: 'Timestamp', className: 'w-[165px]', align: 'left' },
-                              { id: 'track', label: 'Track', className: '', align: 'left' },
-                              { id: 'artist', label: 'Artist', className: '', align: 'left' },
-                              { id: 'album', label: 'Album', className: '', align: 'left' },
-                              { id: 'metadata', label: 'Metadata', className: 'w-[110px]', align: 'right' },
+                              { id: 'timestamp', label: 'Timestamp', align: 'left' },
+                              { id: 'track', label: 'Track', align: 'left' },
+                              { id: 'artist', label: 'Artist', align: 'left', hideMobile: true },
+                              { id: 'album', label: 'Album', align: 'left', hideMobile: true },
+                              { id: 'metadata', label: 'Metadata', align: 'left', hideMobile: true },
                             ] as const
                           ).map((col) => {
                             const active = sortBy === col.id;
                             return (
                               <th
                                 key={col.id}
-                                className={`py-[5px] px-2 ${col.className} ${col.align === 'right' ? 'text-right' : 'text-left'}`}
+                                className={`p-0 ${'hideMobile' in col && col.hideMobile ? 'hidden md:table-cell' : ''}`}
                                 aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
                               >
                                 <button
                                   type="button"
                                   onClick={() => handleSort(col.id)}
-                                  className={`inline-flex items-center gap-1 cursor-pointer select-none transition-colors hover:text-[#111111] dark:hover:text-[#E1DCC9] ${
-                                    col.align === 'right' ? 'flex-row-reverse ml-auto' : ''
-                                  } ${active ? 'text-[#111111] dark:text-[#E1DCC9] font-bold' : 'text-[#5C5C58] dark:text-[#A1A19A]'}`}
+                                  className={`inline-flex items-center gap-1 h-11 md:h-10 px-2 text-left text-[12px] cursor-pointer select-none whitespace-nowrap ${
+                                    active ? 'text-ink font-semibold' : 'text-ink-muted hover:text-ink'
+                                  }`}
                                 >
                                   <span>{col.label}</span>
                                   {active ? (
                                     sortDir === 'asc' ? (
-                                      <ArrowUp className="w-2.5 h-2.5 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+                                      <ArrowUp className="w-3 h-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
                                     ) : (
-                                      <ArrowDown className="w-2.5 h-2.5 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+                                      <ArrowDown className="w-3 h-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
                                     )
                                   ) : (
-                                    <ArrowUpDown className="w-2.5 h-2.5 opacity-45 shrink-0" aria-hidden="true" />
+                                    <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" aria-hidden="true" />
                                   )}
                                 </button>
                               </th>
                             );
                           })}
+                          <th className="md:hidden w-[56px] p-0">
+                            <span className="sr-only">Row details</span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className={scrobblesLoading ? 'opacity-60 transition-opacity' : ''}>
-                        {(scrobbleResult?.items ?? summary.recentListening).map((row) => (
-                          <tr
-                            key={row.id}
-                            className="border-b border-[#ECEBE4] dark:border-[#2A2A27] hover:bg-[#FFE8A3]/35 dark:hover:bg-[#3D3519]/45 transition-colors"
-                          >
-                            <td
-                              className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] dark:text-[#A1A19A] whitespace-nowrap tabular-nums"
-                              title={formatListenBrainzTooltip(row.listenedAtUtc, row.originalTimestamp)}
-                            >
-                              {formatListenBrainzTimestamp(row.listenedAtUtc)}
-                            </td>
-                            <td className="py-[4px] px-2 font-semibold text-[#111111] dark:text-[#E1DCC9] max-w-[260px]">
-                              <div className="flex items-center gap-2">
-                                {row.coverArtUrl ? (
-                                  <img
-                                    src={row.coverArtUrl}
-                                    alt=""
-                                    className="w-5 h-5 object-cover border border-[#DDDCD5] dark:border-[#333330] shrink-0"
-                                  />
-                                ) : (
-                                  <span className="w-5 h-5 bg-[#ECEBE4] dark:bg-[#2A2A27] border border-[#DDDCD5] dark:border-[#333330] flex items-center justify-center shrink-0 text-[9px] text-[#5C5C58] dark:text-[#A1A19A]" aria-hidden="true">♫</span>
-                                )}
-                                <span className="truncate" title={row.trackName}>{row.trackName}</span>
-                              </div>
-                            </td>
-                            <td className="py-[4px] px-2 text-[#111111] dark:text-[#E1DCC9] max-w-[200px] truncate">
-                              {row.artistName}
-                            </td>
-                            <td className="py-[4px] px-2 font-mono text-[0.68rem] text-[#5C5C58] dark:text-[#A1A19A] max-w-[260px] truncate">
-                              {row.albumName || 'Unavailable'}
-                            </td>
-                            <td
-                              className={`py-[4px] px-2 font-mono text-[0.68rem] text-right whitespace-nowrap ${
-                                row.metadataStatus === 'Error'
-                                  ? 'text-[#DC2626] dark:text-[#F87171]'
-                                  : 'text-[#5C5C58] dark:text-[#A1A19A]'
-                              }`}
-                            >
-                              {row.metadataStatus}
-                            </td>
-                          </tr>
-                        ))}
+                        {(scrobbleResult?.items ?? summary.recentListening).map((row, rowIdx) => {
+                          const isExpanded = expandedRow === row.id;
+                          return (
+                            <React.Fragment key={row.id}>
+                              <tr className="group border-b border-border hover:bg-surface-muted">
+                                <td className="hidden sm:table-cell py-2 px-2 font-mono text-[11px] text-ink-muted tabular-nums align-top">
+                                  {String((scrobbleResult ? (scrobbleResult.page - 1) * scrobbleResult.pageSize : 0) + rowIdx + 1).padStart(2, '0')}
+                                </td>
+                                <td
+                                  className="py-2 px-2 font-mono text-[12px] text-ink-muted whitespace-nowrap tabular-nums align-top"
+                                  title={formatListenBrainzTooltip(row.listenedAtUtc, row.originalTimestamp)}
+                                >
+                                  {formatScrobbleTime(row.listenedAtUtc)}
+                                </td>
+                                <td className="py-2 px-2 w-full max-w-0 sm:max-w-[220px]">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {row.coverArtUrl ? (
+                                      <img
+                                        src={row.coverArtUrl}
+                                        alt=""
+                                        loading="lazy"
+                                        className="w-7 h-7 object-cover border border-border shrink-0"
+                                      />
+                                    ) : (
+                                      <span
+                                        className="w-7 h-7 bg-surface-muted border border-border flex items-center justify-center shrink-0"
+                                        aria-hidden="true"
+                                      >
+                                        <Disc3 className="w-3.5 h-3.5 text-ink-muted" />
+                                      </span>
+                                    )}
+                                    <span className="font-medium text-ink truncate" title={row.trackName}>
+                                      {row.trackName}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="hidden sm:table-cell py-2 px-2 text-ink max-w-[180px] truncate" title={row.artistName}>
+                                  {row.artistName}
+                                </td>
+                                <td className="hidden md:table-cell py-2 px-2 text-ink-muted max-w-[220px] truncate" title={row.albumName || undefined}>
+                                  {row.albumName || 'Unavailable'}
+                                </td>
+                                <td className="hidden md:table-cell py-2 px-2 whitespace-nowrap">
+                                  {row.metadataStatus === 'Error' ? (
+                                    <span className="inline-flex items-center gap-1 text-[12px] font-medium text-danger">
+                                      <AlertCircle className="w-3 h-3" aria-hidden="true" />
+                                      Error
+                                    </span>
+                                  ) : (
+                                    <StatusBadge
+                                      tone={
+                                        row.metadataStatus === 'Available'
+                                          ? 'success'
+                                          : row.metadataStatus === 'Pending'
+                                          ? 'warning'
+                                          : 'neutral'
+                                      }
+                                      label={row.metadataStatus}
+                                    />
+                                  )}
+                                </td>
+                                <td className="md:hidden py-1 px-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedRow(isExpanded ? null : row.id)}
+                                    aria-expanded={isExpanded}
+                                    aria-label={`${isExpanded ? 'Hide' : 'Show'} details for ${row.trackName}`}
+                                    className="inline-flex items-center justify-center w-11 h-11 rounded-[2px] text-ink-muted hover:text-ink hover:bg-surface cursor-pointer"
+                                  >
+                                    <ChevronDown
+                                      className={`w-4 h-4 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                </td>
+                              </tr>
+                              {isExpanded && (
+                                <tr className="md:hidden border-b border-border bg-surface-muted">
+                                  <td colSpan={3} className="px-3 py-3">
+                                    <dl className="space-y-2 text-[12px] leading-[16px]">
+                                      <div className="flex gap-2">
+                                        <dt className="text-ink-muted w-[72px] shrink-0">Artist</dt>
+                                        <dd className="text-ink break-words">{row.artistName}</dd>
+                                      </div>
+                                      <div className="flex gap-2">
+                                        <dt className="text-ink-muted w-[72px] shrink-0">Album</dt>
+                                        <dd className="text-ink break-words">{row.albumName || 'Unavailable'}</dd>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <dt className="text-ink-muted w-[72px] shrink-0">Metadata</dt>
+                                        <dd>
+                                          <StatusBadge
+                                            tone={
+                                              row.metadataStatus === 'Error'
+                                                ? 'danger'
+                                                : row.metadataStatus === 'Available'
+                                                ? 'success'
+                                                : row.metadataStatus === 'Pending'
+                                                ? 'warning'
+                                                : 'neutral'
+                                            }
+                                            label={row.metadataStatus}
+                                          />
+                                        </dd>
+                                      </div>
+                                    </dl>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
-                  {/* Bottom-Center Pagination Block */}
                   {scrobbleResult && scrobbleResult.total > 0 && (
-                    <div className="border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] pt-[6px] mt-[4px] flex items-center justify-center shrink-0">
+                    <div className="mt-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                      <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                        Showing {(scrobbleResult.page - 1) * scrobbleResult.pageSize + 1}–
+                        {Math.min(scrobbleResult.page * scrobbleResult.pageSize, scrobbleResult.total).toLocaleString()} of{' '}
+                        {scrobbleResult.total.toLocaleString()}
+                      </span>
+
                       <nav
                         aria-label="Recent listening pagination"
-                        className="inline-flex flex-wrap items-center justify-center gap-1 font-mono text-[10px]"
+                        className="inline-flex flex-wrap items-center justify-center gap-1"
                       >
                         <button
                           type="button"
                           onClick={() => setScrobblePage((p) => Math.max(1, p - 1))}
                           disabled={scrobbleResult.page <= 1}
                           aria-label="Previous page"
-                          className="inline-flex items-center justify-center w-6 h-6 border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="inline-flex items-center justify-center w-11 h-11 md:w-9 md:h-9 border border-border-strong rounded-[2px] bg-surface text-ink hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          <ChevronLeft className="w-3 h-3" aria-hidden="true" />
+                          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                         </button>
 
                         {buildPageNumbers(scrobbleResult.page, scrobbleResult.totalPages).map((entry, idx) =>
                           entry === 'ellipsis' ? (
-                            <span key={`e-${idx}`} className="px-1.5 text-[#5C5C58] dark:text-[#A1A19A] select-none">
+                            <span
+                              key={`e-${idx}`}
+                              className="inline-flex items-center justify-center h-11 md:h-9 px-1 text-[12px] text-ink-muted select-none"
+                            >
                               …
                             </span>
                           ) : (
@@ -761,10 +805,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               type="button"
                               onClick={() => setScrobblePage(entry)}
                               aria-current={scrobbleResult.page === entry ? 'page' : undefined}
-                              className={`min-w-6 h-6 px-1.5 border tabular-nums cursor-pointer transition-colors ${
+                              className={`inline-flex items-center justify-center min-w-11 h-11 md:min-w-9 md:h-9 px-2 border rounded-[2px] text-[12px] font-mono tabular-nums cursor-pointer ${
                                 scrobbleResult.page === entry
-                                  ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] font-bold'
-                                  : 'bg-[#FFFFFF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623]'
+                                  ? 'bg-accent-soft border-accent text-ink font-semibold'
+                                  : 'bg-surface border-border-strong text-ink-muted hover:text-ink hover:bg-surface-muted'
                               }`}
                             >
                               {entry}
@@ -777,39 +821,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           onClick={() => setScrobblePage((p) => Math.min(scrobbleResult.totalPages, p + 1))}
                           disabled={scrobbleResult.page >= scrobbleResult.totalPages}
                           aria-label="Next page"
-                          className="inline-flex items-center justify-center w-6 h-6 border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="inline-flex items-center justify-center w-11 h-11 md:w-9 md:h-9 border border-border-strong rounded-[2px] bg-surface text-ink hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          <ChevronRight className="w-3 h-3" aria-hidden="true" />
+                          <ChevronRight className="w-4 h-4" aria-hidden="true" />
                         </button>
-
-                        <span className="ml-2 text-[#5C5C58] dark:text-[#A1A19A] tabular-nums whitespace-nowrap">
-                          {(scrobbleResult.page - 1) * scrobbleResult.pageSize + 1}–
-                          {Math.min(scrobbleResult.page * scrobbleResult.pageSize, scrobbleResult.total)} /{' '}
-                          {scrobbleResult.total.toLocaleString()}
-                        </span>
                       </nav>
+
+                      <span className="font-mono text-[11px] text-ink-muted tabular-nums text-center md:text-right">
+                        Page {scrobbleResult.page} / {scrobbleResult.totalPages}
+                      </span>
                     </div>
                   )}
                 </>
               )}
-            </section>
-          </main>
-        )}
-      </div>
+            </div>
+          </Reveal>
 
-      {/* Bottom Status Strip matching Variation 9 geometry with factual archive metrics */}
-      <footer className="h-[32px] border-t-[1.5px] border-[#DDDCD5] dark:border-[#333330] -mx-4 md:-mx-8 px-4 md:px-8 bg-[#FFFFFF] dark:bg-[#1A1A18] flex items-center justify-between font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] tabular-nums shrink-0">
-        <span className="truncate">
-          {summary
-            ? `NEECAP MUSIC ARCHIVE · ${summary.dataStatus.sources.map((s) => s.sourceId.toUpperCase()).join(', ') || 'NO SOURCE'} · ${summary.dataStatus.metadataAvailableCount} METADATA AVAILABLE`
-            : 'NEECAP MUSIC ARCHIVE'}
-        </span>
-        <span className="whitespace-nowrap shrink-0">
-          {summary
-            ? `TIMEZONE: ${getBrowserTimeZone().toUpperCase()} · TOTAL ${summary.dataStatus.normalizedCount} ENTRIES`
-            : `TIMEZONE: ${getBrowserTimeZone().toUpperCase()}`}
-        </span>
-      </footer>
-    </div>
+          <p className="sr-only" aria-live="polite">
+            Showing {scopeLabel.toLowerCase()} data for {formatScopeDate(summary.timeScope.startDate)} to{' '}
+            {formatScopeDate(summary.timeScope.endDate)}.
+          </p>
+        </>
+      )}
+    </main>
   );
 };

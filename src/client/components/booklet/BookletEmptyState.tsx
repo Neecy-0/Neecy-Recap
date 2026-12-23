@@ -1,8 +1,8 @@
 import React from 'react';
-import { BookOpen, Database } from 'lucide-react';
+import { BookOpen, Settings } from 'lucide-react';
 import type { BookletReportType } from '../../../shared/types.ts';
 import type { AppRoute } from '../TopBar.tsx';
-import { getEditionPalette } from './editorialTheme.ts';
+import { Button } from '../ui/Button.tsx';
 
 interface BookletStandbyProps {
   reportType: BookletReportType;
@@ -12,6 +12,13 @@ interface BookletStandbyProps {
   onNavigate: (route: AppRoute, path?: string) => void;
 }
 
+const PAGE_INDEX = [
+  ['01', 'Editorial cover'],
+  ['02', 'Listening journey'],
+  ['03', 'Artists and albums'],
+  ['04', 'Musical landscape'],
+];
+
 export const BookletStandby: React.FC<BookletStandbyProps> = ({
   reportType,
   selectedLabel,
@@ -19,72 +26,71 @@ export const BookletStandby: React.FC<BookletStandbyProps> = ({
   onGenerate,
   onNavigate,
 }) => {
-  const palette = getEditionPalette(reportType);
-
   return (
-    <div className="bg-[#FBF9F4] dark:bg-[#181714] border border-[#DDD7C9] dark:border-[#2E2C27] p-7 sm:p-12">
-      <div className="max-w-2xl space-y-5">
-        <div
-          className="font-sans text-[11px] uppercase tracking-[0.14em] font-medium"
-          style={{ color: palette.accentLight }}
-        >
-          <span className="dark:hidden">Edition Standby · On-Demand Publication</span>
-          <span className="hidden dark:inline" style={{ color: palette.accentDark }}>
-            Edition Standby · On-Demand Publication
-          </span>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-start">
+      <div className="lg:col-span-7 bg-paper border border-paper-border p-6 md:p-10">
+        <div className="font-mono text-[11px] leading-[14px] text-ink-muted">
+          Edition standby · Compiled on request
         </div>
 
-        <h2 className="font-serif font-medium text-3xl sm:text-4xl leading-[1.08] tracking-[-0.02em] text-[#171614] dark:text-[#EBE7DC]">
+        <h2 className="mt-4 font-serif font-medium text-[28px] leading-[32px] md:text-[40px] md:leading-[44px] tracking-[-0.02em] text-ink">
           Select a period to compose your four-page edition.
         </h2>
 
-        <p className="font-sans text-sm text-[#6B6860] dark:text-[#9E9A8F] leading-relaxed">
-          Booklets are compiled explicitly on request rather than generated automatically. Currently staged for{' '}
-          <span className="font-semibold text-[#171614] dark:text-[#EBE7DC]">
+        <p className="mt-4 text-[14px] leading-[22px] text-ink-muted max-w-[56ch]">
+          Booklets are compiled only when you ask. Staged for{' '}
+          <span className="font-semibold text-ink">
             {reportType.charAt(0).toUpperCase() + reportType.slice(1)} · {selectedLabel}
           </span>{' '}
           in Asia/Makassar (WITA).
         </p>
 
         {totalNormalizedScrobbles === 0 ? (
-          <div className="pt-2 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => onNavigate('settings', '/settings')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#171614] dark:bg-[#EBE7DC] text-xs font-sans font-semibold text-[#FBF9F4] dark:text-[#171614] hover:opacity-90 transition-opacity cursor-pointer"
-            >
-              <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Sync Listening History in Settings</span>
-            </button>
-            <button
-              type="button"
-              onClick={onGenerate}
-              className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#D8D2C5] dark:border-[#36332D] text-xs font-sans font-medium text-[#171614] dark:text-[#EBE7DC] hover:bg-[#F4F0E6] dark:hover:bg-[#22201C] transition-colors cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Preview Empty-State Booklet</span>
-            </button>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <Button variant="primary" iconLeft={<Settings />} onClick={() => onNavigate('settings', '/settings')}>
+              Open Settings
+            </Button>
+            <Button variant="secondary" iconLeft={<BookOpen />} onClick={onGenerate}>
+              Preview empty booklet
+            </Button>
           </div>
         ) : (
-          <div className="pt-5 grid grid-cols-2 sm:grid-cols-4 gap-5 border-t border-[#E6E1D6] dark:border-[#2D2B26]">
-            <div>
-              <div className="font-serif italic text-sm text-[#6B6860] dark:text-[#9E9A8F]">01</div>
-              <div className="font-sans font-medium text-xs mt-0.5">Editorial Cover</div>
-            </div>
-            <div>
-              <div className="font-serif italic text-sm text-[#6B6860] dark:text-[#9E9A8F]">02</div>
-              <div className="font-sans font-medium text-xs mt-0.5">Listening Journey</div>
-            </div>
-            <div>
-              <div className="font-serif italic text-sm text-[#6B6860] dark:text-[#9E9A8F]">03</div>
-              <div className="font-sans font-medium text-xs mt-0.5">Artists & Albums</div>
-            </div>
-            <div>
-              <div className="font-serif italic text-sm text-[#6B6860] dark:text-[#9E9A8F]">04</div>
-              <div className="font-sans font-medium text-xs mt-0.5">Musical Landscape</div>
+          <ol className="mt-8 pt-5 grid grid-cols-2 sm:grid-cols-4 gap-5 border-t border-paper-rule">
+            {PAGE_INDEX.map(([num, label]) => (
+              <li key={num}>
+                <div className="font-mono text-[11px] leading-[14px] text-ink-muted tabular-nums">{num}</div>
+                <div className="mt-1.5 font-medium text-[13px] leading-[18px] text-ink">{label}</div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      {/* Empty cover proof, hidden on small screens */}
+      <div className="hidden lg:flex lg:col-span-5 justify-center pt-2">
+        <div
+          aria-hidden="true"
+          className="w-[250px] aspect-[9/16] bg-paper border border-paper-border shadow-[var(--shadow-record)] p-6 flex flex-col justify-between -rotate-[1.5deg]"
+        >
+          <div className="flex items-center justify-between font-mono text-[11px] text-ink-muted">
+            <span>NEECAP</span>
+            <span className="tabular-nums">04 · Standby</span>
+          </div>
+          <div>
+            <div className="font-serif italic text-[13px] leading-[18px] text-ink-muted">The Listening Edition</div>
+            <div className="mt-2 font-serif text-[26px] leading-[28px] text-ink tracking-[-0.02em]">
+              Your listening, told in stories.
             </div>
           </div>
-        )}
+          <div className="space-y-1.5">
+            {PAGE_INDEX.map(([num, label]) => (
+              <div key={num} className="flex items-baseline gap-2 border-t border-paper-rule pt-1.5">
+                <span className="font-mono text-[11px] text-ink-muted tabular-nums">{num}</span>
+                <span className="text-[11px] leading-[14px] text-ink">{label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );

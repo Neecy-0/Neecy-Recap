@@ -248,14 +248,14 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
       {sections.map((secTitle, idx) => {
         const isOpen = openSection === idx;
         return (
-          <div key={secTitle} className="border border-[#DDDCD5] dark:border-[#333330]">
+          <div key={secTitle} className="border border-border">
             <button
               type="button"
               onClick={() => onToggleSection(isOpen ? -1 : idx)}
               className={`w-full px-3 py-2 text-left font-mono text-[11px] font-semibold flex items-center justify-between cursor-pointer ${
                 isOpen
-                  ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3]'
-                  : 'bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9]'
+                  ? 'bg-accent-soft text-ink'
+                  : 'bg-surface-muted text-ink'
               }`}
             >
               <span>{secTitle}</span>
@@ -263,14 +263,14 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
             </button>
 
             {isOpen && (
-              <div className="p-3 space-y-2.5 bg-[#FFFFFF] dark:bg-[#1A1A18] text-[#111111] dark:text-[#E1DCC9]">
+              <div className="p-3 space-y-2.5 bg-surface text-ink">
                 {idx === 0 && (
                   <div className="space-y-2">
-                    <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Model</label>
+                    <label className="block text-[11px] text-ink-muted">Model</label>
                     <select
                       value={block.config.model}
                       onChange={(e) => onSwitchModel(e.target.value as VizModelId)}
-                      className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                      className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                     >
                       {VIZ_CATALOG.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -279,17 +279,17 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                       ))}
                     </select>
 
-                    <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] pt-1">
+                    <label className="block text-[11px] text-ink-muted pt-1">
                       Chart Title
                     </label>
                     <input
                       type="text"
                       value={block.config.encoding.title}
                       onChange={(e) => updateEncoding({ title: e.target.value })}
-                      className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                      className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                     />
 
-                    <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] pt-1">
+                    <label className="block text-[11px] text-ink-muted pt-1">
                       Refresh Mode
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -299,8 +299,8 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                         onClick={() => void handleToggleRefreshMode('live')}
                         className={`py-1.5 border cursor-pointer disabled:opacity-50 ${
                           cf.refreshMode === 'live'
-                            ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] font-semibold text-[#111111] dark:text-[#FFE8A3]'
-                            : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
+                            ? 'bg-accent-soft border-accent font-semibold text-ink'
+                            : 'bg-surface-muted border-border text-ink-muted'
                         }`}
                       >
                         Live Refresh
@@ -311,18 +311,18 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                         onClick={() => void handleToggleRefreshMode('snapshot')}
                         className={`py-1.5 border cursor-pointer disabled:opacity-50 ${
                           cf.refreshMode === 'snapshot'
-                            ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] font-semibold text-[#111111] dark:text-[#FFE8A3]'
-                            : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
+                            ? 'bg-accent-soft border-accent font-semibold text-ink'
+                            : 'bg-surface-muted border-border text-ink-muted'
                         }`}
                       >
                         {snapBusy ? 'Saving…' : 'Snapshot'}
                       </button>
                     </div>
                     {snapMsg && (
-                      <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">{snapMsg}</div>
+                      <div className="font-mono text-[11px] text-ink-muted">{snapMsg}</div>
                     )}
                     {cf.refreshMode === 'snapshot' && cf.savedAtUtc && (
-                      <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">
+                      <div className="font-mono text-[11px] text-ink-muted">
                         Saved {cf.savedAtUtc.slice(0, 16).replace('T', ' ')} UTC
                       </div>
                     )}
@@ -332,13 +332,13 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                 {idx === 1 && (
                   <div className="space-y-2.5">
                     <div>
-                      <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">
+                      <label className="block text-[11px] text-ink-muted mb-1">
                         Metric
                       </label>
                       <select
                         value={cf.metric}
                         onChange={(e) => updateCf({ metric: e.target.value as ContinuityFlowMetricId })}
-                        className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                        className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                       >
                         {CONTINUITY_METRIC_OPTIONS.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -349,7 +349,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                     </div>
 
                     <div>
-                      <div className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">
+                      <div className="text-[11px] text-ink-muted mb-1">
                         Active Dimensions
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -360,8 +360,8 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               key={dim.id}
                               className={`inline-flex items-center gap-1 px-2 py-1 border cursor-pointer text-[11px] ${
                                 checked
-                                  ? 'bg-[#FFE8A3]/70 dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3]'
-                                  : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
+                                  ? 'bg-accent-soft border-accent text-ink'
+                                  : 'bg-surface-muted border-border text-ink-muted'
                               }`}
                             >
                               <input
@@ -378,26 +378,26 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
 
                     <div className="grid grid-cols-2 gap-1.5">
                       <div>
-                        <div className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Layout</div>
+                        <div className="text-[11px] text-ink-muted mb-1">Layout</div>
                         <select
                           value={cf.layoutMode}
                           onChange={(e) =>
                             updateCf({ layoutMode: e.target.value as 'unified' | 'separate_lanes' })
                           }
-                          className="w-full px-1.5 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[11px]"
+                          className="w-full px-1.5 py-1.5 bg-surface-muted border border-border text-[11px]"
                         >
                           <option value="unified">Unified Flow</option>
                           <option value="separate_lanes">Separate Lanes</option>
                         </select>
                       </div>
                       <div>
-                        <div className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Ranking</div>
+                        <div className="text-[11px] text-ink-muted mb-1">Ranking</div>
                         <select
                           value={cf.rankingMode}
                           onChange={(e) =>
                             updateCf({ rankingMode: e.target.value as 'independent' | 'unified' })
                           }
-                          className="w-full px-1.5 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[11px]"
+                          className="w-full px-1.5 py-1.5 bg-surface-muted border border-border text-[11px]"
                         >
                           <option value="independent">Independent</option>
                           <option value="unified">Unified</option>
@@ -407,14 +407,14 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
 
                     {availablePairs.length > 0 && (
                       <div>
-                        <div className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">
+                        <div className="text-[11px] text-ink-muted mb-1">
                           Cross-Dimension Relations
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {availablePairs.map((pair) => (
                             <label
                               key={`${pair.src}->${pair.tgt}`}
-                              className="inline-flex items-center gap-1 px-2 py-1 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] cursor-pointer text-[10px] font-mono"
+                              className="inline-flex items-center gap-1 px-2 py-1 border border-border bg-surface-muted cursor-pointer text-[11px] font-mono"
                             >
                               <input
                                 type="checkbox"
@@ -453,10 +453,10 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                                 updateCf({ datePreset: 'custom' });
                               }
                             }}
-                            className={`px-2 py-1 font-mono text-[10px] border cursor-pointer ${
+                            className={`px-2 py-1 font-mono text-[11px] border cursor-pointer ${
                               cf.datePreset === p
-                                ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] font-semibold text-[#111111] dark:text-[#FFE8A3]'
-                                : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
+                                ? 'bg-accent-soft border-accent font-semibold text-ink'
+                                : 'bg-surface-muted border-border text-ink-muted'
                             }`}
                           >
                             {p.toUpperCase()}
@@ -467,24 +467,24 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
 
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">
+                        <label className="block text-[11px] text-ink-muted mb-0.5">
                           Anchor Date
                         </label>
                         <input
                           type="date"
                           value={cf.anchorDate}
                           onChange={(e) => updateCf({ anchorDate: e.target.value, datePreset: 'custom' })}
-                          className="w-full px-1.5 py-1 font-mono text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-full px-1.5 py-1 font-mono text-[11px] bg-surface-muted border border-border"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">
+                        <label className="block text-[11px] text-ink-muted mb-0.5">
                           Anchor Side
                         </label>
                         <select
                           value={cf.anchorSide}
                           onChange={(e) => updateCf({ anchorSide: e.target.value as 'end' | 'start' })}
-                          className="w-full px-1.5 py-1 text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-full px-1.5 py-1 text-[11px] bg-surface-muted border border-border"
                         >
                           <option value="end">End Date</option>
                           <option value="start">Start Date</option>
@@ -494,7 +494,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
 
                     <div className="grid grid-cols-3 gap-1.5">
                       <div>
-                        <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">
+                        <label className="block text-[11px] text-ink-muted mb-0.5">
                           Periods
                         </label>
                         <input
@@ -514,11 +514,11 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               datePreset: 'custom',
                             });
                           }}
-                          className="w-full px-1.5 py-1 font-mono text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-full px-1.5 py-1 font-mono text-[11px] bg-surface-muted border border-border"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">
+                        <label className="block text-[11px] text-ink-muted mb-0.5">
                           Days/Per
                         </label>
                         <input
@@ -533,11 +533,11 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               datePreset: 'custom',
                             })
                           }
-                          className="w-full px-1.5 py-1 font-mono text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] disabled:opacity-50"
+                          className="w-full px-1.5 py-1 font-mono text-[11px] bg-surface-muted border border-border disabled:opacity-50"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">
+                        <label className="block text-[11px] text-ink-muted mb-0.5">
                           Mode
                         </label>
                         <select
@@ -555,7 +555,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                                   : cf.customDurations,
                             });
                           }}
-                          className="w-full px-1 py-1 text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-full px-1 py-1 text-[11px] bg-surface-muted border border-border"
                         >
                           <option value="equal">Equal</option>
                           <option value="custom">Custom</option>
@@ -566,8 +566,8 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                     {cf.periodMode === 'custom' && (
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {Array.from({ length: cf.periodCount }).map((_, pIdx) => (
-                          <label key={pIdx} className="inline-flex items-center gap-0.5 font-mono text-[10px]">
-                            <span className="text-[#5C5C58] dark:text-[#A1A19A]">P{pIdx + 1}</span>
+                          <label key={pIdx} className="inline-flex items-center gap-0.5 font-mono text-[11px]">
+                            <span className="text-ink-muted">P{pIdx + 1}</span>
                             <input
                               type="number"
                               min={1}
@@ -581,20 +581,20 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                                 );
                                 updateCf({ customDurations: next });
                               }}
-                              className="w-11 px-1 py-0.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                              className="w-11 px-1 py-0.5 bg-surface-muted border border-border"
                             />
                           </label>
                         ))}
                       </div>
                     )}
 
-                    <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] pt-1 leading-relaxed">
+                    <div className="font-mono text-[11px] text-ink-muted pt-1 leading-relaxed">
                       {periodBuild.effectiveStartIso} → {periodBuild.effectiveEndIso} ({periodBuild.totalDays}d,{' '}
                       {periodBuild.periods.length} periods)
                       {rowCounts.length > 0 ? ` · Rows [${rowCounts.join(', ')}]` : ''}
                     </div>
                     {periodBuild.errors.length > 0 && (
-                      <div className="font-mono text-[10px] text-[#DC2626] dark:text-[#F87171]">
+                      <div className="font-mono text-[11px] text-danger">
                         {periodBuild.errors.join(' ')}
                       </div>
                     )}
@@ -604,7 +604,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                 {idx === 3 && (
                   <div className="space-y-2.5">
                     <div>
-                      <div className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Top N</div>
+                      <div className="text-[11px] text-ink-muted mb-1">Top N</div>
                       <div className="flex items-center gap-1">
                         {CONTINUITY_TOP_N_PRESETS.map((n) => (
                           <button
@@ -613,8 +613,8 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                             onClick={() => updateCf({ topN: n })}
                             className={`px-2 py-1 font-mono text-[11px] border cursor-pointer ${
                               cf.topN === n
-                                ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] font-semibold text-[#111111] dark:text-[#FFE8A3]'
-                                : 'bg-[#F5F4EF] dark:bg-[#181816] border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
+                                ? 'bg-accent-soft border-accent font-semibold text-ink'
+                                : 'bg-surface-muted border-border text-ink-muted'
                             }`}
                           >
                             {n}
@@ -629,31 +629,31 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                             updateCf({ topN: Math.max(1, Math.min(30, Math.floor(Number(e.target.value) || 1))) })
                           }
                           aria-label="Custom Top N"
-                          className="w-12 px-1.5 py-1 font-mono text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-12 px-1.5 py-1 font-mono text-[11px] bg-surface-muted border border-border"
                         />
                       </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-1.5">
                       <div>
-                        <div className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">Scope</div>
+                        <div className="text-[11px] text-ink-muted mb-0.5">Scope</div>
                         <select
                           value={cf.topNScope}
                           onChange={(e) => updateCf({ topNScope: e.target.value as 'per_period' | 'global' })}
-                          className="w-full px-1.5 py-1 text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-full px-1.5 py-1 text-[11px] bg-surface-muted border border-border"
                         >
                           <option value="per_period">Per-Period</option>
                           <option value="global">Global</option>
                         </select>
                       </div>
                       <div>
-                        <div className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-0.5">Selection</div>
+                        <div className="text-[11px] text-ink-muted mb-0.5">Selection</div>
                         <select
                           value={cf.selectionMode}
                           onChange={(e) =>
                             updateCf({ selectionMode: e.target.value as 'highlight' | 'isolation' })
                           }
-                          className="w-full px-1.5 py-1 text-[11px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                          className="w-full px-1.5 py-1 text-[11px] bg-surface-muted border border-border"
                         >
                           <option value="highlight">Highlight</option>
                           <option value="isolation">Isolation</option>
@@ -704,8 +704,46 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                       </label>
                     </div>
 
-                    <div>
-                      <div className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Header Stats</div>
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-ink-muted">Header Stats</div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cf.showHeaderTitle !== false}
+                            onChange={(e) => updateCf({ showHeaderTitle: e.target.checked })}
+                          />
+                          <span>Show Title</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cf.showHeaderSubtitle !== false}
+                            onChange={(e) => updateCf({ showHeaderSubtitle: e.target.checked })}
+                          />
+                          <span>Show Subtitle</span>
+                        </label>
+                      </div>
+                      <label className="block text-[11px] text-ink-muted">
+                        Header Title
+                        <input
+                          type="text"
+                          value={cf.headerTitle ?? ''}
+                          placeholder={block.config.encoding.title || block.title || 'Continuity Flow'}
+                          onChange={(e) => updateCf({ headerTitle: e.target.value })}
+                          className="mt-0.5 w-full px-2 py-1 text-[11px] bg-surface-muted border border-border text-ink"
+                        />
+                      </label>
+                      <label className="block text-[11px] text-ink-muted">
+                        Header Subtitle
+                        <input
+                          type="text"
+                          value={cf.headerSubtitle ?? ''}
+                          placeholder={block.config.encoding.subtitle || 'Auto-generated subtitle'}
+                          onChange={(e) => updateCf({ headerSubtitle: e.target.value })}
+                          className="mt-0.5 w-full px-2 py-1 text-[11px] bg-surface-muted border border-border text-ink"
+                        />
+                      </label>
                       <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[11px]">
                         {CONTINUITY_ALL_STATS.map((st) => {
                           const checked = cf.visibleStats.includes(st.key);
@@ -733,13 +771,13 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                 {idx === 4 && (
                   <div className="space-y-2.5">
                     <div>
-                      <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">
+                      <label className="block text-[11px] text-ink-muted mb-1">
                         Palette
                       </label>
                       <select
                         value={block.config.encoding.palette}
                         onChange={(e) => updateEncoding({ palette: e.target.value as VizPaletteId })}
-                        className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                        className="w-full px-2 py-1.5 bg-surface-muted border border-border"
                       >
                         {Object.entries(VIZ_PALETTES).map(([id, pal]) => (
                           <option key={id} value={id}>
@@ -750,7 +788,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                     </div>
 
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Surface Override</span>
+                      <span className="text-[11px] text-ink-muted">Surface Override</span>
                       <div className="flex items-center gap-2">
                         <input
                           type="color"
@@ -760,13 +798,13 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               : '#FFFFFF'
                           }
                           onChange={(e) => updateCf({ surfaceColorOverride: e.target.value })}
-                          className="h-6 w-8 border border-[#DDDCD5] dark:border-[#333330] cursor-pointer bg-transparent"
+                          className="h-6 w-8 border border-border cursor-pointer bg-transparent"
                         />
                         {cf.surfaceColorOverride && (
                           <button
                             type="button"
                             onClick={() => updateCf({ surfaceColorOverride: null })}
-                            className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] hover:underline cursor-pointer"
+                            className="font-mono text-[11px] text-ink-muted hover:underline cursor-pointer"
                           >
                             Reset
                           </button>
@@ -774,7 +812,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
+                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                       <label>
                         Bar Width ({cf.geometry.barWidth}px)
                         <input
@@ -848,7 +886,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                 {idx === 5 && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
+                      <span className="text-[11px] text-ink-muted">
                         Normalized Filters
                       </span>
                       <button
@@ -861,7 +899,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                       </button>
                     </div>
                     {block.config.query.filters.length === 0 ? (
-                      <div className="text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">No active filters.</div>
+                      <div className="text-[11px] text-ink-muted">No active filters.</div>
                     ) : (
                       <div className="space-y-1.5">
                         {block.config.query.filters.map((f) => (
@@ -871,7 +909,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               onChange={(e) =>
                                 updateFilter(f.id, { mode: e.target.value as 'include' | 'exclude' })
                               }
-                              className="col-span-3 px-1 py-1 text-[10px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                              className="col-span-3 px-1 py-1 text-[11px] bg-surface-muted border border-border"
                             >
                               <option value="include">Inc</option>
                               <option value="exclude">Exc</option>
@@ -881,7 +919,7 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               onChange={(e) =>
                                 updateFilter(f.id, { field: e.target.value as QueryFilter['field'] })
                               }
-                              className="col-span-4 px-1 py-1 text-[10px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                              className="col-span-4 px-1 py-1 text-[11px] bg-surface-muted border border-border"
                             >
                               <option value="artist">Artist</option>
                               <option value="album">Album</option>
@@ -898,13 +936,13 @@ export const ContinuityFlowInspectorSection: React.FC<ContinuityFlowInspectorSec
                               value={f.value}
                               placeholder="Value"
                               onChange={(e) => updateFilter(f.id, { value: e.target.value })}
-                              className="col-span-4 px-1.5 py-1 text-[10px] bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330]"
+                              className="col-span-4 px-1.5 py-1 text-[11px] bg-surface-muted border border-border"
                             />
                             <button
                               type="button"
                               aria-label="Remove filter"
                               onClick={() => removeFilter(f.id)}
-                              className="col-span-1 flex justify-center text-[#5C5C58] hover:text-[#111111] dark:hover:text-[#E1DCC9] cursor-pointer"
+                              className="col-span-1 flex justify-center text-ink-muted hover:text-ink cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>

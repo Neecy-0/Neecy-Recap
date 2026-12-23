@@ -81,7 +81,7 @@ const ScatterPlot: React.FC<VizModelProps> = ({
                 textAnchor="end"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(tick)}
               </text>
@@ -109,7 +109,7 @@ const ScatterPlot: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(tick)}
               </text>
@@ -124,7 +124,7 @@ const ScatterPlot: React.FC<VizModelProps> = ({
           textAnchor="end"
           fill={palette.muted}
           fontFamily={VIZ_FONT_MONO}
-          fontSize={8.5}
+          fontSize={11}
         >
           Unique Tracks →
         </text>
@@ -160,7 +160,7 @@ const ScatterPlot: React.FC<VizModelProps> = ({
                 textAnchor={anchor}
                 fill={palette.ink}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9}
+                fontSize={11}
               >
                 {lbl}
               </text>

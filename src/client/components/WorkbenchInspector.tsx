@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -8,6 +8,8 @@ import {
   AlignStartVertical,
   ArrowDown,
   ArrowUp,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Group,
   Trash2,
@@ -27,7 +29,7 @@ import type {
   WorkspaceBlock,
   WorkspaceConfig,
 } from '../../shared/types.ts';
-import { VIZ_CATALOG, VIZ_PALETTES } from '../viz/catalog.ts';
+import { VIZ_CATALOG, VIZ_PALETTES, getEncodingSupport } from '../viz/catalog.ts';
 import {
   clampBlockDimensionsToCanvas,
   EDITORIAL_MIN_DIMENSIONS,
@@ -35,6 +37,7 @@ import {
 } from '../viz/shared/responsive.ts';
 import { createDefaultContinuityFlowConfig } from '../viz/continuity/defaults.ts';
 import { ContinuityFlowInspectorSection } from './ContinuityFlowInspectorSection.tsx';
+import { normalizeWorkspaceGuides } from '../../shared/guides.ts';
 
 interface FreeNumberInputProps {
   value: number;
@@ -59,6 +62,10 @@ const FreeNumberInput: React.FC<FreeNumberInputProps> = ({
 }) => {
   const [draft, setDraft] = useState<string>(String(value));
   const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const draftRef = useRef<string>(String(value));
+  const committedRef = useRef<number>(value);
+  draftRef.current = draft;
 
   useEffect(() => {
     if (!focused) {
@@ -73,48 +80,123 @@ const FreeNumberInput: React.FC<FreeNumberInputProps> = ({
     return out;
   };
 
+  const normalize = (n: number) => {
+    const decimals = allowDecimal || (step !== undefined && step < 1);
+    return clamp(decimals ? Number(n.toFixed(2)) : Math.round(n));
+  };
+
+  const stepSize = step ?? 1;
+
+  const applyStep = (direction: 1 | -1) => {
+    if (disabled) return;
+    const parsedDraft = Number(draftRef.current);
+    const base =
+      draftRef.current.trim() !== '' && Number.isFinite(parsedDraft)
+        ? parsedDraft
+        : committedRef.current;
+    const next = normalize(base + direction * stepSize);
+    committedRef.current = next;
+    setDraft(String(next));
+    if (next !== value) onCommit(next);
+  };
+
+  const applyStepRef = useRef(applyStep);
+  applyStepRef.current = applyStep;
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || disabled) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyStepRef.current(e.deltaY < 0 ? 1 : -1);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [disabled]);
+
+  const hasFullWidth = className.includes('w-full');
+
   return (
-    <input
-      type="text"
-      inputMode={allowDecimal ? 'decimal' : 'numeric'}
-      disabled={disabled}
-      value={draft}
-      onFocus={() => setFocused(true)}
-      onChange={(e) => {
-        const next = e.target.value;
-        // Allow empty, minus sign, or valid partial numeric input without fighting cursor
-        const pattern = allowDecimal ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
-        if (!pattern.test(next)) return;
-        setDraft(next);
-        if (next !== '' && next !== '-' && next !== '.' && next !== '-.') {
-          const parsed = Number(next);
-          if (Number.isFinite(parsed)) {
-            if ((min === undefined || parsed >= min) && (max === undefined || parsed <= max)) {
-              onCommit(parsed);
+    <div className={`relative inline-flex items-stretch ${hasFullWidth ? 'w-full' : ''}`}>
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode={allowDecimal ? 'decimal' : 'numeric'}
+        disabled={disabled}
+        value={draft}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          const next = e.target.value;
+          // Allow empty, minus sign, or valid partial numeric input without fighting cursor
+          const pattern = allowDecimal ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
+          if (!pattern.test(next)) return;
+          setDraft(next);
+          if (next !== '' && next !== '-' && next !== '.' && next !== '-.') {
+            const parsed = Number(next);
+            if (Number.isFinite(parsed)) {
+              committedRef.current = parsed;
+              if ((min === undefined || parsed >= min) && (max === undefined || parsed <= max)) {
+                onCommit(parsed);
+              }
             }
           }
-        }
-      }}
-      onBlur={() => {
-        setFocused(false);
-        const parsed = Number(draft);
-        if (draft.trim() === '' || !Number.isFinite(parsed)) {
-          setDraft(String(value));
-          return;
-        }
-        const finalVal = clamp(allowDecimal || (step !== undefined && step < 1) ? Number(parsed.toFixed(2)) : Math.round(parsed));
-        setDraft(String(finalVal));
-        if (finalVal !== value) {
-          onCommit(finalVal);
-        }
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          (e.currentTarget as HTMLInputElement).blur();
-        }
-      }}
-      className={className}
-    />
+        }}
+        onBlur={() => {
+          setFocused(false);
+          const parsed = Number(draft);
+          if (draft.trim() === '' || !Number.isFinite(parsed)) {
+            setDraft(String(value));
+            committedRef.current = value;
+            return;
+          }
+          const finalVal = normalize(parsed);
+          committedRef.current = finalVal;
+          setDraft(String(finalVal));
+          if (finalVal !== value) {
+            onCommit(finalVal);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            (e.currentTarget as HTMLInputElement).blur();
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            applyStep(1);
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            applyStep(-1);
+          }
+        }}
+        className={className}
+        style={{ paddingRight: 18 }}
+      />
+      <span className="absolute right-0 top-0 bottom-0 w-[16px] flex flex-col border-l border-border select-none">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Increase value"
+          disabled={disabled}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applyStep(1)}
+          className="flex-1 flex items-center justify-center text-ink-muted hover:bg-accent-soft hover:text-ink dark:hover:text-accent-ink disabled:opacity-40 cursor-pointer"
+        >
+          <ChevronUp className="w-2.5 h-2.5" />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Decrease value"
+          disabled={disabled}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applyStep(-1)}
+          className="flex-1 flex items-center justify-center text-ink-muted border-t border-border hover:bg-accent-soft hover:text-ink dark:hover:text-accent-ink disabled:opacity-40 cursor-pointer"
+        >
+          <ChevronDown className="w-2.5 h-2.5" />
+        </button>
+      </span>
+    </div>
   );
 };
 
@@ -147,27 +229,30 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
   const selectedBlocks = workspace.blocks.filter((b) => selectedIds.includes(b.id));
   const singleBlock = selectedBlocks.length === 1 ? selectedBlocks[0] : null;
+  const guides = normalizeWorkspaceGuides(workspace.canvas.guides);
+  const updateGuides = (patch: Partial<typeof guides>) =>
+    onUpdateCanvas({ guides: { ...guides, ...patch } });
 
   // Context 1: Canvas (no selection)
   if (selectedBlocks.length === 0) {
     return (
-      <div className="p-5 space-y-5 text-xs">
-        <div className="pb-3 border-b border-[#DDDCD5] dark:border-[#333330]">
-          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Inspector · Canvas</div>
-          <h2 className="font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9] mt-0.5">
-            Canvas Properties
+      <div className="p-4 md:p-5 space-y-5 text-[12px] leading-[16px]">
+        <div className="pb-3 border-b border-border">
+          <div className="font-mono text-[11px] leading-[14px] text-accent font-semibold">Inspector · Canvas</div>
+          <h2 className="font-display text-[18px] leading-[22px] font-semibold tracking-[-0.01em] text-ink mt-1">
+            Canvas
           </h2>
         </div>
 
         {Boolean(workspace.canvas.locked) && (
-          <div className="px-2.5 py-1.5 bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#DDDCD5] dark:border-[#FFE8A3] text-[11px] font-mono text-[#111111] dark:text-[#FFE8A3]">
+          <div className="px-2.5 py-1.5 bg-accent-soft border border-accent rounded-[2px] text-[11px] font-mono text-ink">
             Canvas pan, zoom, and size are locked. Visual objects remain editable.
           </div>
         )}
 
         <div className="space-y-3">
           <div>
-            <label className="block font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Size Preset</label>
+            <label className="block font-mono text-[11px] text-ink-muted mb-1">Size Preset</label>
             <select
               disabled={Boolean(workspace.canvas.locked)}
               value={workspace.canvas.preset}
@@ -185,7 +270,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                   ...(d ? { width: d.w, height: d.h } : {}),
                 });
               }}
-              className="w-full px-2.5 py-2 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] disabled:opacity-50"
+              className="w-full h-10 px-2.5 bg-surface-muted border border-border-strong rounded-[2px] text-[12px] text-ink disabled:opacity-50"
             >
               <option value="editorial_1200">Editorial (1200 × 860)</option>
               <option value="a4_landscape">A4 Landscape (1123 × 794)</option>
@@ -197,43 +282,43 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Width (px)</label>
+              <label className="block font-mono text-[11px] text-ink-muted mb-1">Width (px)</label>
               <FreeNumberInput
                 min={300}
                 max={4000}
                 disabled={Boolean(workspace.canvas.locked)}
                 value={workspace.canvas.width}
                 onCommit={(width) => onUpdateCanvas({ preset: 'custom', width })}
-                className="w-full px-2.5 py-1.5 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] disabled:opacity-50"
+                className="w-full px-2 h-10 font-mono bg-surface-muted border border-border-strong rounded-[2px] text-ink disabled:opacity-50"
               />
             </div>
             <div>
-              <label className="block font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Height (px)</label>
+              <label className="block font-mono text-[11px] text-ink-muted mb-1">Height (px)</label>
               <FreeNumberInput
                 min={300}
                 max={4000}
                 disabled={Boolean(workspace.canvas.locked)}
                 value={workspace.canvas.height}
                 onCommit={(height) => onUpdateCanvas({ preset: 'custom', height })}
-                className="w-full px-2.5 py-1.5 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] disabled:opacity-50"
+                className="w-full px-2 h-10 font-mono bg-surface-muted border border-border-strong rounded-[2px] text-ink disabled:opacity-50"
               />
             </div>
           </div>
 
           <div>
-            <label className="block font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Background</label>
+            <label className="block font-mono text-[11px] text-ink-muted mb-1">Background</label>
             <div className="flex items-center gap-2">
-              {['#FFFFFF', '#F5F4EF', '#FFE8A3', '#F4F4F0', '#111111'].map((bg) => (
+              {['#FFFFFF', '#FAFAF7', '#EDF0F1', '#141A20', '#0C1014'].map((bg) => (
                 <button
                   key={bg}
                   type="button"
                   disabled={Boolean(workspace.canvas.locked)}
                   onClick={() => onUpdateCanvas({ backgroundColor: bg })}
                   aria-label={`Set background ${bg}`}
-                  className={`w-6 h-6 border cursor-pointer disabled:opacity-50 ${
+                  className={`w-9 h-9 border cursor-pointer disabled:opacity-50 rounded-[2px] ${
                     workspace.canvas.backgroundColor === bg
-                      ? 'border-[#111111] dark:border-[#FFE8A3] ring-2 ring-[#111111] dark:ring-[#FFE8A3]'
-                      : 'border-[#DDDCD5] dark:border-[#333330]'
+                      ? 'border-accent ring-2 ring-accent'
+                      : 'border-border'
                   }`}
                   style={{ backgroundColor: bg }}
                 />
@@ -241,9 +326,9 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 space-y-2 border-t border-[#DDDCD5] dark:border-[#333330]">
+          <div className="pt-2 space-y-2 border-t border-border">
             <label className="flex items-center justify-between cursor-pointer font-semibold">
-              <span className="text-[#111111] dark:text-[#E1DCC9]">Lock Canvas</span>
+              <span className="text-ink">Lock Canvas</span>
               <input
                 type="checkbox"
                 checked={Boolean(workspace.canvas.locked)}
@@ -251,7 +336,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
               />
             </label>
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[#111111] dark:text-[#E1DCC9]">Show Grid Assistance</span>
+              <span className="text-ink">Show Grid Assistance</span>
               <input
                 type="checkbox"
                 checked={workspace.canvas.showGrid}
@@ -259,22 +344,107 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
               />
             </label>
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[#111111] dark:text-[#E1DCC9]">Snap to Grid</span>
+              <span className="text-ink">Snap to Grid</span>
               <input
                 type="checkbox"
                 checked={workspace.canvas.snapToGrid}
                 onChange={(e) => onUpdateCanvas({ snapToGrid: e.target.checked })}
               />
             </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-ink">Snap to Guides</span>
+              <input
+                type="checkbox"
+                checked={Boolean(workspace.canvas.snapToGuides)}
+                onChange={(e) => onUpdateCanvas({ snapToGuides: e.target.checked })}
+              />
+            </label>
             <div className="flex items-center justify-between">
-              <span className="text-[#5C5C58] dark:text-[#A1A19A]">Grid Step (px)</span>
+              <span className="text-ink-muted">Grid Step (px)</span>
               <FreeNumberInput
                 min={5}
                 max={120}
                 value={workspace.canvas.gridSize}
                 onCommit={(gridSize) => onUpdateCanvas({ gridSize })}
-                className="w-20 px-2 py-1 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-20 px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
               />
+            </div>
+          </div>
+
+          <div className="pt-3 space-y-2.5 border-t border-border">
+            <div className="font-mono text-[11px] text-ink-muted">Guides</div>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-ink">Show Guides</span>
+              <input
+                type="checkbox"
+                checked={guides.enabled}
+                onChange={(e) => updateGuides({ enabled: e.target.checked })}
+              />
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block font-mono text-[11px] text-ink-muted mb-1">Columns</label>
+                <FreeNumberInput
+                  min={1}
+                  max={48}
+                  value={guides.columns}
+                  onCommit={(columns) => updateGuides({ columns })}
+                  className="w-full px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
+                />
+              </div>
+              <div>
+                <label className="block font-mono text-[11px] text-ink-muted mb-1">Rows</label>
+                <FreeNumberInput
+                  min={1}
+                  max={48}
+                  value={guides.rows}
+                  onCommit={(rows) => updateGuides({ rows })}
+                  className="w-full px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
+                />
+              </div>
+              <div>
+                <label className="block font-mono text-[11px] text-ink-muted mb-1">Gutter</label>
+                <FreeNumberInput
+                  min={0}
+                  max={400}
+                  value={guides.gutter}
+                  onCommit={(gutter) => updateGuides({ gutter })}
+                  className="w-full px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-mono text-[11px] text-ink-muted mb-1">Margins (px)</label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {([
+                  ['Top', 'marginTop'],
+                  ['Right', 'marginRight'],
+                  ['Bottom', 'marginBottom'],
+                  ['Left', 'marginLeft'],
+                ] as const).map(([label, key]) => (
+                  <div key={key}>
+                    <span className="block text-[11px] text-ink-muted mb-0.5">{label}</span>
+                    <FreeNumberInput
+                      min={0}
+                      max={1000}
+                      value={guides[key]}
+                      onCommit={(v) => updateGuides({ [key]: v })}
+                      className="w-full px-1.5 py-1 font-mono bg-surface-muted border border-border text-ink"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="block font-mono text-[11px] text-ink-muted mb-1">Style</label>
+              <select
+                value={guides.style}
+                onChange={(e) => updateGuides({ style: e.target.value as typeof guides.style })}
+                className="w-full px-2.5 py-1.5 bg-surface-muted border border-border text-ink"
+              >
+                <option value="outline">Outline</option>
+                <option value="filled">Filled</option>
+              </select>
             </div>
           </div>
         </div>
@@ -289,18 +459,18 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
       selectedBlocks.every((b) => b.groupId === selectedBlocks[0].groupId);
 
     return (
-      <div className="p-5 space-y-5 text-xs">
-        <div className="pb-3 border-b border-[#DDDCD5] dark:border-[#333330]">
-          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
+      <div className="p-4 md:p-5 space-y-5 text-[12px] leading-[16px]">
+        <div className="pb-3 border-b border-border">
+          <div className="font-mono text-[11px] text-ink-muted">
             Inspector · {allSameGroup ? 'Group' : 'Multi-Selection'}
           </div>
-          <h2 className="font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9] mt-0.5">
+          <h2 className="font-display text-sm font-bold text-ink mt-0.5">
             {selectedBlocks.length} Selected Blocks
           </h2>
         </div>
 
         <div className="space-y-3">
-          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Align</div>
+          <div className="font-mono text-[11px] text-ink-muted">Align</div>
           <div className="grid grid-cols-6 gap-1">
             {[
               { id: 'left' as const, icon: AlignStartHorizontal, label: 'Align left' },
@@ -318,7 +488,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                   title={btn.label}
                   aria-label={btn.label}
                   onClick={() => onAlign(btn.id)}
-                  className="p-2 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] flex justify-center cursor-pointer"
+                  className="p-2 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink flex justify-center cursor-pointer"
                 >
                   <Icon className="w-3.5 h-3.5" />
                 </button>
@@ -329,19 +499,19 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
         {selectedBlocks.length >= 3 && (
           <div className="space-y-2">
-            <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Distribute</div>
+            <div className="font-mono text-[11px] text-ink-muted">Distribute</div>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => onDistribute('horizontal')}
-                className="py-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+                className="py-1.5 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
               >
                 Distribute X
               </button>
               <button
                 type="button"
                 onClick={() => onDistribute('vertical')}
-                className="py-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+                className="py-1.5 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
               >
                 Distribute Y
               </button>
@@ -349,11 +519,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           </div>
         )}
 
-        <div className="pt-3 border-t border-[#DDDCD5] dark:border-[#333330] flex flex-wrap gap-2">
+        <div className="pt-3 border-t border-border flex flex-wrap gap-2">
           <button
             type="button"
             onClick={onGroupToggle}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
           >
             {allSameGroup ? <Ungroup className="w-3.5 h-3.5" /> : <Group className="w-3.5 h-3.5" />}
             <span>{allSameGroup ? 'Ungroup' : 'Group'}</span>
@@ -361,7 +531,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           <button
             type="button"
             onClick={onDuplicateSelected}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" />
             <span>Duplicate</span>
@@ -369,7 +539,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           <button
             type="button"
             onClick={onDeleteSelected}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DC2626]/40 dark:border-[#F87171]/50 text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/10 dark:hover:bg-[#F87171]/15 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-danger/40 rounded-[2px] text-danger hover:bg-signal-soft cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>Delete</span>
@@ -391,10 +561,10 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
     const effectiveMinH = Math.min(mins.minHeight, availH);
 
     return (
-      <div className="space-y-3 pb-4 border-b border-[#DDDCD5] dark:border-[#333330]">
+      <div className="space-y-3 pb-4 border-b border-border">
         <div className="grid grid-cols-4 gap-1.5 font-mono">
           <div>
-            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">X</label>
+            <label className="block text-[11px] text-ink-muted">X</label>
             <FreeNumberInput
               min={0}
               max={Math.max(0, workspace.canvas.width - block.width)}
@@ -405,11 +575,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                   x: Math.max(0, Math.min(workspace.canvas.width - b.width, x)),
                 }))
               }
-              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+              className="w-full px-1.5 py-1 bg-surface-muted border border-border text-ink"
             />
           </div>
           <div>
-            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">Y</label>
+            <label className="block text-[11px] text-ink-muted">Y</label>
             <FreeNumberInput
               min={0}
               max={Math.max(0, workspace.canvas.height - block.height)}
@@ -420,11 +590,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                   y: Math.max(0, Math.min(workspace.canvas.height - b.height, y)),
                 }))
               }
-              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+              className="w-full px-1.5 py-1 bg-surface-muted border border-border text-ink"
             />
           </div>
           <div>
-            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">W</label>
+            <label className="block text-[11px] text-ink-muted">W</label>
             <FreeNumberInput
               min={effectiveMinW}
               max={availW}
@@ -444,11 +614,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                   return { ...b, width: next.width };
                 })
               }
-              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+              className="w-full px-1.5 py-1 bg-surface-muted border border-border text-ink"
             />
           </div>
           <div>
-            <label className="block text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">H</label>
+            <label className="block text-[11px] text-ink-muted">H</label>
             <FreeNumberInput
               min={effectiveMinH}
               max={availH}
@@ -468,12 +638,12 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                   return { ...b, height: next.height };
                 })
               }
-              className="w-full px-1.5 py-1 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+              className="w-full px-1.5 py-1 bg-surface-muted border border-border text-ink"
             />
           </div>
         </div>
         {block.kind === 'visualization' && (
-          <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">
+          <div className="font-mono text-[11px] text-ink-muted">
             Min size for {block.config.model}: {mins.minWidth} × {mins.minHeight} px
           </div>
         )}
@@ -484,7 +654,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
             type="button"
             title="Bring Forward"
             onClick={() => onLayerChange('up')}
-            className="p-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+            className="p-1.5 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
           >
             <ArrowUp className="w-3.5 h-3.5" />
           </button>
@@ -492,7 +662,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
             type="button"
             title="Send Backward"
             onClick={() => onLayerChange('down')}
-            className="p-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+            className="p-1.5 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
           >
             <ArrowDown className="w-3.5 h-3.5" />
           </button>
@@ -502,7 +672,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           <button
             type="button"
             onClick={onDuplicateSelected}
-            className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 border border-border bg-surface-muted text-ink hover:bg-accent-soft dark:hover:text-accent-ink cursor-pointer"
           >
             <Copy className="w-3 h-3" />
             <span>Duplicate</span>
@@ -510,7 +680,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           <button
             type="button"
             onClick={onDeleteSelected}
-            className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DC2626]/40 dark:border-[#F87171]/50 text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/10 dark:hover:bg-[#F87171]/15 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 border border-danger/40 rounded-[2px] text-danger hover:bg-signal-soft cursor-pointer"
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -523,6 +693,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
   // Context 3: Visualization Block (6 Inspector groups per Stage 4 & Stage 8)
   if (singleBlock && singleBlock.kind === 'visualization') {
     const vb = singleBlock as VisualizationBlock;
+    const encodingSupport = getEncodingSupport(vb.config.model);
     const updateQuery = (patch: Partial<VisualizationBlock['config']['query']>) => {
       onUpdateBlock(vb.id, (prev) => {
         const cur = prev as VisualizationBlock;
@@ -597,9 +768,9 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
     ];
 
     return (
-      <div className="p-5 space-y-4 text-xs">
-        <div className="pb-3 border-b border-[#DDDCD5] dark:border-[#333330]">
-          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
+      <div className="p-4 md:p-5 space-y-4 text-[12px] leading-[16px]">
+        <div className="pb-3 border-b border-border">
+          <div className="font-mono text-[11px] text-ink-muted">
             {vb.config.model === 'continuity_flow'
               ? 'Inspector · Continuity Flow'
               : 'Inspector · Visualization Block'}
@@ -610,7 +781,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
             onChange={(e) =>
               onUpdateBlock(vb.id, (prev) => ({ ...(prev as VisualizationBlock), title: e.target.value }))
             }
-            className="mt-1 w-full font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9] bg-transparent border-b border-transparent focus:border-[#111111] dark:focus:border-[#FFE8A3] focus:outline-none"
+            className="mt-1 w-full font-display text-sm font-bold text-ink bg-transparent border-b border-transparent focus:border-accent focus:outline-none"
           />
         </div>
 
@@ -629,14 +800,14 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
           {sections.map((secTitle, idx) => {
             const isOpen = vizSection === idx;
             return (
-              <div key={secTitle} className="border border-[#DDDCD5] dark:border-[#333330]">
+              <div key={secTitle} className="border border-border">
                 <button
                   type="button"
                   onClick={() => setVizSection(isOpen ? -1 : idx)}
                   className={`w-full px-3 py-2 text-left font-mono text-[11px] font-semibold flex items-center justify-between cursor-pointer ${
                     isOpen
-                      ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3]'
-                      : 'bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9]'
+                      ? 'bg-accent-soft text-ink'
+                      : 'bg-surface-muted text-ink'
                   }`}
                 >
                   <span>{secTitle}</span>
@@ -644,10 +815,10 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                 </button>
 
                 {isOpen && (
-                  <div className="p-3 space-y-2.5 bg-[#FFFFFF] dark:bg-[#1A1A18] text-[#111111] dark:text-[#E1DCC9]">
+                  <div className="p-3 space-y-2.5 bg-surface text-ink">
                     {idx === 0 && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Time Scope</label>
+                        <label className="block text-[11px] text-ink-muted">Time Scope</label>
                         <select
                           value={vb.config.query.timeScope.preset}
                           onChange={(e) =>
@@ -655,7 +826,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                               timeScope: { ...vb.config.query.timeScope, preset: e.target.value as TimePreset },
                             })
                           }
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           <option value="7d">Last 7 Days</option>
                           <option value="30d">Last 30 Days</option>
@@ -667,11 +838,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
                     {idx === 1 && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Primary Dimension</label>
+                        <label className="block text-[11px] text-ink-muted">Primary Dimension</label>
                         <select
                           value={vb.config.query.dimension}
                           onChange={(e) => updateQuery({ dimension: e.target.value as DimensionKey })}
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           <option value="artist">Artist</option>
                           <option value="album">Album</option>
@@ -691,13 +862,13 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                           <option value="metadata_status">Metadata Status</option>
                         </select>
 
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Secondary Dimension</label>
+                        <label className="block text-[11px] text-ink-muted">Secondary Dimension</label>
                         <select
                           value={vb.config.query.secondaryDimension || 'album'}
                           onChange={(e) =>
                             updateQuery({ secondaryDimension: e.target.value as DimensionKey })
                           }
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           <option value="album">Album</option>
                           <option value="artist">Artist</option>
@@ -716,11 +887,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
                     {idx === 2 && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Metric</label>
+                        <label className="block text-[11px] text-ink-muted">Metric</label>
                         <select
                           value={vb.config.query.metric}
                           onChange={(e) => updateQuery({ metric: e.target.value as MetricKey })}
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           <option value="total_scrobbles">Total Scrobbles</option>
                           <option value="unique_artists">Unique Artists</option>
@@ -739,26 +910,28 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
                     {idx === 3 && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Aggregation</label>
+                        <label className="block text-[11px] text-ink-muted">Aggregation</label>
                         <select
                           value={vb.config.query.aggregation}
                           onChange={(e) => updateQuery({ aggregation: e.target.value as AggregationKey })}
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           <option value="count">Count</option>
+                          <option value="distinct_count">Distinct Count</option>
+                          <option value="sum">Sum</option>
                           <option value="avg">Average / Day</option>
                           <option value="median">Median / Day</option>
                           <option value="min">Min / Day</option>
                           <option value="max">Max / Day</option>
                         </select>
 
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Transformation</label>
+                        <label className="block text-[11px] text-ink-muted">Transformation</label>
                         <select
                           value={vb.config.query.transformation}
                           onChange={(e) =>
                             updateQuery({ transformation: e.target.value as TransformationKey })
                           }
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           <option value="none">None</option>
                           <option value="share_percent">Share (%)</option>
@@ -772,7 +945,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                           <select
                             value={vb.config.query.sortBy}
                             onChange={(e) => updateQuery({ sortBy: e.target.value as SortKey })}
-                            className="px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                            className="px-2 py-1.5 bg-surface-muted border border-border text-ink"
                           >
                             <option value="value_desc">Value Desc</option>
                             <option value="value_asc">Value Asc</option>
@@ -784,7 +957,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                             max={500}
                             value={vb.config.query.limit}
                             onCommit={(limit) => updateQuery({ limit })}
-                            className="px-2 py-1.5 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                            className="px-2 py-1.5 font-mono bg-surface-muted border border-border text-ink"
                           />
                         </div>
                       </div>
@@ -792,11 +965,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
                     {idx === 4 && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Model</label>
+                        <label className="block text-[11px] text-ink-muted">Model</label>
                         <select
                           value={vb.config.model}
                           onChange={(e) => switchVizModel(e.target.value as VizModelId)}
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           {VIZ_CATALOG.map((m) => (
                             <option key={m.id} value={m.id}>
@@ -809,11 +982,11 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
                     {idx === 5 && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">Palette</label>
+                        <label className="block text-[11px] text-ink-muted">Palette</label>
                         <select
                           value={vb.config.encoding.palette}
                           onChange={(e) => updateEncoding({ palette: e.target.value as VizPaletteId })}
-                          className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                          className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
                         >
                           {Object.entries(VIZ_PALETTES).map(([id, pal]) => (
                             <option key={id} value={id}>
@@ -822,30 +995,36 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                           ))}
                         </select>
                         <div className="flex flex-wrap gap-3 pt-1">
-                          <label className="inline-flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={vb.config.encoding.showGrid}
-                              onChange={(e) => updateEncoding({ showGrid: e.target.checked })}
-                            />
-                            <span>Grid</span>
-                          </label>
-                          <label className="inline-flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={vb.config.encoding.showLabels}
-                              onChange={(e) => updateEncoding({ showLabels: e.target.checked })}
-                            />
-                            <span>Labels</span>
-                          </label>
-                          <label className="inline-flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={vb.config.encoding.showLegend}
-                              onChange={(e) => updateEncoding({ showLegend: e.target.checked })}
-                            />
-                            <span>Legend</span>
-                          </label>
+                          {encodingSupport.grid && (
+                            <label className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={vb.config.encoding.showGrid}
+                                onChange={(e) => updateEncoding({ showGrid: e.target.checked })}
+                              />
+                              <span>Grid</span>
+                            </label>
+                          )}
+                          {encodingSupport.labels && (
+                            <label className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={vb.config.encoding.showLabels}
+                                onChange={(e) => updateEncoding({ showLabels: e.target.checked })}
+                              />
+                              <span>Labels</span>
+                            </label>
+                          )}
+                          {encodingSupport.legend && (
+                            <label className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={vb.config.encoding.showLegend}
+                                onChange={(e) => updateEncoding({ showLegend: e.target.checked })}
+                              />
+                              <span>Legend</span>
+                            </label>
+                          )}
                         </div>
                       </div>
                     )}
@@ -873,12 +1052,12 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
     const vizBlocks = workspace.blocks.filter((b) => b.kind === 'visualization');
 
     return (
-      <div className="p-5 space-y-4 text-xs">
-        <div className="pb-3 border-b border-[#DDDCD5] dark:border-[#333330]">
-          <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
+      <div className="p-4 md:p-5 space-y-4 text-[12px] leading-[16px]">
+        <div className="pb-3 border-b border-border">
+          <div className="font-mono text-[11px] text-ink-muted">
             Inspector · {eb.variant === 'annotation' ? 'Annotation' : 'Editorial Block'}
           </div>
-          <h2 className="font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9] mt-0.5 capitalize">
+          <h2 className="font-display text-sm font-bold text-ink mt-0.5 capitalize">
             {eb.variant} Styling
           </h2>
         </div>
@@ -887,20 +1066,20 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
         <div className="space-y-3">
           <div>
-            <label className="block font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Content</label>
+            <label className="block font-mono text-[11px] text-ink-muted mb-1">Content</label>
             <textarea
               rows={4}
               value={eb.text}
               onChange={(e) =>
                 onUpdateBlock(eb.id, (prev) => ({ ...(prev as EditorialBlock), text: e.target.value }))
               }
-              className="w-full p-2 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+              className="w-full p-2 bg-surface-muted border border-border text-ink"
             />
           </div>
 
           {eb.variant === 'annotation' && (
             <div>
-              <label className="block font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">
+              <label className="block font-mono text-[11px] text-ink-muted mb-1">
                 Attach to Visualization Block
               </label>
               <select
@@ -911,7 +1090,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                     attachedToBlockId: e.target.value || null,
                   }))
                 }
-                className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
               >
                 <option value="">Standalone Annotation</option>
                 {vizBlocks.map((vb) => (
@@ -925,37 +1104,37 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Font</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Font</label>
               <select
                 value={eb.style.fontFamily}
                 onChange={(e) => updateStyle({ fontFamily: e.target.value as 'sans' | 'mono' })}
-                className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
               >
                 <option value="sans">Sans (Editorial)</option>
                 <option value="mono">Mono (Tabular)</option>
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Size (px)</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Size (px)</label>
               <FreeNumberInput
                 min={8}
                 max={120}
                 value={eb.style.fontSize}
                 onCommit={(fontSize) => updateStyle({ fontSize })}
-                className="w-full px-2 py-1.5 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1.5 font-mono bg-surface-muted border border-border text-ink"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Weight</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Weight</label>
               <select
                 value={eb.style.fontWeight}
                 onChange={(e) =>
                   updateStyle({ fontWeight: Number(e.target.value) as EditorialBlock['style']['fontWeight'] })
                 }
-                className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
               >
                 <option value={400}>Regular (400)</option>
                 <option value={500}>Medium (500)</option>
@@ -964,13 +1143,13 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Alignment</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Alignment</label>
               <select
                 value={eb.style.textAlign}
                 onChange={(e) =>
                   updateStyle({ textAlign: e.target.value as 'left' | 'center' | 'right' })
                 }
-                className="w-full px-2 py-1.5 bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1.5 bg-surface-muted border border-border text-ink"
               >
                 <option value="left">Left</option>
                 <option value="center">Center</option>
@@ -981,28 +1160,28 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Text Color</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Text Color</label>
               <input
                 type="color"
                 value={eb.style.color}
                 onChange={(e) => updateStyle({ color: e.target.value })}
-                className="w-full h-8 border border-[#DDDCD5] dark:border-[#333330] bg-transparent cursor-pointer"
+                className="w-full h-8 border border-border bg-transparent cursor-pointer"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Surface Color</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Surface Color</label>
               <input
                 type="color"
                 value={eb.style.backgroundColor}
                 onChange={(e) => updateStyle({ backgroundColor: e.target.value })}
-                className="w-full h-8 border border-[#DDDCD5] dark:border-[#333330] bg-transparent cursor-pointer"
+                className="w-full h-8 border border-border bg-transparent cursor-pointer"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Opacity</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Opacity</label>
               <FreeNumberInput
                 min={0}
                 max={1}
@@ -1010,27 +1189,27 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                 allowDecimal
                 value={eb.style.backgroundOpacity}
                 onCommit={(backgroundOpacity) => updateStyle({ backgroundOpacity })}
-                className="w-full px-2 py-1 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Padding</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Padding</label>
               <FreeNumberInput
                 min={0}
                 max={64}
                 value={eb.style.padding}
                 onCommit={(padding) => updateStyle({ padding })}
-                className="w-full px-2 py-1 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-[#5C5C58] dark:text-[#A1A19A] mb-1">Border</label>
+              <label className="block text-[11px] text-ink-muted mb-1">Border</label>
               <FreeNumberInput
                 min={0}
                 max={8}
                 value={eb.style.borderWidth}
                 onCommit={(borderWidth) => updateStyle({ borderWidth })}
-                className="w-full px-2 py-1 font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
+                className="w-full px-2 py-1 font-mono bg-surface-muted border border-border text-ink"
               />
             </div>
           </div>

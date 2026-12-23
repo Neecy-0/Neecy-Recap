@@ -35,7 +35,7 @@ export const EditorialContinuityThread: React.FC<{
 }> = ({ data, pageNumber, palette }) => {
   const isDark = useIsDark();
   const accent = isDark ? palette.accentDark : palette.accentLight;
-  const mutedLine = isDark ? '#3A3732' : '#DDD8CC';
+  const mutedLine = isDark ? '#232C34' : '#E2E5E7';
 
   const raw = data.dailyTimeline.length > 0 ? data.dailyTimeline.map((d) => d.count) : [1, 2, 1, 3, 2, 1];
   const sampleCount = 24;
@@ -86,9 +86,9 @@ export const CoverPulseHorizon: React.FC<{
   const isDark = useIsDark();
   const accent = isDark ? palette.accentDark : palette.accentLight;
   const secondary = isDark ? palette.secondaryDark : palette.secondaryLight;
-  const track = isDark ? '#2B2925' : '#EAE5DA';
-  const mutedInk = isDark ? '#9E9A8F' : '#6B6860';
-  const ink = isDark ? '#EBE7DC' : '#171614';
+  const track = isDark ? '#232C34' : '#E2E5E7';
+  const mutedInk = isDark ? '#9AA4AE' : '#5E666E';
+  const ink = isDark ? '#EBEEF1' : '#12161A';
 
   const topArtist = data.topArtists[0];
   const top3Share = Math.min(
@@ -139,10 +139,10 @@ export const ListeningJourneyAreaChart: React.FC<{
   const isDark = useIsDark();
   const accent = isDark ? palette.accentDark : palette.accentLight;
   const secondary = isDark ? palette.secondaryDark : palette.secondaryLight;
-  const gridColor = isDark ? '#2B2925' : '#E8E3D9';
-  const mutedInk = isDark ? '#9E9A8F' : '#6B6860';
-  const ink = isDark ? '#EBE7DC' : '#171614';
-  const paper = isDark ? '#1A1916' : '#FBF9F4';
+  const gridColor = isDark ? '#232C34' : '#E4E8EA';
+  const mutedInk = isDark ? '#9AA4AE' : '#5E666E';
+  const ink = isDark ? '#EBEEF1' : '#12161A';
+  const paper = isDark ? '#101418' : '#FAFAF7';
 
   const W = 460;
   const H = 228;
@@ -232,7 +232,7 @@ export const ListeningJourneyAreaChart: React.FC<{
                 y={gy + 3}
                 textAnchor="end"
                 fill={mutedInk}
-                fontSize="9"
+                fontSize="11"
                 fontFamily="var(--font-sans)"
               >
                 {val}
@@ -259,7 +259,7 @@ export const ListeningJourneyAreaChart: React.FC<{
               y={Math.max(padT + 9, avgY - 4)}
               textAnchor="end"
               fill={secondary}
-              fontSize="8.5"
+              fontSize="11"
               fontFamily="var(--font-sans)"
               fontWeight="600"
             >
@@ -290,7 +290,7 @@ export const ListeningJourneyAreaChart: React.FC<{
                   y={H - 7}
                   textAnchor={idx === 0 ? 'start' : idx === coords.length - 1 ? 'end' : 'middle'}
                   fill={mutedInk}
-                  fontSize="9"
+                  fontSize="11"
                   fontFamily="var(--font-sans)"
                 >
                   {pt.shortLabel}
@@ -319,7 +319,7 @@ export const ListeningJourneyAreaChart: React.FC<{
                 peakCoord.x > W * 0.78 ? 'end' : peakCoord.x < W * 0.22 ? 'start' : 'middle'
               }
               fill={ink}
-              fontSize="9.5"
+              fontSize="11"
               fontWeight="700"
               fontFamily="var(--font-sans)"
             >
@@ -337,7 +337,7 @@ export const ListeningJourneyAreaChart: React.FC<{
               y={Math.min(padT + plotH - 6, quietCoord.y - 8)}
               textAnchor="middle"
               fill={mutedInk}
-              fontSize="8.5"
+              fontSize="11"
               fontFamily="var(--font-sans)"
             >
               Low: {quietCoord.pt.count}
@@ -358,8 +358,8 @@ export const EditorialGenreStream: React.FC<{
 }> = ({ slices, palette }) => {
   const isDark = useIsDark();
   const shades = isDark ? palette.shadesDark : palette.shadesLight;
-  const mutedInk = isDark ? '#9E9A8F' : '#6B6860';
-  const trackBg = isDark ? '#2B2925' : '#EAE5DA';
+  const mutedInk = isDark ? '#9AA4AE' : '#5E666E';
+  const trackBg = isDark ? '#232C34' : '#E2E5E7';
 
   const nonEmpty = slices.filter((s) => s.total > 0 && s.segments.length > 0);
   if (nonEmpty.length === 0) return null;
@@ -379,7 +379,7 @@ export const EditorialGenreStream: React.FC<{
       </div>
       <div className="space-y-1.5">
         {slices.slice(0, 7).map((sl) => (
-          <div key={sl.key} className="grid grid-cols-12 items-center gap-2 text-[10px] font-sans">
+          <div key={sl.key} className="grid grid-cols-12 items-center gap-2 text-[11px] font-sans">
             <span className="col-span-3 truncate" style={{ color: mutedInk }}>
               {sl.label}
             </span>
@@ -401,7 +401,7 @@ export const EditorialGenreStream: React.FC<{
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap gap-x-3.5 gap-y-1 pt-0.5 text-[10px] font-sans" style={{ color: mutedInk }}>
+      <div className="flex flex-wrap gap-x-3.5 gap-y-1 pt-0.5 text-[11px] font-sans" style={{ color: mutedInk }}>
         {legendGenres.slice(0, 4).map((g, idx) => (
           <span key={g} className="inline-flex items-center gap-1.5">
             <span
@@ -426,10 +426,10 @@ export const ArtistBumpTrajectory: React.FC<{
 }> = ({ artists, slices, palette }) => {
   const isDark = useIsDark();
   const shades = isDark ? palette.shadesDark : palette.shadesLight;
-  const gridColor = isDark ? '#2B2925' : '#E8E3D9';
-  const mutedInk = isDark ? '#9E9A8F' : '#6B6860';
-  const ink = isDark ? '#EBE7DC' : '#171614';
-  const paper = isDark ? '#1A1916' : '#FBF9F4';
+  const gridColor = isDark ? '#232C34' : '#E4E8EA';
+  const mutedInk = isDark ? '#9AA4AE' : '#5E666E';
+  const ink = isDark ? '#EBEEF1' : '#12161A';
+  const paper = isDark ? '#101418' : '#FAFAF7';
 
   const top5 = artists.slice(0, 5);
   const validSlices =
@@ -439,11 +439,14 @@ export const ArtistBumpTrajectory: React.FC<{
   const W = 460;
   const H = 128;
   const padL = 22;
-  const padR = 110;
+  const padR = 16;
   const padT = 16;
   const padB = 22;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
+  const legendArtists = top5
+    .map((artist, aIdx) => ({ artist, aIdx }))
+    .filter(({ artist }) => artist.subPeriodRanks.some((r) => r !== null && r <= 5));
 
   return (
     <div className="space-y-1">
@@ -457,7 +460,7 @@ export const ArtistBumpTrajectory: React.FC<{
           return (
             <g key={r}>
               <line x1={padL} y1={y} x2={W - padR} y2={y} stroke={gridColor} strokeWidth="0.9" />
-              <text x={padL - 6} y={y + 3} textAnchor="end" fill={mutedInk} fontSize="8.5" fontFamily="var(--font-sans)">
+              <text x={padL - 6} y={y + 3} textAnchor="end" fill={mutedInk} fontSize="11" fontFamily="var(--font-sans)">
                 #{r}
               </text>
             </g>
@@ -473,7 +476,7 @@ export const ArtistBumpTrajectory: React.FC<{
               y={H - 5}
               textAnchor={sIdx === 0 ? 'start' : sIdx === slices.length - 1 ? 'end' : 'middle'}
               fill={mutedInk}
-              fontSize="8.5"
+              fontSize="11"
               fontFamily="var(--font-sans)"
             >
               {sl.label.replace(/\s*\(.*\)/, '')}
@@ -500,7 +503,6 @@ export const ArtistBumpTrajectory: React.FC<{
               return `C ${cx} ${prev.y.toFixed(1)}, ${cx} ${p.y.toFixed(1)}, ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
             })
             .join(' ');
-          const last = pts[pts.length - 1];
           return (
             <g key={artist.name}>
               {pts.length >= 2 && (
@@ -519,20 +521,30 @@ export const ArtistBumpTrajectory: React.FC<{
                   <title>{`${artist.name} · Rank #${p.rank}`}</title>
                 </circle>
               ))}
-              <text
-                x={W - padR + 8}
-                y={last.y + 3}
-                fill={aIdx === 0 ? ink : mutedInk}
-                fontWeight={aIdx === 0 ? '700' : '500'}
-                fontSize="9"
-                fontFamily="var(--font-sans)"
-              >
-                {artist.name.length > 15 ? `${artist.name.slice(0, 14)}…` : artist.name}
-              </text>
             </g>
           );
         })}
       </svg>
+      <div
+        className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border border-border px-3 py-2 text-[11px] font-sans"
+        style={{ backgroundColor: paper, color: mutedInk }}
+      >
+        <span className="uppercase tracking-[0.1em] text-[11px] font-semibold">Artists</span>
+        {legendArtists.map(({ artist, aIdx }) => (
+          <span key={artist.name} className="inline-flex items-center gap-1.5 max-w-full">
+            <span
+              className="inline-block w-3 h-[2px] shrink-0"
+              style={{ backgroundColor: shades[aIdx % shades.length] }}
+            />
+            <span
+              className="break-words leading-tight"
+              style={{ color: aIdx === 0 ? ink : mutedInk, fontWeight: aIdx === 0 ? 600 : 400 }}
+            >
+              {artist.name}
+            </span>
+          </span>
+        ))}
+      </div>
     </div>
   );
 };
@@ -547,13 +559,13 @@ export const GenreCompositionTreemap: React.FC<{
 }> = ({ genres, coveragePct, palette }) => {
   const isDark = useIsDark();
   const shades = isDark ? palette.shadesDark : palette.shadesLight;
-  const mutedInk = isDark ? '#9E9A8F' : '#6B6860';
-  const ink = isDark ? '#EBE7DC' : '#171614';
-  const paper = isDark ? '#1A1916' : '#FBF9F4';
+  const mutedInk = isDark ? '#9AA4AE' : '#5E666E';
+  const ink = isDark ? '#EBEEF1' : '#12161A';
+  const paper = isDark ? '#101418' : '#FAFAF7';
 
   if (genres.length === 0) {
     return (
-      <div className="py-5 border-t border-b border-[#E5E0D5] dark:border-[#2B2925] text-xs font-sans" style={{ color: mutedInk }}>
+      <div className="py-5 border-t border-b border-border text-xs font-sans" style={{ color: mutedInk }}>
         No enriched genre tags are attached to tracks in this period. Run metadata enrichment in Settings to map your genre landscape.
       </div>
     );
@@ -627,7 +639,7 @@ export const GenreCompositionTreemap: React.FC<{
     });
   }
 
-  const textForTile = (idx: number) => (isDark && idx <= 2 ? '#141311' : idx <= 2 && !isDark ? '#FBF9F4' : ink);
+  const textForTile = (idx: number) => (isDark && idx <= 2 ? '#0C1014' : idx <= 2 && !isDark ? '#FAFAF7' : ink);
 
   return (
     <div className="space-y-2.5">
@@ -638,7 +650,7 @@ export const GenreCompositionTreemap: React.FC<{
 
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block" role="img" aria-label="Genre composition treemap">
         {tiles.map((t) => {
-          const textColor = t.idx >= 3 ? (isDark ? '#141311' : '#FFFFFF') : textForTile(t.idx);
+          const textColor = t.idx >= 3 ? (isDark ? '#0C1014' : '#FFFFFF') : textForTile(t.idx);
           const showLabel = t.w >= 72 && t.h >= 34;
           const showSub = t.w >= 115 && t.h >= 58 && t.item.subGenres[0];
           return (
@@ -665,7 +677,7 @@ export const GenreCompositionTreemap: React.FC<{
                     y={t.y + 34}
                     fill={textColor}
                     opacity="0.88"
-                    fontSize="10"
+                    fontSize="11"
                     fontFamily="var(--font-sans)"
                   >
                     {t.item.share}% · {t.item.count} plays
@@ -676,7 +688,7 @@ export const GenreCompositionTreemap: React.FC<{
                       y={t.y + t.h - 10}
                       fill={textColor}
                       opacity="0.75"
-                      fontSize="9"
+                      fontSize="11"
                       fontFamily="var(--font-serif)"
                       fontStyle="italic"
                     >
@@ -691,7 +703,7 @@ export const GenreCompositionTreemap: React.FC<{
       </svg>
 
       {/* Quiet Editorial Legend for compact tiles */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10.5px] font-sans" style={{ color: mutedInk }}>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-sans" style={{ color: mutedInk }}>
         {topItems.map((g, idx) => (
           <span key={g.name} className="inline-flex items-center gap-1.5">
             <span
@@ -719,9 +731,9 @@ export const HabitRhythmHeatmap: React.FC<{
 }> = ({ data, palette }) => {
   const isDark = useIsDark();
   const accent = isDark ? palette.accentDark : palette.accentLight;
-  const emptyBg = isDark ? '#23211D' : '#F2EFE6';
-  const mutedInk = isDark ? '#9E9A8F' : '#6B6860';
-  const ink = isDark ? '#EBE7DC' : '#171614';
+  const emptyBg = isDark ? '#1A222A' : '#F4F6F6';
+  const mutedInk = isDark ? '#9AA4AE' : '#5E666E';
+  const ink = isDark ? '#EBEEF1' : '#12161A';
 
   const { daypartMatrix, peakHour, peakWeekday } = data.rhythm;
   const maxCell = Math.max(1, ...daypartMatrix.map((c) => c.count));
@@ -744,7 +756,7 @@ export const HabitRhythmHeatmap: React.FC<{
         </span>
       </div>
 
-      <div className="grid grid-cols-[62px_repeat(7,1fr)] gap-1.5 items-center text-[10px] font-sans">
+      <div className="grid grid-cols-[62px_repeat(7,1fr)] gap-1.5 items-center text-[11px] font-sans">
         <div />
         {weekdays.map((wd) => (
           <div key={wd} className="text-center font-medium" style={{ color: mutedInk }}>
@@ -753,7 +765,7 @@ export const HabitRhythmHeatmap: React.FC<{
         ))}
         {dayparts.map((dp) => (
           <React.Fragment key={dp.key}>
-            <div className="pr-1 text-[10px]" style={{ color: mutedInk }}>
+            <div className="pr-1 text-[11px]" style={{ color: mutedInk }}>
               {dp.label}
             </div>
             {weekdays.map((wd, wIdx) => {
@@ -766,11 +778,11 @@ export const HabitRhythmHeatmap: React.FC<{
                 <div
                   key={`${dp.key}-${wIdx}`}
                   title={`${wd} ${dp.label} WITA: ${count} scrobbles`}
-                  className="h-5 flex items-center justify-center tabular-nums text-[9px] font-medium"
+                  className="h-5 flex items-center justify-center tabular-nums text-[11px] font-medium"
                   style={{
                     backgroundColor: count === 0 ? emptyBg : accent,
                     opacity: count === 0 ? 1 : ratio,
-                    color: count === 0 ? mutedInk : isDark ? '#141311' : '#FBF9F4',
+                    color: count === 0 ? mutedInk : isDark ? '#0C1014' : '#FAFAF7',
                   }}
                 >
                   {count > 0 && count === maxCell ? count : ''}
@@ -780,7 +792,7 @@ export const HabitRhythmHeatmap: React.FC<{
           </React.Fragment>
         ))}
       </div>
-      <div className="text-[10px] font-sans flex justify-between" style={{ color: mutedInk }}>
+      <div className="text-[11px] font-sans flex justify-between" style={{ color: mutedInk }}>
         <span>Cell shade indicates intensity relative to peak block</span>
         {peakHour && (
           <span style={{ color: ink }} className="font-medium tabular-nums">

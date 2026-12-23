@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart2,
-  Copy,
+  Check,
+  ChevronDown,
   Download,
   FileText,
-  FolderOpen,
   Lock,
   MessageSquare,
+  MoreHorizontal,
   Plus,
   Redo2,
   Save,
@@ -16,6 +17,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { Dialog } from '../components/ui/Dialog.tsx';
+import { Button } from '../components/ui/Button.tsx';
+import { WorkbenchToolbar } from '../components/WorkbenchToolbar.tsx';
 import type {
   ContinuityFlowDataset,
   DataQueryResult,
@@ -43,6 +47,13 @@ import { buildContinuityPeriods, toRequestPeriods } from '../viz/continuity/peri
 import { VisualizationRenderer } from '../viz/VisualizationRenderer.tsx';
 import { WorkbenchInspector } from '../components/WorkbenchInspector.tsx';
 import { exportWorkbenchAsPng, exportWorkbenchAsSvg } from '../lib/exportWorkbench.ts';
+import {
+  computeWorkspaceGuideRects,
+  getWorkspaceGuideSnapLines,
+  normalizeWorkspaceGuides,
+  snapRectToGuides,
+  snapSizeToGuides,
+} from '../../shared/guides.ts';
 
 interface WorkbenchViewProps {
   workspaceIdFromUrl: string | null;
@@ -50,6 +61,30 @@ interface WorkbenchViewProps {
   onNavigateWorkspace: (id: string | null) => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
+
+const getAttachedEditorialIds = (blocks: WorkspaceBlock[], selectedIds: string[]): Set<string> => {
+  const selectedVizIds = new Set(
+    blocks
+      .filter((b) => b.kind === 'visualization' && selectedIds.includes(b.id))
+      .map((b) => b.id)
+  );
+  const attachedIds = new Set<string>();
+  blocks.forEach((b) => {
+    if (b.kind === 'editorial' && b.attachedToBlockId && selectedVizIds.has(b.attachedToBlockId)) {
+      attachedIds.add(b.id);
+    }
+  });
+  return attachedIds;
+};
+
+const clearDanglingAttachments = (blocks: WorkspaceBlock[]): WorkspaceBlock[] => {
+  const ids = new Set(blocks.map((b) => b.id));
+  return blocks.map((b) =>
+    b.kind === 'editorial' && b.attachedToBlockId && !ids.has(b.attachedToBlockId)
+      ? { ...b, attachedToBlockId: null }
+      : b
+  );
+};
 
 const ContinuityFlowBlockContent: React.FC<{
   block: VisualizationBlock;
@@ -181,21 +216,21 @@ const ContinuityFlowBlockContent: React.FC<{
   return (
     <div className="w-full h-full flex flex-col p-3 overflow-hidden">
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
-        <div className="font-display text-xs font-bold text-[#111111] dark:text-[#E1DCC9] truncate">
+        <div className="font-display text-xs font-bold text-ink truncate">
           {block.title}
         </div>
-        <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] shrink-0">
+        <div className="font-mono text-[11px] text-ink-muted shrink-0">
           {cfConfig.refreshMode === 'snapshot' ? 'continuity_flow · snapshot' : 'continuity_flow'}
         </div>
       </div>
       <div ref={containerRef} className="flex-1 min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
         {loading && (
-          <span className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
+          <span className="text-[11px] font-mono text-ink-muted">
             Loading Continuity Flow…
           </span>
         )}
         {!loading && error && (
-          <span className="text-[11px] font-mono text-[#DC2626] dark:text-[#F87171]">{error}</span>
+          <span className="text-[11px] font-mono text-danger">{error}</span>
         )}
         {!loading && !error && rendered && (
           <div className="w-full h-full min-w-0 min-h-0">
@@ -251,8 +286,8 @@ const StandardVizBlockContent: React.FC<{ block: VisualizationBlock; refreshToke
   return (
     <div className="w-full h-full flex flex-col p-3 overflow-hidden">
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
-        <div className="font-display text-xs font-bold text-[#111111] dark:text-[#E1DCC9] truncate">{block.title}</div>
-        <div className="font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A] shrink-0">
+        <div className="font-display text-xs font-bold text-ink truncate">{block.title}</div>
+        <div className="font-mono text-[11px] text-ink-muted shrink-0">
           {block.config.model}
         </div>
       </div>
@@ -296,6 +331,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [mobileView, setMobileView] = useState<'canvas' | 'inspector'>('canvas');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [isExportingCanvas, setIsExportingCanvas] = useState(false);
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [insertMenuOpen, setInsertMenuOpen] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   // Undo / Redo stacks (canvas & block config only)
   const [undoStack, setUndoStack] = useState<WorkspaceConfig[]>([]);
@@ -304,6 +342,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const wsMenuRef = useRef<HTMLDivElement | null>(null);
+  const insertMenuRef = useRef<HTMLDivElement | null>(null);
   const activeWsRef = useRef<WorkspaceConfig | null>(activeWs);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
@@ -439,8 +479,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const handleDeleteWorkspace = async () => {
     if (!activeWs) return;
+    setDeleteDialogOpen(false);
     try {
       const deletedId = activeWs.id;
+      const deletedName = activeWs.name;
       await api.deleteWorkspace(deletedId);
       await clearWorkspaceDraft(deletedId);
       const remaining = await loadWorkspaceList();
@@ -450,11 +492,52 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         setActiveWs(null);
         onNavigateWorkspace(null);
       }
-      onNotify('Workspace deleted.');
+      onNotify(`Deleted “${deletedName}”.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to delete workspace', 'error');
+      onNotify(err instanceof Error ? err.message : 'Could not delete the workspace. Your saved plays are unchanged.', 'error');
     }
   };
+
+  const handleFitCanvas = useCallback(() => {
+    const vp = viewportRef.current;
+    const ws = activeWsRef.current;
+    if (!vp || !ws) return;
+    const fitW = (vp.clientWidth - 48) / Math.max(1, ws.canvas.width);
+    const fitH = (vp.clientHeight - 48) / Math.max(1, ws.canvas.height);
+    const next = Math.min(1, Math.max(0.25, Math.min(fitW, fitH)));
+    setZoom(Number(next.toFixed(2)));
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  useEffect(() => {
+    if (!activeWs || typeof window === 'undefined') return;
+    if (window.innerWidth >= 1024) return;
+    const t = setTimeout(handleFitCanvas, 80);
+    return () => clearTimeout(t);
+  }, [activeWs?.id, handleFitCanvas]);
+
+  useEffect(() => {
+    if (!wsMenuOpen && !insertMenuOpen && !exportMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (wsMenuRef.current && !wsMenuRef.current.contains(target)) setWsMenuOpen(false);
+      if (insertMenuRef.current && !insertMenuRef.current.contains(target)) setInsertMenuOpen(false);
+      if (exportMenuRef.current && !exportMenuRef.current.contains(target)) setExportMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setWsMenuOpen(false);
+        setInsertMenuOpen(false);
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [wsMenuOpen, insertMenuOpen, exportMenuOpen]);
 
   const handleExplicitSave = async () => {
     if (!activeWs) return;
@@ -596,7 +679,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         e.preventDefault();
         mutateWorkspace((ws) => ({
           ...ws,
-          blocks: ws.blocks.filter((b) => !selectedIds.includes(b.id)),
+          blocks: clearDanglingAttachments(ws.blocks.filter((b) => !selectedIds.includes(b.id))),
         }));
         setSelectedIds([]);
       } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -604,18 +687,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         const step = e.shiftKey ? 20 : 4;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        mutateWorkspace((ws) => ({
-          ...ws,
-          blocks: ws.blocks.map((b) =>
-            selectedIds.includes(b.id)
-              ? {
-                  ...b,
-                  x: Math.max(0, Math.min(ws.canvas.width - b.width, b.x + dx)),
-                  y: Math.max(0, Math.min(ws.canvas.height - b.height, b.y + dy)),
-                }
-              : b
-          ),
-        }));
+        mutateWorkspace((ws) => {
+          const attachedIds = getAttachedEditorialIds(ws.blocks, selectedIds);
+          return {
+            ...ws,
+            blocks: ws.blocks.map((b) =>
+              selectedIds.includes(b.id) || attachedIds.has(b.id)
+                ? {
+                    ...b,
+                    x: Math.max(0, Math.min(ws.canvas.width - b.width, b.x + dx)),
+                    y: Math.max(0, Math.min(ws.canvas.height - b.height, b.y + dy)),
+                  }
+                : b
+            ),
+          };
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -655,6 +741,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         ws.canvas.snapToGrid
           ? Math.round(v / ws.canvas.gridSize) * ws.canvas.gridSize
           : Math.round(v);
+      const wsGuides = normalizeWorkspaceGuides(ws.canvas.guides);
+      const guideLines =
+        ws.canvas.snapToGuides && wsGuides.enabled
+          ? getWorkspaceGuideSnapLines(ws.canvas, wsGuides)
+          : null;
+      const guideThreshold = Math.max(4, 8 / Math.max(0.25, curZoom));
 
       if (drag.type === 'move') {
         setActiveWs((prev) => {
@@ -664,10 +756,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             blocks: prev.blocks.map((b) => {
               const init = drag.initialBlocks.get(b.id);
               if (!init) return b;
+              let nextX = snap(init.x + dx);
+              let nextY = snap(init.y + dy);
+              if (guideLines) {
+                const snapped = snapRectToGuides(
+                  nextX,
+                  nextY,
+                  b.width,
+                  b.height,
+                  guideLines,
+                  guideThreshold
+                );
+                nextX = snapped.x;
+                nextY = snapped.y;
+              }
               return {
                 ...b,
-                x: Math.max(0, Math.min(prev.canvas.width - b.width, snap(init.x + dx))),
-                y: Math.max(0, Math.min(prev.canvas.height - b.height, snap(init.y + dy))),
+                x: Math.max(0, Math.min(prev.canvas.width - b.width, nextX)),
+                y: Math.max(0, Math.min(prev.canvas.height - b.height, nextY)),
               };
             }),
           };
@@ -686,9 +792,23 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 b.kind === 'visualization'
                   ? getVisualizationConstraints(b.config.model)
                   : EDITORIAL_MIN_DIMENSIONS;
+              let nextW = snap(init.w + dx);
+              let nextH = snap(init.h + dy);
+              if (guideLines) {
+                const snapped = snapSizeToGuides(
+                  b.x,
+                  b.y,
+                  nextW,
+                  nextH,
+                  guideLines,
+                  guideThreshold
+                );
+                nextW = snapped.width;
+                nextH = snapped.height;
+              }
               const clamped = clampBlockDimensionsToCanvas(
-                snap(init.w + dx),
-                snap(init.h + dy),
+                nextW,
+                nextH,
                 b.x,
                 b.y,
                 prev.canvas.width,
@@ -861,290 +981,55 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden">
-      {/* Workbench Permanent Top Toolbar */}
-      <div className="sticky top-0 z-30 bg-[#FFFFFF] dark:bg-[#1A1A18] border-b border-[#DDDCD5] dark:border-[#333330] px-4 md:px-6 pt-11 pb-2 md:py-2 md:pr-[356px] flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <FolderOpen className="w-3.5 h-3.5 text-[#5C5C58] dark:text-[#A1A19A]" aria-hidden="true" />
-            <select
-              aria-label="Active Workspace"
-              value={activeWs?.id || ''}
-              onChange={(e) => e.target.value && openWorkspace(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-medium bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9]"
-            >
-              {workspaces.length === 0 && <option value="">No workspaces yet</option>}
-              {workspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleCreateBlankWorkspace}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>New Blank</span>
-          </button>
-
-          {activeWs && (
-            <>
-              <input
-                type="text"
-                aria-label="Workspace Name"
-                value={activeWs.name}
-                onChange={(e) => mutateWorkspace((ws) => ({ ...ws, name: e.target.value }), false)}
-                className="px-2.5 py-1.5 text-xs font-semibold bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] w-40"
-              />
-              <button
-                type="button"
-                title="Duplicate Workspace"
-                onClick={handleDuplicateWorkspace}
-                className="p-1.5 border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] cursor-pointer"
-              >
-                <Copy className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                title="Delete Workspace"
-                onClick={handleDeleteWorkspace}
-                className="p-1.5 border border-[#DDDCD5] dark:border-[#333330] text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/10 dark:hover:bg-[#F87171]/15 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* Add Blocks + Undo/Redo + Save */}
-        {activeWs && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={addVisualizationBlock}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>+ Visualization</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => addEditorialBlock('title')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-            >
-              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>+ Editorial</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => addEditorialBlock('annotation')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-            >
-              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>+ Annotation</span>
-            </button>
-
-            <div className="flex items-center border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9]">
-              <button
-                type="button"
-                onClick={handleUndo}
-                disabled={undoStack.length === 0}
-                title="Undo"
-                className="p-1.5 hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleRedo}
-                disabled={redoStack.length === 0}
-                title="Redo"
-                className="p-1.5 border-l border-[#DDDCD5] dark:border-[#333330] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
-              >
-                <Redo2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="flex items-center border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9]">
-              <button
-                type="button"
-                disabled={Boolean(activeWs.canvas.locked)}
-                onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.1).toFixed(2))))}
-                title="Zoom Out"
-                className="p-1.5 hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(activeWs.canvas.locked)}
-                onClick={() => {
-                  setZoom(1);
-                  setPan({ x: 0, y: 0 });
-                }}
-                title="Reset Zoom & Pan"
-                className="px-2 text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] disabled:opacity-40 cursor-pointer"
-              >
-                {Math.round(zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(activeWs.canvas.locked)}
-                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.1).toFixed(2))))}
-                title="Zoom In"
-                className="p-1.5 border-l border-[#DDDCD5] dark:border-[#333330] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] disabled:opacity-40 cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                mutateWorkspace((ws) => ({
-                  ...ws,
-                  canvas: { ...ws.canvas, locked: !ws.canvas.locked },
-                }))
-              }
-              title={
-                activeWs.canvas.locked
-                  ? 'Unlock Canvas (Allow Pan & Zoom)'
-                  : 'Lock Canvas (Freeze Pan & Zoom)'
-              }
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border cursor-pointer whitespace-nowrap ${
-                activeWs.canvas.locked
-                  ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] font-semibold'
-                  : 'border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9]'
-              }`}
-            >
-              {activeWs.canvas.locked ? (
-                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span>{activeWs.canvas.locked ? 'Canvas Locked' : 'Lock Canvas'}</span>
-            </button>
-
-            <div ref={exportMenuRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setExportMenuOpen((v) => !v)}
-                aria-expanded={exportMenuOpen}
-                aria-haspopup="menu"
-                title="Export Workbench (SVG, PNG, JSON)"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isExportingCanvas ? 'Exporting...' : 'Export'}</span>
-              </button>
-
-              {exportMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="Workbench Export Options"
-                  className="absolute right-0 mt-1 w-48 z-50 bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#111111] dark:border-[#E1DCC9] shadow-md py-1"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleExportSvg}
-                    className="w-full px-3 py-2 text-left text-xs font-mono text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Export SVG</span>
-                    <span className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">.svg</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={isExportingCanvas}
-                    onClick={handleExportPng}
-                    className="w-full px-3 py-2 text-left text-xs font-mono text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-50 flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Export PNG (2×)</span>
-                    <span className="text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">.png</span>
-                  </button>
-                  <div className="my-1 border-t border-[#ECEBE4] dark:border-[#2A2A27]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={exportCompositionJson}
-                    className="w-full px-3 py-2 text-left text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] hover:text-[#111111] dark:hover:text-[#E1DCC9] flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Export Config</span>
-                    <span className="text-[10px]">.json</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <span className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A] px-1">
-              {saveState === 'saving'
-                ? 'Saving...'
-                : saveState === 'unsaved'
-                ? 'Unsaved draft (IndexedDB)'
-                : `Saved v${activeWs.version}`}
-            </span>
-
-            <button
-              type="button"
-              onClick={handleExplicitSave}
-              disabled={saveState === 'saving'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer whitespace-nowrap"
-            >
-              <Save className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Save</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Mobile View Switch */}
-      {activeWs && (
-        <div className="lg:hidden bg-[#FFFFFF] dark:bg-[#1A1A18] border-b border-[#DDDCD5] dark:border-[#333330] px-4 py-2 flex gap-2">
-          <button
-            type="button"
-            onClick={() => setMobileView('canvas')}
-            className={`flex-1 py-1.5 text-xs font-semibold border ${
-              mobileView === 'canvas'
-                ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3]'
-                : 'border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
-            }`}
-          >
-            Canvas View
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileView('inspector')}
-            className={`flex-1 py-1.5 text-xs font-semibold border ${
-              mobileView === 'inspector'
-                ? 'bg-[#FFE8A3] dark:bg-[#3D3519] border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3]'
-                : 'border-[#DDDCD5] dark:border-[#333330] text-[#5C5C58] dark:text-[#A1A19A]'
-            }`}
-          >
-            Inspector View
-          </button>
-        </div>
-      )}
+    <div className="flex flex-col flex-1 min-h-0 h-[calc(100dvh-52px)] lg:h-auto overflow-hidden bg-bg">
+      <WorkbenchToolbar
+        activeWs={activeWs}
+        workspaces={workspaces}
+        saveState={saveState}
+        isExportingCanvas={isExportingCanvas}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        zoom={zoom}
+        mobileView={mobileView}
+        onMobileViewChange={setMobileView}
+        onOpenWorkspace={(id) => { void openWorkspace(id); }}
+        onRenameWorkspace={(name) => mutateWorkspace((ws) => ({ ...ws, name }), false)}
+        onCreateWorkspace={() => { void handleCreateBlankWorkspace(); }}
+        onDuplicateWorkspace={() => { void handleDuplicateWorkspace(); }}
+        onRequestDelete={() => setDeleteDialogOpen(true)}
+        onInsertVisualization={addVisualizationBlock}
+        onInsertEditorial={(kind) => addEditorialBlock(kind)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onZoomBy={(delta) => setZoom((z) => Math.min(2.5, Math.max(0.25, Number((z + delta).toFixed(2))))) }
+        onResetZoom={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
+        onFit={handleFitCanvas}
+        onToggleLock={() => mutateWorkspace((ws) => ({ ...ws, canvas: { ...ws.canvas, locked: !ws.canvas.locked } }))}
+        onSave={() => { void handleExplicitSave(); }}
+        onExportSvg={handleExportSvg}
+        onExportPng={() => { void handleExportPng(); }}
+        onExportJson={exportCompositionJson}
+      />
 
       {/* Main Workbench Area: Blank Empty Prompt or Canvas + Fixed Right Inspector */}
       {!activeWs ? (
-        <div className="flex-1 flex items-center justify-center p-8 bg-[#FCF1D0] dark:bg-[#121212]">
-          <div className="max-w-md bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-8 space-y-4">
-            <h1 className="font-display text-xl font-bold text-[#111111] dark:text-[#E1DCC9]">Workbench</h1>
-            <p className="text-sm text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
-              Workspaces start blank with zero starter blocks. Create a named workspace to compose visualizations, editorial text, and annotations freely, or transfer a chart directly from Data Explorer.
+        <div className="flex-1 flex items-center justify-center p-6 md:p-12 bg-bg overflow-y-auto">
+          <div className="w-full max-w-xl border-t-2 border-ink pt-6">
+            <div className="font-mono text-[11px] leading-[14px] text-accent font-semibold">03 / Studio</div>
+            <h1 className="mt-3 font-display text-[40px] leading-[44px] md:text-[56px] md:leading-[58px] font-bold tracking-[-0.035em] text-ink">
+              Workbench
+            </h1>
+            <p className="mt-4 text-[14px] leading-[22px] text-ink-muted max-w-[56ch]">
+              Workspaces start blank with zero starter blocks. Create a named workspace to compose visualizations,
+              editorial text, and annotations freely, or transfer a chart directly from Data Explorer.
             </p>
             <button
               type="button"
               onClick={handleCreateBlankWorkspace}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer"
+              className="mt-6 inline-flex items-center gap-2 h-11 px-5 rounded-[2px] text-[14px] font-medium bg-accent text-accent-ink hover:bg-accent-hover cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Create Blank Workspace</span>
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Create blank workspace</span>
             </button>
           </div>
         </div>
@@ -1155,7 +1040,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ref={viewportRef}
             className={`flex-1 ${
               activeWs.canvas.locked ? 'overflow-hidden' : 'overflow-auto'
-            } bg-[#EFEFEA] dark:bg-[#121212] p-8 relative ${
+            } nc-desk bg-surface-muted p-4 md:p-8 relative ${
               mobileView === 'inspector' ? 'hidden lg:block' : 'block'
             }`}
             style={{ touchAction: 'none' }}
@@ -1178,14 +1063,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           >
             <div
               ref={canvasRef}
-              className="mx-auto relative border border-[#D4D4CE] dark:border-[#333330] shadow-sm origin-top-left"
+              className="mx-auto relative border border-border-strong shadow-[var(--shadow-float)] origin-top-left"
               style={{
                 width: activeWs.canvas.width,
                 height: activeWs.canvas.height,
                 backgroundColor: activeWs.canvas.backgroundColor,
                 transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 backgroundImage: activeWs.canvas.showGrid
-                  ? `radial-gradient(${activeWs.canvas.backgroundColor.toLowerCase() === '#111111' ? '#333330' : '#D8D8D2'} 1px, transparent 1px)`
+                  ? `radial-gradient(${activeWs.canvas.backgroundColor.toLowerCase() === '#111111' ? '#2B3742' : '#D5DBDE'} 1px, transparent 1px)`
                   : undefined,
                 backgroundSize: activeWs.canvas.showGrid
                   ? `${activeWs.canvas.gridSize}px ${activeWs.canvas.gridSize}px`
@@ -1208,30 +1093,94 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 }
               }}
             >
-              {activeWs.blocks.length === 0 && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              {(() => {
+                const guides = normalizeWorkspaceGuides(activeWs.canvas.guides);
+                if (!guides.enabled) return null;
+                const rects = computeWorkspaceGuideRects(activeWs.canvas, guides);
+                if (rects.length === 0) return null;
+                const isDarkBg = activeWs.canvas.backgroundColor.toLowerCase() === '#111111';
+                return (
                   <div
-                    className={`text-center space-y-1 ${
-                      activeWs.canvas.backgroundColor.toLowerCase() === '#111111'
-                        ? 'text-[#A1A19A]'
-                        : 'text-[#5C5C58]'
-                    }`}
+                    className="absolute inset-0 pointer-events-none overflow-hidden"
+                    style={{ zIndex: 0 }}
+                    aria-hidden="true"
                   >
-                    <div
-                      className={`font-display text-sm font-semibold ${
-                        activeWs.canvas.backgroundColor.toLowerCase() === '#111111'
-                          ? 'text-[#E1DCC9]'
-                          : 'text-[#111111]'
-                      }`}
-                    >
-                      Blank Canvas ({activeWs.canvas.width} × {activeWs.canvas.height})
+                    {rects.map((rect, idx) => (
+                      <div
+                        key={idx}
+                        className="absolute"
+                        style={{
+                          left: rect.x,
+                          top: rect.y,
+                          width: rect.width,
+                          height: rect.height,
+                          boxSizing: 'border-box',
+                          backgroundColor:
+                            guides.style === 'filled'
+                              ? isDarkBg
+                                ? 'rgba(225,220,201,0.10)'
+                                : 'rgba(17,17,17,0.06)'
+                              : 'transparent',
+                          border:
+                            guides.style === 'outline'
+                              ? `1px solid ${isDarkBg ? 'rgba(225,220,201,0.4)' : 'rgba(17,17,17,0.3)'}`
+                              : 'none',
+                        }}
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {activeWs.blocks.length === 0 && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-6">
+                  <div className="text-center space-y-2">
+                    <div className="font-display text-[28px] leading-[30px] md:text-[36px] md:leading-[38px] font-bold tracking-[-0.03em] text-ink">
+                      Blank canvas
                     </div>
-                    <div className="text-xs">
-                      Use + Visualization, + Editorial, or + Annotation above to start composing.
+                    <div className="font-mono text-[11px] leading-[14px] text-ink-muted tabular-nums">
+                      {activeWs.canvas.width} × {activeWs.canvas.height}
+                    </div>
+                    <div className="text-[12px] leading-[17px] text-ink-muted pt-1">
+                      Insert a visualization, editorial block, or annotation to start.
                     </div>
                   </div>
                 </div>
               )}
+
+              <svg
+                className="absolute inset-0 pointer-events-none overflow-visible"
+                width={activeWs.canvas.width}
+                height={activeWs.canvas.height}
+                style={{ zIndex: 0 }}
+                aria-hidden="true"
+              >
+                {activeWs.blocks.map((block) => {
+                  if (block.kind !== 'editorial' || !block.attachedToBlockId) return null;
+                  const target = activeWs.blocks.find(
+                    (b) => b.id === block.attachedToBlockId && b.kind === 'visualization'
+                  );
+                  if (!target) return null;
+                  const x1 = block.x + block.width / 2;
+                  const y1 = block.y + block.height / 2;
+                  const x2 = target.x + target.width / 2;
+                  const y2 = target.y + target.height / 2;
+                  return (
+                    <g key={`attach-${block.id}`}>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="var(--color-border-strong)"
+                        strokeWidth={1.5}
+                        strokeDasharray="4 4"
+                      />
+                      <circle cx={x2} cy={y2} r={3.5} fill="var(--color-signal)" stroke="var(--color-surface)" strokeWidth={1} />
+                    </g>
+                  );
+                })}
+              </svg>
 
               {[...activeWs.blocks]
                 .sort((a, b) => a.zIndex - b.zIndex)
@@ -1261,8 +1210,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         setSelectedIds(nextSelection);
 
                         const map = new Map<string, { x: number; y: number; w: number; h: number }>();
+                        const movedIds = new Set(nextSelection);
+                        getAttachedEditorialIds(activeWs.blocks, nextSelection).forEach((id) => movedIds.add(id));
                         activeWs.blocks.forEach((b) => {
-                          if (nextSelection.includes(b.id)) {
+                          if (movedIds.has(b.id)) {
                             map.set(b.id, { x: b.x, y: b.y, w: b.width, h: b.height });
                           }
                         });
@@ -1278,8 +1229,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       }}
                       className={`absolute select-none group cursor-grab active:cursor-grabbing ${
                         isSelected
-                          ? 'ring-2 ring-[#111111] dark:ring-[#FFE8A3]'
-                          : 'hover:ring-1 hover:ring-[#5C5C58] dark:hover:ring-[#A1A19A]'
+                          ? 'ring-2 ring-accent'
+                          : 'hover:ring-1 hover:ring-ink-muted'
                       }`}
                       style={{
                         left: block.x,
@@ -1291,7 +1242,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       }}
                     >
                       {block.kind === 'visualization' ? (
-                        <div className="w-full h-full bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] pointer-events-none">
+                        <div className="w-full h-full bg-surface border border-border pointer-events-none">
                           <VizBlockContent block={block} refreshToken={refreshToken} />
                         </div>
                       ) : (
@@ -1343,7 +1294,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                               targetId: block.id,
                             };
                           }}
-                          className="absolute -right-1.5 -bottom-1.5 w-4 h-4 bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] cursor-nwse-resize"
+                          className="absolute -right-1.5 -bottom-1.5 w-4 h-4 bg-accent border border-accent-ink cursor-nwse-resize"
                           style={{ touchAction: 'none' }}
                           title="Resize block"
                         />
@@ -1357,7 +1308,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {/* Permanent Fixed Right-Side Inspector Panel */}
           <aside
             aria-label="Contextual Inspector"
-            className={`w-full lg:w-[340px] bg-[#FFFFFF] dark:bg-[#1A1A18] border-l border-[#DDDCD5] dark:border-[#333330] overflow-y-auto shrink-0 ${
+            className={`w-full lg:w-[320px] bg-surface border-l border-border overflow-y-auto shrink-0 ${
               mobileView === 'canvas' ? 'hidden lg:block' : 'block'
             }`}
           >
@@ -1395,7 +1346,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onDeleteSelected={() => {
                 mutateWorkspace((ws) => ({
                   ...ws,
-                  blocks: ws.blocks.filter((b) => !selectedIds.includes(b.id)),
+                  blocks: clearDanglingAttachments(ws.blocks.filter((b) => !selectedIds.includes(b.id))),
                 }));
                 setSelectedIds([]);
               }}
@@ -1473,6 +1424,23 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </aside>
         </div>
       )}
+      <Dialog
+        open={deleteDialogOpen}
+        title={activeWs ? `Delete “${activeWs.name}”?` : 'Delete workspace?'}
+        description="The canvas and local draft are removed. This cannot be undone."
+        onClose={() => setDeleteDialogOpen(false)}
+        footer={
+          <>
+            <Button variant="secondary" data-autofocus onClick={() => setDeleteDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={() => { void handleDeleteWorkspace(); }}>
+              Delete workspace
+            </Button>
+          </>
+        }
+      />
+
     </div>
   );
 };

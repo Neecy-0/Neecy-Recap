@@ -1,38 +1,59 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, Download, FileText, Image as ImageIcon, Loader2 } from 'lucide-react';
-import type { BookletDocument } from '../../../shared/types.ts';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, FileText, Image as ImageIcon } from 'lucide-react';
+import type { BookletDocument, BookletReportType } from '../../../shared/types.ts';
 import {
   exportBookletAsPdf,
   exportBookletPagesAsPng,
 } from '../../lib/exportBooklet.ts';
 import { BookletPageRenderer } from './BookletPageRenderer.tsx';
-import { getEditionPalette } from './editorialTheme.ts';
+import { Button } from '../ui/Button.tsx';
+import { StatusBadge } from '../ui/StatusBadge.tsx';
 
 interface BookletReaderProps {
   doc: BookletDocument;
   onNotify?: (msg: string, tone?: 'info' | 'error') => void;
 }
 
+const EDITION_TEXT: Record<BookletReportType, string> = {
+  weekly: 'text-[var(--color-edition-weekly)]',
+  monthly: 'text-[var(--color-edition-monthly)]',
+  yearly: 'text-[var(--color-edition-yearly)]',
+};
+
+const PAGE_WIDTH = 540;
+const PAGE_HEIGHT = 960;
+
 export const BookletReader: React.FC<BookletReaderProps> = ({ doc, onNotify }) => {
-  // Desktop shows 2 spreads: 0 -> Pages [1, 2], 1 -> Pages [3, 4]
-  // Mobile shows 1 page at a time: 0..3 -> Pages 1..4
   const [mobilePageIdx, setMobilePageIdx] = useState(0);
   const [desktopSpreadIdx, setDesktopSpreadIdx] = useState(0);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportStatus, setExportStatus] = useState<'idle' | 'png' | 'pdf'>('idle');
   const [notesOpen, setNotesOpen] = useState(false);
+  const [fitMobile, setFitMobile] = useState(false);
+  const [scrollerWidth, setScrollerWidth] = useState(0);
 
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   const offscreenPageRefs = useRef<(HTMLDivElement | null)[]>([null, null, null, null]);
-
-  const palette = getEditionPalette(doc.period.reportType);
 
   // Reset to first spread / page whenever a newly generated booklet arrives
   useEffect(() => {
     setMobilePageIdx(0);
     setDesktopSpreadIdx(0);
     setExportMenuOpen(false);
+    scrollerRef.current?.scrollTo({ left: 0 });
   }, [doc.id]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const update = () => setScrollerWidth(el.clientWidth - 32);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -64,11 +85,11 @@ export const BookletReader: React.FC<BookletReaderProps> = ({ doc, onNotify }) =
       await exportBookletPagesAsPng(getExportNodes(), doc, indices);
       onNotify?.(
         indices.length === 4
-          ? `Exported all 4 pages of "${doc.period.periodLabel}" as PNG.`
-          : `Exported Page 0${indices[0] + 1}/04 of "${doc.period.periodLabel}" as PNG.`
+          ? `Exported all 4 pages of “${doc.period.periodLabel}” as PNG.`
+          : `Exported page 0${indices[0] + 1}/04 of “${doc.period.periodLabel}” as PNG.`
       );
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : 'Booklet PNG export failed', 'error');
+      onNotify?.(err instanceof Error ? err.message : 'Could not export the booklet as PNG. Try again.', 'error');
     } finally {
       setExportStatus('idle');
     }
@@ -80,76 +101,101 @@ export const BookletReader: React.FC<BookletReaderProps> = ({ doc, onNotify }) =
     setExportMenuOpen(false);
     try {
       await exportBookletAsPdf(getExportNodes(), doc);
-      onNotify?.(`Exported "${doc.period.periodLabel}" 4-page Booklet as PDF.`);
+      onNotify?.(`Exported “${doc.period.periodLabel}” as a 4-page PDF.`);
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : 'Booklet PDF export failed', 'error');
+      onNotify?.(err instanceof Error ? err.message : 'Could not export the booklet as PDF. Try again.', 'error');
     } finally {
       setExportStatus('idle');
     }
   };
 
+  const scrollToMobilePage = (idx: number) => {
+    const clamped = Math.max(0, Math.min(doc.pages.length - 1, idx));
+    setMobilePageIdx(clamped);
+    const el = scrollerRef.current;
+    const target = el?.querySelector<HTMLElement>(`[data-page-idx="${clamped}"]`);
+    if (el && target) {
+      el.scrollTo({ left: target.offsetLeft - el.offsetLeft - 16, behavior: 'smooth' });
+    }
+  };
+
+  // Arrow keys flip the spread on desktop and the page on small screens.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      const delta = e.key === 'ArrowRight' ? 1 : -1;
+      if (window.innerWidth >= 1024) {
+        setDesktopSpreadIdx((s) => Math.max(0, Math.min(1, s + delta)));
+      } else {
+        scrollToMobilePage(mobilePageIdx + delta);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const leftPage = doc.pages[desktopSpreadIdx * 2];
   const rightPage = doc.pages[desktopSpreadIdx * 2 + 1];
-  const activeMobilePage = doc.pages[mobilePageIdx];
   const isExporting = exportStatus !== 'idle';
+  const fitScale = scrollerWidth > 0 ? Math.min(1, scrollerWidth / PAGE_WIDTH) : 1;
 
   return (
-    <section aria-label={`Booklet Reader: ${doc.period.periodLabel}`} className="space-y-5">
-      {/* Edition Metadata & Reader Controls Bar */}
-      <div className="bg-[#FBF9F4] dark:bg-[#181714] border border-[#DDD7C9] dark:border-[#2E2C27] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="font-sans text-[11px] text-[#6B6860] dark:text-[#9E9A8F]">
-            {doc.period.timezoneLabel} · {doc.period.rangeDisplay}
-          </div>
-          <div className="font-serif font-medium text-lg sm:text-xl text-[#171614] dark:text-[#EBE7DC]">
+    <section aria-label={`Booklet reader: ${doc.period.periodLabel}`} className="space-y-4 md:space-y-5">
+      {/* Sticky edition bar */}
+      <div
+        ref={exportMenuRef}
+        className="sticky top-[52px] lg:top-0 z-20 bg-paper border-t-2 border-ink border-x border-b border-paper-border rounded-none px-4 py-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between"
+      >
+        <div className="min-w-0">
+          <div className="font-mono text-[11px] leading-[14px] text-ink-muted">Published edition</div>
+          <div className="mt-0.5 font-serif font-medium text-[20px] leading-[26px] text-ink truncate">
             {doc.period.periodLabel}
-            <span
-              className="ml-2.5 font-mono text-[10px] tracking-[0.08em] uppercase align-middle dark:hidden"
-              style={{ color: palette.accentLight }}
-            >
-              {doc.period.status}
-            </span>
-            <span
-              className="ml-2.5 font-mono text-[10px] tracking-[0.08em] uppercase align-middle hidden dark:inline"
-              style={{ color: palette.accentDark }}
-            >
-              {doc.period.status}
-            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] leading-[16px] text-ink-muted">
+            <span className={EDITION_TEXT[doc.period.reportType]}>{doc.period.status}</span>
+            <span aria-hidden="true">·</span>
+            <span>{doc.period.rangeDisplay}</span>
+            <span aria-hidden="true">·</span>
+            <span>{doc.period.timezoneLabel}</span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-between lg:justify-end">
-          {/* Desktop Spread Navigation (hidden < lg) */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Desktop spread navigation */}
           <div className="hidden lg:flex items-center gap-2">
             <button
               type="button"
               disabled={desktopSpreadIdx === 0}
               onClick={() => setDesktopSpreadIdx((s) => Math.max(0, s - 1))}
-              className="h-9 px-3 inline-flex items-center gap-1.5 border border-[#D8D2C5] dark:border-[#36332D] bg-[#FFFFFF] dark:bg-[#22201C] text-xs font-sans font-medium disabled:opacity-40 hover:border-[#171614] dark:hover:border-[#EBE7DC] transition-colors cursor-pointer"
+              aria-label="Previous spread"
+              className="inline-flex items-center justify-center w-11 h-11 border border-border-strong rounded-[2px] bg-surface text-ink hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Previous</span>
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
 
-            <div className="flex items-center border border-[#D8D2C5] dark:border-[#36332D] font-sans text-xs">
+            <div className="flex items-center border border-border-strong rounded-[2px] overflow-hidden">
               <button
                 type="button"
+                aria-pressed={desktopSpreadIdx === 0}
                 onClick={() => setDesktopSpreadIdx(0)}
-                className={`h-9 px-3 cursor-pointer transition-colors ${
+                className={`h-11 px-3 text-[13px] font-medium cursor-pointer ${
                   desktopSpreadIdx === 0
-                    ? 'bg-[#171614] dark:bg-[#EBE7DC] font-semibold text-[#FBF9F4] dark:text-[#171614]'
-                    : 'bg-[#FFFFFF] dark:bg-[#22201C] text-[#6B6860] dark:text-[#9E9A8F]'
+                    ? 'bg-accent-soft text-ink font-semibold'
+                    : 'bg-surface text-ink-muted hover:text-ink'
                 }`}
               >
                 Pages 01–02
               </button>
               <button
                 type="button"
+                aria-pressed={desktopSpreadIdx === 1}
                 onClick={() => setDesktopSpreadIdx(1)}
-                className={`h-9 px-3 border-l border-[#D8D2C5] dark:border-[#36332D] cursor-pointer transition-colors ${
+                className={`h-11 px-3 text-[13px] font-medium border-l border-border-strong cursor-pointer ${
                   desktopSpreadIdx === 1
-                    ? 'bg-[#171614] dark:bg-[#EBE7DC] font-semibold text-[#FBF9F4] dark:text-[#171614]'
-                    : 'bg-[#FFFFFF] dark:bg-[#22201C] text-[#6B6860] dark:text-[#9E9A8F]'
+                    ? 'bg-accent-soft text-ink font-semibold'
+                    : 'bg-surface text-ink-muted hover:text-ink'
                 }`}
               >
                 Pages 03–04
@@ -160,107 +206,107 @@ export const BookletReader: React.FC<BookletReaderProps> = ({ doc, onNotify }) =
               type="button"
               disabled={desktopSpreadIdx === 1}
               onClick={() => setDesktopSpreadIdx((s) => Math.min(1, s + 1))}
-              className="h-9 px-3 inline-flex items-center gap-1.5 border border-[#D8D2C5] dark:border-[#36332D] bg-[#FFFFFF] dark:bg-[#22201C] text-xs font-sans font-medium disabled:opacity-40 hover:border-[#171614] dark:hover:border-[#EBE7DC] transition-colors cursor-pointer"
+              aria-label="Next spread"
+              className="inline-flex items-center justify-center w-11 h-11 border border-border-strong rounded-[2px] bg-surface text-ink hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <span>Next</span>
-              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
-          {/* Mobile Single-Page Navigation (visible < lg, >=44px touch targets) */}
-          <div className="flex lg:hidden items-center justify-between flex-1 sm:flex-initial gap-2">
+          {/* Mobile snap page navigation */}
+          <div className="flex lg:hidden items-center gap-1.5 flex-wrap">
             <button
               type="button"
               disabled={mobilePageIdx === 0}
-              onClick={() => setMobilePageIdx((p) => Math.max(0, p - 1))}
-              className="min-h-[44px] px-3 inline-flex items-center gap-1 border border-[#D8D2C5] dark:border-[#36332D] bg-[#FFFFFF] dark:bg-[#22201C] text-xs font-sans font-medium disabled:opacity-40 cursor-pointer"
+              onClick={() => scrollToMobilePage(mobilePageIdx - 1)}
+              aria-label="Previous page"
+              className="inline-flex items-center justify-center w-11 h-11 border border-border-strong rounded-[2px] bg-surface text-ink hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-              <span>Prev</span>
             </button>
-
-            <div className="flex items-center border border-[#D8D2C5] dark:border-[#36332D] font-sans text-xs">
+            <div className="flex items-center border border-border-strong rounded-[2px] overflow-hidden">
               {doc.pages.map((p, idx) => (
                 <button
                   key={p.folio}
                   type="button"
-                  onClick={() => setMobilePageIdx(idx)}
-                  className={`min-h-[44px] px-2.5 ${idx > 0 ? 'border-l border-[#D8D2C5] dark:border-[#36332D]' : ''} cursor-pointer ${
+                  aria-label={`Go to page ${p.pageNumber}`}
+                  aria-pressed={mobilePageIdx === idx}
+                  onClick={() => scrollToMobilePage(idx)}
+                  className={`w-11 h-11 text-[12px] font-mono tabular-nums cursor-pointer ${
+                    idx > 0 ? 'border-l border-border-strong' : ''
+                  } ${
                     mobilePageIdx === idx
-                      ? 'bg-[#171614] dark:bg-[#EBE7DC] font-semibold text-[#FBF9F4] dark:text-[#171614]'
-                      : 'bg-[#FFFFFF] dark:bg-[#22201C] text-[#6B6860] dark:text-[#9E9A8F]'
+                      ? 'bg-accent-soft text-ink font-semibold'
+                      : 'bg-surface text-ink-muted hover:text-ink'
                   }`}
                 >
                   0{p.pageNumber}
                 </button>
               ))}
             </div>
-
             <button
               type="button"
-              disabled={mobilePageIdx === 3}
-              onClick={() => setMobilePageIdx((p) => Math.min(3, p + 1))}
-              className="min-h-[44px] px-3 inline-flex items-center gap-1 border border-[#D8D2C5] dark:border-[#36332D] bg-[#FFFFFF] dark:bg-[#22201C] text-xs font-sans font-medium disabled:opacity-40 cursor-pointer"
+              disabled={mobilePageIdx >= doc.pages.length - 1}
+              onClick={() => scrollToMobilePage(mobilePageIdx + 1)}
+              aria-label="Next page"
+              className="inline-flex items-center justify-center w-11 h-11 border border-border-strong rounded-[2px] bg-surface text-ink hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <span>Next</span>
               <ChevronRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-pressed={fitMobile}
+              onClick={() => setFitMobile((v) => !v)}
+              className={`h-11 px-3 rounded-[2px] border text-[13px] font-medium cursor-pointer ${
+                fitMobile
+                  ? 'bg-accent-soft border-accent text-ink font-semibold'
+                  : 'border-border-strong bg-surface text-ink-muted hover:text-ink'
+              }`}
+            >
+              {fitMobile ? 'Fit on' : 'Fit page'}
             </button>
           </div>
 
-          {/* Booklet Export Dropdown (PNG & PDF) */}
-          <div ref={exportMenuRef} className="relative">
-            <button
-              type="button"
+          {/* Export menu */}
+          <div className="relative ml-auto lg:ml-0">
+            <Button
+              variant="primary"
+              size="md"
+              iconLeft={<Download />}
               disabled={isExporting}
-              onClick={() => setExportMenuOpen((v) => !v)}
+              loading={isExporting}
               aria-expanded={exportMenuOpen}
               aria-haspopup="menu"
-              style={{ backgroundColor: palette.accentLight }}
-              className="min-h-[44px] lg:min-h-0 lg:h-9 px-3.5 inline-flex items-center gap-1.5 text-[#FBF9F4] hover:opacity-90 disabled:opacity-60 text-xs font-sans font-semibold tracking-[0.04em] uppercase transition-opacity cursor-pointer whitespace-nowrap"
+              onClick={() => setExportMenuOpen((v) => !v)}
             >
-              {isExporting ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  <span>{exportStatus === 'pdf' ? 'Building PDF...' : 'Rendering PNG...'}</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Export</span>
-                </>
-              )}
-            </button>
+              {isExporting ? (exportStatus === 'pdf' ? 'Building PDF…' : 'Rendering PNG…') : 'Export'}
+              <ChevronDown className="w-4 h-4 -mr-1" aria-hidden="true" />
+            </Button>
 
             {exportMenuOpen && (
               <div
                 role="menu"
-                aria-label="Booklet Export Options"
-                className="absolute right-0 mt-1 w-56 z-50 bg-[#FBF9F4] dark:bg-[#1E1C18] border border-[#171614] dark:border-[#EBE7DC] shadow-lg py-1"
+                aria-label="Booklet export options"
+                className="nc-menu-panel absolute right-0 mt-1 w-60 z-50 bg-paper border border-border-strong rounded-[2px] shadow-[var(--shadow-float)] py-1"
               >
                 <button
                   type="button"
                   role="menuitem"
                   onClick={handleExportPdf}
-                  className="w-full px-3.5 py-2.5 text-left text-xs font-sans text-[#171614] dark:text-[#EBE7DC] hover:bg-[#EFEBE0] dark:hover:bg-[#2A2721] flex items-center justify-between gap-2 cursor-pointer"
+                  className="w-full h-11 md:h-9 px-3 text-left text-[13px] text-ink hover:bg-surface-muted flex items-center gap-2 cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-2 font-semibold">
-                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Export PDF (4 Pages)</span>
-                  </span>
-                  <span className="font-mono text-[10px] text-[#6B6860] dark:text-[#9E9A8F]">.pdf</span>
+                  <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Export PDF (4 pages)
                 </button>
-                <div className="my-1 border-t border-[#E6E1D6] dark:border-[#2D2B26]" />
+                <div className="my-1 border-t border-paper-rule" />
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => handleExportPng([0, 1, 2, 3])}
-                  className="w-full px-3.5 py-2 text-left text-xs font-sans text-[#171614] dark:text-[#EBE7DC] hover:bg-[#EFEBE0] dark:hover:bg-[#2A2721] flex items-center justify-between gap-2 cursor-pointer"
+                  className="w-full h-11 md:h-9 px-3 text-left text-[13px] text-ink hover:bg-surface-muted flex items-center gap-2 cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Export PNG (All 4 Pages)</span>
-                  </span>
-                  <span className="font-mono text-[10px] text-[#6B6860] dark:text-[#9E9A8F]">.png</span>
+                  <ImageIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Export PNG (all 4 pages)
                 </button>
                 <button
                   type="button"
@@ -272,13 +318,10 @@ export const BookletReader: React.FC<BookletReaderProps> = ({ doc, onNotify }) =
                         : [mobilePageIdx]
                     )
                   }
-                  className="w-full px-3.5 py-2 text-left text-xs font-sans text-[#6B6860] dark:text-[#9E9A8F] hover:bg-[#EFEBE0] dark:hover:bg-[#2A2721] hover:text-[#171614] dark:hover:text-[#EBE7DC] flex items-center justify-between gap-2 cursor-pointer"
+                  className="w-full h-11 md:h-9 px-3 text-left text-[13px] text-ink-muted hover:bg-surface-muted hover:text-ink flex items-center gap-2 cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Export Current View</span>
-                  </span>
-                  <span className="font-mono text-[10px]">.png</span>
+                  <ImageIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Export current view
                 </button>
               </div>
             )}
@@ -286,63 +329,113 @@ export const BookletReader: React.FC<BookletReaderProps> = ({ doc, onNotify }) =
         </div>
       </div>
 
-      {/* Desktop 2-Page Spread View (larger editorial 9:16 portrait pages side by side) */}
-      <div className="hidden lg:grid lg:grid-cols-2 gap-7 max-w-[1220px] mx-auto">
-        {leftPage && <BookletPageRenderer doc={doc} page={leftPage} />}
-        {rightPage && <BookletPageRenderer doc={doc} page={rightPage} />}
+      {/* Desktop 2-page spread */}
+      <div className="hidden lg:block max-w-[1220px] mx-auto">
+        <div className="flex items-center justify-between gap-4 pb-3 font-mono text-[11px] leading-[14px] text-ink-muted tabular-nums">
+          <span>Spread {desktopSpreadIdx === 0 ? '01–02' : '03–04'} / 04</span>
+          <span className="hidden xl:inline">Use ← → to turn the spread</span>
+          <span>{doc.period.periodLabel}</span>
+        </div>
+        <div key={desktopSpreadIdx} className="nc-view-enter grid grid-cols-2 gap-7">
+          {leftPage && <BookletPageRenderer doc={doc} page={leftPage} />}
+          {rightPage && <BookletPageRenderer doc={doc} page={rightPage} />}
+        </div>
       </div>
 
-      {/* Mobile / Tablet Single-Page View (1 portrait 9:16 page at a time, zero horizontal overflow) */}
-      <div className="lg:hidden max-w-[540px] mx-auto">
-        {activeMobilePage && <BookletPageRenderer doc={doc} page={activeMobilePage} />}
-      </div>
-
-      {/* Offscreen uniform 9:16 (540x960) staging container for crisp PNG & 4-page PDF export */}
+      {/* Mobile horizontal snap scroller (1:1 pages, or Fit toggle) */}
       <div
-        aria-hidden="true"
-        className="fixed -left-[9999px] top-0 pointer-events-none select-none flex gap-4"
+        ref={scrollerRef}
+        className="lg:hidden -mx-4 md:-mx-8 px-4 md:px-8 flex gap-4 overflow-x-auto snap-x snap-mandatory overscroll-x-contain pb-2"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const center = el.scrollLeft + el.clientWidth / 2;
+          let closest = 0;
+          let closestDist = Infinity;
+          el.querySelectorAll<HTMLElement>('[data-page-idx]').forEach((node) => {
+            const mid = node.offsetLeft - el.offsetLeft + node.offsetWidth / 2;
+            const dist = Math.abs(mid - center);
+            if (dist < closestDist) {
+              closestDist = dist;
+              closest = Number(node.dataset.pageIdx);
+            }
+          });
+          if (Number.isFinite(closest) && closest !== mobilePageIdx) setMobilePageIdx(closest);
+        }}
       >
+        {doc.pages.map((page, idx) => (
+          <div
+            key={`mobile-${page.folio}`}
+            data-page-idx={idx}
+            className="shrink-0 snap-start"
+            style={
+              fitMobile
+                ? { width: scrollerWidth || PAGE_WIDTH, height: (scrollerWidth || PAGE_WIDTH) * (PAGE_HEIGHT / PAGE_WIDTH) }
+                : { width: PAGE_WIDTH, height: PAGE_HEIGHT }
+            }
+          >
+            <div
+              style={
+                fitMobile
+                  ? { width: PAGE_WIDTH, height: PAGE_HEIGHT, transformOrigin: 'top left', transform: `scale(${fitScale})` }
+                  : { width: PAGE_WIDTH, height: PAGE_HEIGHT }
+              }
+            >
+              <BookletPageRenderer doc={doc} page={page} />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Offscreen 540x960 staging for PNG and PDF export (unchanged contract) */}
+      <div aria-hidden="true" className="fixed -left-[9999px] top-0 pointer-events-none select-none flex gap-4">
         {doc.pages.map((page, idx) => (
           <div
             key={`export-${doc.id}-${page.folio}`}
             ref={(el) => {
               offscreenPageRefs.current[idx] = el;
             }}
-            style={{ width: 540, height: 960 }}
+            style={{ width: PAGE_WIDTH, height: PAGE_HEIGHT }}
           >
             <BookletPageRenderer doc={doc} page={page} />
           </div>
         ))}
       </div>
 
-      {/* Collapsible Subordinate Data Transparency Colophon */}
+      {/* Data notes disclosure */}
       {doc.limitations.length > 0 && (
-        <div className="max-w-[1220px] mx-auto border-t border-[#DFDAD0] dark:border-[#2E2C27] pt-3">
+        <div className="max-w-[1220px] mx-auto border-t border-paper-border pt-3">
           <button
             type="button"
             aria-expanded={notesOpen}
             onClick={() => setNotesOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-[11px] font-sans text-[#6B6860] dark:text-[#9E9A8F] hover:text-[#171614] dark:hover:text-[#EBE7DC] cursor-pointer"
+            className="inline-flex items-center gap-2 min-h-11 px-2 -ml-2 rounded-[2px] text-[13px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
           >
             <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${notesOpen ? 'rotate-180' : ''}`}
+              className={`w-4 h-4 transition-transform ${notesOpen ? 'rotate-180' : ''}`}
               aria-hidden="true"
             />
-            <span>Data Notes & Schema Transparency ({doc.limitations.length})</span>
+            <span>Data notes &amp; schema transparency ({doc.limitations.length})</span>
           </button>
 
           {notesOpen && (
-            <div className="mt-2.5 bg-[#FBF9F4] dark:bg-[#181714] border border-[#E6E1D6] dark:border-[#2D2B26] px-4 py-3 text-[11px] font-sans text-[#6B6860] dark:text-[#9E9A8F] space-y-1">
-              <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#171614] dark:text-[#EBE7DC]">
-                Source: Normalized Scrobbles · Reporting Authority: {doc.period.timezoneLabel}
+            <div className="mt-2 bg-paper border border-paper-border px-4 py-3 text-[13px] leading-[20px] text-ink-muted space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink">
+                <StatusBadge tone="neutral" label="Source: normalized scrobbles" />
+                <StatusBadge tone="neutral" label={`Reporting authority: ${doc.period.timezoneLabel}`} />
               </div>
-              {doc.limitations.map((note, idx) => (
-                <div key={idx}>• {note}</div>
-              ))}
+              <ul className="space-y-1 list-disc pl-5">
+                {doc.limitations.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
             </div>
           )}
         </div>
       )}
+
+      <span className="sr-only" aria-live="polite">
+        {mobilePageIdx >= 0 ? `Viewing page ${mobilePageIdx + 1} of ${doc.pages.length}.` : ''}
+      </span>
     </section>
   );
 };

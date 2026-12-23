@@ -103,7 +103,7 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
           y={originY - 7}
           fill={palette.muted}
           fontFamily={VIZ_FONT_MONO}
-          fontSize={9}
+          fontSize={11}
         >
           {ml.label}
         </text>
@@ -164,7 +164,7 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
 
       {showLegendStrip && (
         <g transform={`translate(${originX}, ${originY + gridH + 12})`}>
-          <text x={0} y={8} fill={palette.muted} fontFamily={VIZ_FONT_MONO} fontSize={8.5}>
+          <text x={0} y={8} fill={palette.muted} fontFamily={VIZ_FONT_MONO} fontSize={11}>
             0
           </text>
           {[0, 0.25, 0.5, 0.75, 1].map((lvl, idx) => (
@@ -180,7 +180,7 @@ const CalendarHeatmap: React.FC<VizModelProps> = ({
               strokeWidth={0.6}
             />
           ))}
-          <text x={80} y={8} fill={palette.muted} fontFamily={VIZ_FONT_MONO} fontSize={8.5}>
+          <text x={80} y={8} fill={palette.muted} fontFamily={VIZ_FONT_MONO} fontSize={11}>
             {formatCompactNumber(maxVal)}
           </text>
         </g>

@@ -175,6 +175,13 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
   }, [analysis.entityHistories, geometry.nodes, palette.ink]);
 
   const metricUnit = analysis.metric.unit;
+  const resolvedTitle = config.headerTitle?.trim() || title || 'Continuity Flow';
+  const resolvedSubtitle =
+    config.headerSubtitle?.trim() ||
+    subtitle ||
+    `${analysis.dimensions.map((d) => d.label).join(' + ')} · ${analysis.metric.label} · ${
+      config.topNScope === 'global' ? 'Global' : 'Per-period'
+    } Top ${config.topN}`;
 
   const statSummaryText = useMemo(() => {
     const map: Record<string, string> = {
@@ -253,50 +260,57 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
       />
 
       {/* Editorial Portrait Header */}
-      <g>
-        <text
-          x={42}
-          y={48}
-          fill={palette.ink}
-          fontFamily={VIZ_FONT_SANS}
-          fontSize={28}
-          fontWeight={700}
-          letterSpacing="-0.02em"
-        >
-          {fitLabelToWidth(title || 'Continuity Flow', Math.max(240, geometry.viewBoxWidth - 84), 26)}
-        </text>
-        <text
-          x={42}
-          y={72}
-          fill={palette.muted}
-          fontFamily={VIZ_FONT_SANS}
-          fontSize={12.5}
-        >
-          {subtitle ||
-            `${analysis.dimensions.map((d) => d.label).join(' + ')} · ${analysis.metric.label} · ${
-              config.topNScope === 'global' ? 'Global' : 'Per-period'
-            } Top ${config.topN}`}
-        </text>
-        {statSummaryText && (
-          <text
-            x={42}
-            y={94}
-            fill={palette.muted}
-            fontFamily={VIZ_FONT_MONO}
-            fontSize={11}
-          >
-            {statSummaryText}
-          </text>
-        )}
-        <line
-          x1={42}
-          y1={108}
-          x2={geometry.viewBoxWidth - 42}
-          y2={108}
-          stroke={palette.grid}
-          strokeWidth={1}
-        />
-      </g>
+      {(geometry.headerTitleY !== null ||
+        geometry.headerSubtitleY !== null ||
+        geometry.headerStatsY !== null) && (
+        <g>
+          {geometry.headerTitleY !== null && (
+            <text
+              x={42}
+              y={geometry.headerTitleY}
+              fill={palette.ink}
+              fontFamily={VIZ_FONT_SANS}
+              fontSize={28}
+              fontWeight={700}
+              letterSpacing="-0.02em"
+            >
+              {fitLabelToWidth(resolvedTitle, Math.max(240, geometry.viewBoxWidth - 84), 26)}
+            </text>
+          )}
+          {geometry.headerSubtitleY !== null && (
+            <text
+              x={42}
+              y={geometry.headerSubtitleY}
+              fill={palette.muted}
+              fontFamily={VIZ_FONT_SANS}
+              fontSize={16}
+            >
+              {resolvedSubtitle}
+            </text>
+          )}
+          {geometry.headerStatsY !== null && statSummaryText && (
+            <text
+              x={42}
+              y={geometry.headerStatsY}
+              fill={palette.muted}
+              fontFamily={VIZ_FONT_MONO}
+              fontSize={16}
+            >
+              {statSummaryText}
+            </text>
+          )}
+          {geometry.headerDividerY !== null && (
+            <line
+              x1={42}
+              y1={geometry.headerDividerY}
+              x2={geometry.viewBoxWidth - 42}
+              y2={geometry.headerDividerY}
+              stroke={palette.grid}
+              strokeWidth={1}
+            />
+          )}
+        </g>
+      )}
 
       {/* Row serpentine flow direction guides */}
       <g>
@@ -313,7 +327,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               textAnchor={dir === 'ltr' ? 'start' : 'end'}
               fill={palette.muted}
               fontFamily={VIZ_FONT_MONO}
-              fontSize={9.5}
+              fontSize={16}
               opacity={0.75}
             >
               {dir === 'ltr' ? `Row ${rIdx + 1} →` : `← Row ${rIdx + 1}`}
@@ -342,7 +356,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               textAnchor="middle"
               fill={palette.ink}
               fontFamily={VIZ_FONT_MONO}
-              fontSize={11.5}
+              fontSize={16}
               fontWeight={700}
             >
               {ph.shortLabel}
@@ -353,7 +367,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               textAnchor="middle"
               fill={palette.muted}
               fontFamily={VIZ_FONT_SANS}
-              fontSize={9.5}
+              fontSize={16}
             >
               {fitLabelToWidth(ph.label, 128, 9.5)}
             </text>
@@ -366,7 +380,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                 textAnchor="middle"
                 fill={ph.availability === 'unavailable' ? palette.semantic.unavailable : palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={16}
               >
                 {ph.availability === 'unavailable' ? 'Data unavailable' : 'No Top N activity'}
               </text>
@@ -382,7 +396,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                   textAnchor="middle"
                   fill={palette.muted}
                   fontFamily={VIZ_FONT_MONO}
-                  fontSize={8}
+                  fontSize={16}
                   opacity={0.75}
                 >
                   {lh.label}
@@ -532,7 +546,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                   textAnchor="middle"
                   fill={node.rankTextColor}
                   fontFamily={VIZ_FONT_MONO}
-                  fontSize={node.width >= 20 ? 10 : 8.5}
+                  fontSize={16}
                   fontWeight={700}
                 >
                   {node.rank}
@@ -547,7 +561,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                   textAnchor={labelAnchor}
                   fill={palette.ink}
                   fontFamily={VIZ_FONT_SANS}
-                  fontSize={10}
+                  fontSize={16}
                   fontWeight={isSelected ? 700 : 500}
                 >
                   {fitLabelToWidth(node.displayLabel, 88, 10)}
@@ -562,7 +576,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                   textAnchor={labelAnchor}
                   fill={palette.muted}
                   fontFamily={VIZ_FONT_MONO}
-                  fontSize={9}
+                  fontSize={16}
                 >
                   {`${node.metricValue} ${metricUnit}`}
                 </text>
@@ -600,7 +614,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               y={22}
               fill={palette.ink}
               fontFamily={VIZ_FONT_SANS}
-              fontSize={11.5}
+              fontSize={16}
               fontWeight={700}
             >
               Persistent Entity Key &amp; Reading Guide
@@ -611,7 +625,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               textAnchor="end"
               fill={palette.muted}
               fontFamily={VIZ_FONT_MONO}
-              fontSize={9.5}
+              fontSize={16}
             >
               {`Scale · ${geometry.pxPerMetricUnit.toFixed(2)} px/${metricUnit}`}
             </text>
@@ -631,7 +645,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                     y={0.5}
                     fill={palette.ink}
                     fontFamily={VIZ_FONT_SANS}
-                    fontSize={10}
+                    fontSize={16}
                   >
                     {fitLabelToWidth(item.label, labelMaxW, 10)}
                   </text>
@@ -641,7 +655,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                     textAnchor="end"
                     fill={palette.muted}
                     fontFamily={VIZ_FONT_MONO}
-                    fontSize={9}
+                    fontSize={16}
                   >
                     {`${item.appearances}p · ${item.total}${item.reentries > 0 ? ` · ${item.reentries}re` : ''}`}
                   </text>
@@ -667,7 +681,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               strokeWidth={4}
               strokeOpacity={0.42}
             />
-            <text x={42} y={footerY} fill={palette.muted} fontFamily={VIZ_FONT_SANS} fontSize={9.5}>
+            <text x={42} y={footerY} fill={palette.muted} fontFamily={VIZ_FONT_SANS} fontSize={16}>
               Active continuity
             </text>
             <line
@@ -685,7 +699,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
               y={footerY}
               fill={palette.muted}
               fontFamily={VIZ_FONT_SANS}
-              fontSize={9.5}
+              fontSize={16}
             >
               Re-entry trace (skipped Top N)
             </text>
@@ -696,7 +710,7 @@ export const ContinuityFlowSvgCanvas: React.FC<ContinuityFlowSvgCanvasProps> = (
                 textAnchor="end"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={8.8}
+                fontSize={16}
               >
                 Not flow-conserving · rank order strict
               </text>

@@ -116,7 +116,7 @@ const SunburstChart: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={textFill}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={8.5}
+                fontSize={11}
                 fontWeight={600}
                 className="pointer-events-none"
               >
@@ -172,7 +172,7 @@ const SunburstChart: React.FC<VizModelProps> = ({
         textAnchor="middle"
         fill={palette.muted}
         fontFamily={VIZ_FONT_MONO}
-        fontSize={8}
+        fontSize={11}
       >
         {parents.length} rings
       </text>
@@ -185,7 +185,7 @@ const SunburstChart: React.FC<VizModelProps> = ({
             return (
               <g key={p.name} transform={`translate(0, ${i * 20})`}>
                 <rect x={0} y={2} width={9} height={9} fill={pCol} />
-                <text x={14} y={10} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9.5}>
+                <text x={14} y={10} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={11}>
                   {fitLabelToWidth(p.name, legendW - 56, 9.5)} ({formatCompactNumber(p.value)})
                 </text>
               </g>

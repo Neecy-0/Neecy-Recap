@@ -98,7 +98,7 @@ export async function exportBookletPagesAsPng(
   }
   await document.fonts?.ready?.catch(() => {});
   const isDark = document.documentElement.classList.contains('dark');
-  const bg = isDark ? '#181714' : '#FBF9F4';
+  const bg = isDark ? '#101418' : '#FAFAF7';
   const slug = slugifyBooklet(doc);
   const targets = pageIndices
     .map((idx) => ({ idx, el: pageElements[idx] }))
@@ -129,7 +129,7 @@ export async function exportBookletAsPdf(
   }
   await document.fonts?.ready?.catch(() => {});
   const isDark = document.documentElement.classList.contains('dark');
-  const bg = isDark ? '#181714' : '#FBF9F4';
+  const bg = isDark ? '#101418' : '#FAFAF7';
   const slug = slugifyBooklet(doc);
 
   const restore = await prepareImagesForCapture(pageElements);

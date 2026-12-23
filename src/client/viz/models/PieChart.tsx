@@ -141,7 +141,7 @@ const PieChart: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={resolver.getTextColorOn(s.color)}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9}
+                fontSize={11}
                 fontWeight={600}
               >
                 {s.pct}%
@@ -168,7 +168,7 @@ const PieChart: React.FC<VizModelProps> = ({
         textAnchor="middle"
         fill={palette.muted}
         fontFamily={VIZ_FONT_MONO}
-        fontSize={8.5}
+        fontSize={11}
       >
         {rows.length} groups
       </text>
@@ -183,7 +183,7 @@ const PieChart: React.FC<VizModelProps> = ({
                 y={10}
                 fill={palette.ink}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {fitLabelToWidth(`${s.row.label}`, legendW - 58, 9.5)} ({s.pct}%)
               </text>
@@ -201,7 +201,7 @@ const PieChart: React.FC<VizModelProps> = ({
             return (
               <g key={s.row.key} transform={`translate(${col * colW}, ${row * 16})`}>
                 <rect x={0} y={2} width={8} height={8} fill={s.color} />
-                <text x={12} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={8.5}>
+                <text x={12} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={11}>
                   {fitLabelToWidth(`${s.row.label} ${s.pct}%`, colW - 18, 8.5)}
                 </text>
               </g>

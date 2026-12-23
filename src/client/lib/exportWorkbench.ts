@@ -1,4 +1,5 @@
 import type { EditorialBlock, VisualizationBlock, WorkspaceConfig } from '../../shared/types.ts';
+import { computeWorkspaceGuideRects, normalizeWorkspaceGuides } from '../../shared/guides.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -74,7 +75,7 @@ function inlineSvgComputedStyles(
       cloneEl.setAttribute('fill', computed.fill && computed.fill !== 'none' ? computed.fill : varMap['--neecap-ink'] || '#111111');
     }
     if (!cloneEl.getAttribute('font-family')) {
-      cloneEl.setAttribute('font-family', computed.fontFamily || 'DM Sans, sans-serif');
+      cloneEl.setAttribute('font-family', computed.fontFamily || 'Archivo, sans-serif');
     }
     if (!cloneEl.getAttribute('font-size')) {
       cloneEl.setAttribute('font-size', computed.fontSize || '11px');
@@ -141,8 +142,8 @@ function renderEditorialBlockSvg(block: EditorialBlock, varMap: Record<string, s
   const st = block.style;
   const fontFamily =
     st.fontFamily === 'mono'
-      ? varMap['--font-mono'] || 'IBM Plex Mono, monospace'
-      : varMap['--font-sans'] || 'DM Sans, sans-serif';
+      ? varMap['--font-mono'] || 'Martian Mono, monospace'
+      : varMap['--font-sans'] || 'Archivo, sans-serif';
   const fontCss = `${st.fontWeight} ${st.fontSize}px ${fontFamily}`;
   const innerWidth = Math.max(20, block.width - st.padding * 2);
   const lines = wrapTextLines(block.text || '', innerWidth, fontCss, st.letterSpacing);
@@ -191,12 +192,12 @@ function renderVisualizationBlockSvg(
   isDark: boolean,
   varMap: Record<string, string>
 ): string {
-  const cardBg = isDark ? '#1A1A18' : '#FFFFFF';
-  const cardBorder = isDark ? '#333330' : '#DDDCD5';
-  const titleColor = isDark ? '#E1DCC9' : '#111111';
-  const modelColor = isDark ? '#A1A19A' : '#5C5C58';
-  const displayFont = varMap['--font-display'] || 'Plus Jakarta Sans, sans-serif';
-  const monoFont = varMap['--font-mono'] || 'IBM Plex Mono, monospace';
+  const cardBg = isDark ? '#1A222A' : '#FFFFFF';
+  const cardBorder = isDark ? '#2E3943' : '#D2D7DA';
+  const titleColor = isDark ? '#EBEEF1' : '#12161A';
+  const modelColor = isDark ? '#9AA4AE' : '#5E666E';
+  const displayFont = varMap['--font-display'] || 'Archivo, sans-serif';
+  const monoFont = varMap['--font-mono'] || 'Martian Mono, monospace';
 
   const blockNode = canvasEl.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
   const liveSvg = blockNode?.querySelector('svg');
@@ -237,12 +238,12 @@ function renderVisualizationBlockSvg(
     <g clip-path="url(#${clipId})">
       <text x="${block.x + 12}" y="${block.y + 22}" fill="${titleColor}" font-family="${escapeXml(
     displayFont
-  )}" font-size="12" font-weight="700">${escapeXml(block.title)}</text>
+  )}" font-size="13" font-weight="700">${escapeXml(block.title)}</text>
       <text x="${block.x + block.width - 12}" y="${
     block.y + 21
   }" text-anchor="end" fill="${modelColor}" font-family="${escapeXml(
     monoFont
-  )}" font-size="10">${escapeXml(block.config.model)}</text>
+  )}" font-size="11">${escapeXml(block.config.model)}</text>
       ${innerSvgMarkup}
     </g>
   </g>`;
@@ -256,7 +257,7 @@ export function buildWorkbenchCompositionSvg(
   const isDark = document.documentElement.classList.contains('dark');
   const varMap = resolveCssVarMap();
 
-  const dotColor = backgroundColor.toLowerCase() === '#111111' ? '#333330' : '#D8D8D2';
+  const dotColor = isDark ? '#2E3943' : '#D2D7DA';
   const gridDefs = showGrid
     ? `<defs>
         <pattern id="workbench-dot-grid" width="${gridSize}" height="${gridSize}" patternUnits="userSpaceOnUse">
@@ -267,6 +268,19 @@ export function buildWorkbenchCompositionSvg(
   const gridOverlay = showGrid
     ? `<rect width="${width}" height="${height}" fill="url(#workbench-dot-grid)" />`
     : '';
+  const guides = normalizeWorkspaceGuides(ws.canvas.guides);
+  const guideRects = guides.enabled ? computeWorkspaceGuideRects(ws.canvas, guides) : [];
+  const darkBg = isDark;
+  const guideFill = darkBg ? 'rgba(235,238,241,0.10)' : 'rgba(18,22,26,0.06)';
+  const guideStroke = darkBg ? 'rgba(235,238,241,0.4)' : 'rgba(18,22,26,0.3)';
+  const guidesMarkup = guideRects
+    .map(
+      (r) =>
+        `<rect x="${r.x.toFixed(2)}" y="${r.y.toFixed(2)}" width="${r.width.toFixed(2)}" height="${r.height.toFixed(2)}" fill="${
+          guides.style === 'filled' ? guideFill : 'none'
+        }" stroke="${guides.style === 'outline' ? guideStroke : 'none'}" stroke-width="1" />`
+    )
+    .join('\n');
 
   const blocksMarkup = [...ws.blocks]
     .sort((a, b) => a.zIndex - b.zIndex)
@@ -282,6 +296,7 @@ export function buildWorkbenchCompositionSvg(
   ${gridDefs}
   <rect width="${width}" height="${height}" fill="${escapeXml(backgroundColor)}" />
   ${gridOverlay}
+  ${guidesMarkup}
   ${blocksMarkup}
 </svg>`;
 }

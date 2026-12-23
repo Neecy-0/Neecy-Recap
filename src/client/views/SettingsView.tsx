@@ -1,9 +1,26 @@
-import React, { useEffect, useState } from 'react';
-import { Database, Download, RefreshCw, Sparkles, Upload } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Database,
+  Download,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import type { DataStatusSummary, ListenBrainzSyncMode, SyncCheckpoint, SyncJob } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
-import { formatLocalDate, formatLocalDateTime } from '../lib/time.ts';
+import { formatLocalDate } from '../lib/time.ts';
 import { clearAllLocalCache } from '../lib/idb.ts';
+import { Button } from '../components/ui/Button.tsx';
+import { Dialog } from '../components/ui/Dialog.tsx';
+import { Field, inputClass, textareaClass } from '../components/ui/Field.tsx';
+import { Segmented } from '../components/ui/Segmented.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
+import { PageMasthead } from '../components/editorial.tsx';
 
 interface SettingsViewProps {
   theme: 'light' | 'dark' | 'system';
@@ -11,6 +28,64 @@ interface SettingsViewProps {
   onDataChanged: () => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
+
+function formatShortDateTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
+}
+
+function formatTimeOnly(iso: string | null): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(dt);
+}
+
+function jobTitle(job: SyncJob): string {
+  if (job.type === 'listenbrainz_sync') return 'ListenBrainz sync';
+  if (job.type === 'metadata_enrichment') return 'Metadata enrichment';
+  return 'Scrobble import';
+}
+
+function jobDisplayMessage(job: SyncJob): string {
+  if (job.status !== 'failed') return job.message;
+  const raw = (job.message || '').trim();
+  const when = formatTimeOnly(job.completedAt || job.startedAt);
+  if (/fetch failed|network|unreachable|econn|timeout/i.test(raw)) {
+    return `Sync failed: ListenBrainz could not be reached${when ? ` (${when})` : ''}.`;
+  }
+  if (/503|502|504|returned an error|rate/i.test(raw)) {
+    return `Sync failed: ListenBrainz returned an error. Try again in a few minutes.`;
+  }
+  return raw ? `Sync failed: ${raw.replace(/^sync failed[:\s-]*/i, '')}` : 'Sync failed. The cause is unknown; your saved plays are unchanged.';
+}
+
+const CHAPTERS = [
+  { id: 'chapter-source', index: '01', label: 'ListenBrainz' },
+  { id: 'chapter-sample', index: '02', label: 'Sample archive' },
+  { id: 'chapter-import', index: '03', label: 'Import scrobbles' },
+  { id: 'chapter-metadata', index: '04', label: 'Metadata & retention' },
+  { id: 'chapter-jobs', index: '05', label: 'Recent jobs' },
+];
+
+const ChapterMark: React.FC<{ index: string; title: string }> = ({ index, title }) => (
+  <div className="pb-3 border-b border-border">
+    <div className="flex items-baseline gap-3">
+      <span className="font-mono text-[11px] leading-[14px] text-accent font-semibold tabular-nums">{index}</span>
+      <h2 className="font-display text-[22px] leading-[26px] md:text-[26px] md:leading-[30px] font-semibold tracking-[-0.02em] text-ink">
+        {title}
+      </h2>
+    </div>
+  </div>
+);
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
@@ -24,10 +99,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [jobs, setJobs] = useState<SyncJob[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [enriching, setEnriching] = useState(false);
+  const [syncOptionsOpen, setSyncOptionsOpen] = useState(false);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
 
   const [importFormat, setImportFormat] = useState<'csv' | 'json'>('csv');
   const [importContent, setImportContent] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const loadAll = async () => {
     try {
@@ -57,7 +140,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (job.status === 'completed' || job.status === 'failed') {
           clearInterval(timer);
           onDone();
-          onNotify(job.message, job.status === 'failed' ? 'error' : 'info');
+          onNotify(job.status === 'failed' ? jobDisplayMessage(job) : job.message, job.status === 'failed' ? 'error' : 'info');
           loadAll();
           onDataChanged();
         }
@@ -69,21 +152,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleSaveUsername = async () => {
+    const trimmed = username.trim();
+    if (!trimmed) {
+      setUsernameError('Enter a ListenBrainz username to save.');
+      return;
+    }
+    setUsernameError(null);
     try {
-      const trimmed = username.trim();
       const res = await api.updateSettings({ listenbrainzUsername: trimmed });
       setCheckpoint(res.activeCheckpoint);
       onNotify('Saved ListenBrainz username.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      const message = err instanceof Error ? err.message : 'Could not save the username. Try again.';
+      setUsernameError(message);
+      onNotify(message, 'error');
     }
   };
 
   const handleManualSync = async (mode: ListenBrainzSyncMode = 'smart') => {
     if (!username.trim()) {
-      onNotify('Enter a ListenBrainz username before syncing.', 'error');
+      setUsernameError('Enter a ListenBrainz username before syncing.');
       return;
     }
+    setUsernameError(null);
     setSyncing(true);
     try {
       const { job } = await api.syncListenBrainz(username.trim(), {
@@ -94,7 +185,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       pollJob(job.id, () => setSyncing(false));
     } catch (err) {
       setSyncing(false);
-      onNotify(err instanceof Error ? err.message : 'Sync failed', 'error');
+      const message =
+        err instanceof Error ? `Sync failed: ${err.message}` : 'Sync failed. The cause is unknown; your saved plays are unchanged.';
+      onNotify(message, 'error');
     }
   };
 
@@ -103,28 +196,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await api.loadSampleArchive();
       setDataStatus(res.dataStatus);
       onDataChanged();
-      onNotify(`Ingested ${res.inserted} sample scrobbles (${res.duplicates} duplicates skipped).`);
+      onNotify(`Loaded ${res.inserted.toLocaleString()} sample plays (${res.duplicates} duplicates skipped).`);
       loadAll();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load sample', 'error');
+      onNotify(err instanceof Error ? err.message : 'Could not load the sample archive. Try again.', 'error');
     }
+  };
+
+  const readFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImportContent(String(reader.result || ''));
+      setImportError(null);
+    };
+    reader.onerror = () => setImportError('Could not read this file. Choose a CSV or JSON text file.');
+    reader.readAsText(file);
   };
 
   const handleImport = async () => {
     if (!importContent.trim()) {
-      onNotify('Paste CSV or JSON scrobble data first.', 'error');
+      setImportError('Add CSV or JSON content before importing.');
       return;
     }
     setImporting(true);
+    setImportError(null);
     try {
       const res = await api.importScrobbles(importFormat, importContent);
       setDataStatus(res.dataStatus);
       setImportContent('');
       onDataChanged();
-      onNotify(`Imported ${res.inserted} scrobbles (${res.duplicates} duplicates, ${res.errors} errors).`);
+      onNotify(
+        `Imported ${res.inserted.toLocaleString()} plays (${res.duplicates} duplicates, ${res.errors} errors).`
+      );
       loadAll();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Import failed', 'error');
+      const message = err instanceof Error ? err.message : 'Import failed. Check the file format and try again.';
+      setImportError(message);
+      onNotify(message, 'error');
     } finally {
       setImporting(false);
     }
@@ -143,301 +251,450 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     } catch (err) {
       setEnriching(false);
-      onNotify(err instanceof Error ? err.message : 'Enrichment failed', 'error');
+      onNotify(err instanceof Error ? err.message : 'Could not start metadata enrichment. Try again.', 'error');
     }
   };
 
   const handleClearLocalCache = async () => {
-    await clearAllLocalCache();
-    onNotify('Cleared IndexedDB local drafts & cache. Server records remain intact.');
+    setClearing(true);
+    try {
+      await clearAllLocalCache();
+      setConfirmClearOpen(false);
+      onNotify('Cleared local drafts. Server records remain intact.');
+    } catch {
+      onNotify('Could not clear local drafts. Check browser storage permissions and try again.', 'error');
+    } finally {
+      setClearing(false);
+    }
   };
 
+  const handleRetryJob = (job: SyncJob) => {
+    if (job.type === 'metadata_enrichment') {
+      void handleEnrich();
+    } else {
+      void handleManualSync('smart');
+    }
+  };
+
+  const hasImportContent = importContent.trim().length > 0;
+
   return (
-    <main className="w-full max-w-[1100px] mx-auto px-4 md:px-8 py-8 space-y-8">
-      <div className="pb-6 border-b border-[#DDDCD5] dark:border-[#333330]">
-        <h1 className="font-display text-2xl font-bold text-[#111111] dark:text-[#E1DCC9]">Settings & Ingestion</h1>
-        <p className="mt-1 text-sm text-[#5C5C58] dark:text-[#A1A19A]">
-          Zero-cost personal scrobble ingestion, MusicBrainz enrichment, and explicit persistence controls.
-        </p>
-      </div>
-
-      {/* Display Theme Settings */}
-      <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-        <div>
-          <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-            Display Theme
-          </h2>
-          <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
-            Choose interface appearance: Light, Dark, or System preference.
-          </p>
-        </div>
-
-        <div className="inline-flex items-center bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] p-[3px] gap-[4px]">
-          {(['light', 'dark', 'system'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => {
-                setTheme(t);
-                localStorage.setItem('neecap_theme', t);
-                onNotify(`Theme set to ${t.charAt(0).toUpperCase() + t.slice(1)}.`);
+    <main id="main" className="w-full max-w-[1600px] mx-auto px-4 md:px-8 pt-2 md:pt-4 pb-12 flex-1">
+      <PageMasthead
+        index="05"
+        section="Settings — colophon"
+        title="Settings"
+        deck="Connect your source, import plays, and control local drafts. Nothing here changes records already saved on the server."
+        actions={
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline font-mono text-[11px] text-ink-muted">Display</span>
+            <Segmented
+              ariaLabel="Display theme"
+              value={theme}
+              onChange={(value) => {
+                setTheme(value);
+                localStorage.setItem('neecap_theme', value);
+                onNotify(`Theme set to ${value.charAt(0).toUpperCase() + value.slice(1)}.`);
               }}
-              className={`px-4 py-1.5 text-xs font-semibold capitalize transition-colors cursor-pointer ${
-                theme === t
-                  ? 'bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] font-bold border border-[#111111] dark:border-[#FFE8A3]'
-                  : 'text-[#5C5C58] dark:text-[#A1A19A] hover:text-[#111111] dark:hover:text-[#E1DCC9] border border-transparent'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* ListenBrainz Synchronization */}
-      <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-        <div>
-          <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-            ListenBrainz Source (Primary)
-          </h2>
-          <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
-            Incremental &amp; paginated sync via <span className="font-mono">min_ts</span> / <span className="font-mono">max_ts</span> cursors. Sync Now fetches newly played tracks plus the next older history batch without repeating already-synced pages.
-          </p>
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-3">
-          <input
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="ListenBrainz username (e.g. rob)"
-            aria-label="ListenBrainz Username"
-            className="flex-1 px-3 py-2 text-sm bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] placeholder:text-[#5C5C58] dark:placeholder:text-[#A1A19A]"
-          />
-          <button
-            type="button"
-            onClick={handleSaveUsername}
-            className="px-4 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer whitespace-nowrap"
-          >
-            Save Username
-          </button>
-          <button
-            type="button"
-            onClick={() => handleManualSync('smart')}
-            disabled={syncing}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{syncing ? 'Syncing...' : 'Sync Now'}</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleManualSync('new_only')}
-              disabled={syncing}
-              className="px-3 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            >
-              Sync New Only
-            </button>
-            <button
-              type="button"
-              onClick={() => handleManualSync('older_batch')}
-              disabled={syncing || checkpoint?.historyExhausted}
-              className="px-3 py-1.5 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] dark:hover:text-[#FFE8A3] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              Fetch Older (+1,000)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleManualSync('full_history')}
-              disabled={syncing || checkpoint?.historyExhausted}
-              className="px-3 py-1.5 text-xs font-medium border border-[#111111] dark:border-[#FFE8A3] bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] hover:bg-[#F5E9C8] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              Backfill All History
-            </button>
-          </div>
-
-          {checkpoint && (
-            <div className="text-[11px] font-mono text-[#5C5C58] dark:text-[#A1A19A]">
-              {checkpoint.oldestTs && checkpoint.newestTs ? (
-                <>
-                  Window: {formatLocalDate(checkpoint.oldestTs)} →{' '}
-                  {formatLocalDate(checkpoint.newestTs)} ·{' '}
-                  {checkpoint.historyExhausted ? 'History complete' : 'Older history available'}
-                </>
-              ) : (
-                'No ListenBrainz cursor recorded yet'
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="pt-3 border-t border-[#DDDCD5] dark:border-[#333330] flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-[#5C5C58] dark:text-[#A1A19A]">
-            Need immediate test records? Load the deterministic 30-day sample archive.
-          </div>
-          <button
-            type="button"
-            onClick={handleLoadSample}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Load Sample Archive</span>
-          </button>
-        </div>
-      </section>
-
-      {/* CSV / JSON Import */}
-      <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-              CSV / JSON Scrobble Import
-            </h2>
-            <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] mt-0.5">
-              CSV columns: <span className="font-mono">timestamp,artist,track,album</span> (ISO-8601 or Unix seconds)
-            </p>
-          </div>
-          <div className="inline-flex border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] p-0.5">
-            {(['csv', 'json'] as const).map((fmt) => (
-              <button
-                key={fmt}
-                type="button"
-                onClick={() => setImportFormat(fmt)}
-                className={`px-3 py-1 text-xs font-mono cursor-pointer ${
-                  importFormat === fmt
-                    ? 'bg-[#FFE8A3] dark:bg-[#3D3519] font-semibold text-[#111111] dark:text-[#FFE8A3]'
-                    : 'text-[#5C5C58] dark:text-[#A1A19A]'
-                }`}
-              >
-                {fmt.toUpperCase()}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <textarea
-          rows={5}
-          value={importContent}
-          onChange={(e) => setImportContent(e.target.value)}
-          placeholder={
-            importFormat === 'csv'
-              ? '2026-12-07T20:15:00Z,Ryuichi Sakamoto,andata,async\n2026-12-07T20:20:00Z,Floating Points,Movement 1,Promises'
-              : '[{"listened_at":"2026-12-07T20:15:00Z","artist":"Ryuichi Sakamoto","track":"andata","album":"async"}]'
-          }
-          className="w-full p-3 text-xs font-mono bg-[#F5F4EF] dark:bg-[#181816] border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] placeholder:text-[#5C5C58] dark:placeholder:text-[#A1A19A]"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex items-center gap-2 text-xs text-[#5C5C58] dark:text-[#A1A19A] cursor-pointer hover:text-[#111111] dark:hover:text-[#E1DCC9]">
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Choose file from disk</span>
-            <input
-              type="file"
-              accept=".csv,.json,.txt"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = () => setImportContent(String(reader.result || ''));
-                reader.readAsText(file);
-              }}
+              options={[
+                { value: 'light', label: 'Light' },
+                { value: 'dark', label: 'Dark' },
+                { value: 'system', label: 'System' },
+              ]}
             />
-          </label>
-          <button
-            type="button"
-            onClick={handleImport}
-            disabled={importing}
-            className="px-4 py-2 text-xs font-semibold bg-[#111111] dark:bg-[#E1DCC9] text-[#FFFFFF] dark:text-[#121212] hover:bg-[#2F2F2D] dark:hover:bg-[#FFFFFF] cursor-pointer disabled:opacity-60"
-          >
-            {importing ? 'Importing...' : 'Ingest Scrobbles'}
-          </button>
-        </div>
-      </section>
+          </div>
+        }
+      />
 
-      {/* Metadata Enrichment & Persistence Controls */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-          <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-            Metadata &amp; Dimension Enrichment
-          </h2>
-          <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
-            Populates Release Year, Main/Sub Genre, and Area via ListenBrainz bulk metadata lookup (50 MBIDs/call) plus MusicBrainz 1 req/sec fallback, and fetches artist/album artwork from Cover Art Archive &amp; TheAudioDB without guessing.
-          </p>
-          {dataStatus && (
-            <div className="space-y-1 text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A]">
-              <div>
-                Available: {dataStatus.metadataAvailableCount} · Pending: {dataStatus.metadataPendingCount} · Unavailable:{' '}
-                {dataStatus.metadataUnavailableCount} · Error: {dataStatus.metadataErrorCount}
-              </div>
-              {dataStatus.dimensionCoverage && (
-                <div>
-                  Year: {dataStatus.dimensionCoverage.releaseYearCount} · Genre:{' '}
-                  {dataStatus.dimensionCoverage.genreCount} · Area:{' '}
-                  {dataStatus.dimensionCoverage.areaCount} · Missing:{' '}
-                  {dataStatus.dimensionCoverage.missingDimensionsCount}
-                </div>
+      <div className="mt-6 md:mt-8 grid grid-cols-1 lg:grid-cols-[190px_minmax(0,1fr)] gap-6 lg:gap-10 items-start">
+        <aside className="hidden lg:block sticky top-6" aria-label="Settings chapters">
+          <div className="font-mono text-[11px] leading-[14px] text-ink-muted pb-2 border-b border-border">
+            Chapters
+          </div>
+          <nav className="flex flex-col">
+            {CHAPTERS.map((c) => (
+              <a
+                key={c.id}
+                href={`#${c.id}`}
+                className="group flex items-baseline gap-3 h-10 px-1 border-b border-border text-ink-muted hover:text-ink hover:bg-surface-muted"
+              >
+                <span className="font-mono text-[11px] tabular-nums w-5 group-hover:text-accent">{c.index}</span>
+                <span className="text-[13px] font-medium">{c.label}</span>
+              </a>
+            ))}
+          </nav>
+        </aside>
+
+        <div className="max-w-[1100px] min-w-0 space-y-8 md:space-y-10">
+
+        {/* ListenBrainz */}
+        <section className="pt-4 space-y-4">
+          <div
+            id="chapter-source"
+            className="scroll-mt-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+          >
+            <div className="min-w-0">
+              <ChapterMark index="01" title="ListenBrainz" />
+              <p className="mt-3 text-[13px] leading-[19px] text-ink-muted max-w-[62ch]">
+                Neecap fetches listens from your public ListenBrainz profile. A scrobble is one logged play.
+              </p>
+            </div>
+            <div className="shrink-0">
+              {dataStatus?.lastSyncAt ? (
+                <StatusBadge
+                  tone={
+                    dataStatus.lastSyncStatus === 'failed'
+                      ? 'danger'
+                      : dataStatus.lastSyncStatus === 'running'
+                      ? 'warning'
+                      : 'success'
+                  }
+                  label={`Last sync: ${formatShortDateTime(dataStatus.lastSyncAt)}`}
+                />
+              ) : (
+                <StatusBadge tone="neutral" label="Not synced yet. Sync to fetch your latest plays." />
               )}
             </div>
-          )}
-          <button
-            type="button"
-            onClick={handleEnrich}
-            disabled={enriching}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border border-[#111111] dark:border-[#FFE8A3] bg-[#FFE8A3] dark:bg-[#3D3519] text-[#111111] dark:text-[#FFE8A3] hover:bg-[#111111] hover:text-[#FFE8A3] dark:hover:bg-[#FFE8A3] dark:hover:text-[#111111] transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{enriching ? 'Enriching Dimensions...' : 'Enrich Dimensions & Metadata'}</span>
-          </button>
-        </div>
+          </div>
 
-        <div className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330] p-6 space-y-4">
-          <h2 className="font-display text-base font-bold text-[#111111] dark:text-[#E1DCC9]">
-            Persistence & Archive Retention
-          </h2>
-          <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
-            Listening records are a permanent archive: Raw scrobbles are kept as the source of record and cannot be deleted from the app. Clearing IndexedDB local drafts does not remove saved server data.
-          </p>
-          <div className="flex flex-wrap gap-2">
+          <Field
+            label="ListenBrainz username"
+            htmlFor="settings-username"
+            error={usernameError || undefined}
+            helper="Example: rob"
+          >
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                id="settings-username"
+                type="text"
+                value={username}
+                aria-invalid={usernameError ? true : undefined}
+                aria-describedby={usernameError ? 'settings-username-error' : 'settings-username-helper'}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (usernameError) setUsernameError(null);
+                }}
+                placeholder="ListenBrainz username"
+                className={`${inputClass} flex-1`}
+              />
+              <div className="flex gap-2">
+                <Button variant="secondary" onClick={handleSaveUsername}>
+                  Save username
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={syncing}
+                  iconLeft={!syncing ? <RefreshCw /> : undefined}
+                  onClick={() => handleManualSync('smart')}
+                  disabled={syncing}
+                >
+                  {syncing ? 'Syncing…' : 'Sync now'}
+                </Button>
+              </div>
+            </div>
+          </Field>
+
+          <div className="border-t border-border pt-3">
             <button
               type="button"
-              onClick={handleClearLocalCache}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] bg-[#FFFFFF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#F5F4EF] dark:hover:bg-[#262623] cursor-pointer"
+              aria-expanded={syncOptionsOpen}
+              onClick={() => setSyncOptionsOpen((v) => !v)}
+              className="inline-flex items-center gap-1 min-h-11 md:min-h-9 px-2 -ml-2 rounded-[2px] text-[13px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
             >
-              <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Clear IndexedDB Cache</span>
+              More sync options
+              <ChevronDown
+                className={`w-4 h-4 transition-transform ${syncOptionsOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
             </button>
-          </div>
-        </div>
-      </section>
 
-      {/* Sync & Enrichment Job Log */}
-      {jobs.length > 0 && (
-        <section className="bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DDDCD5] dark:border-[#333330]">
-          <div className="px-6 py-4 border-b border-[#DDDCD5] dark:border-[#333330]">
-            <h2 className="font-display text-sm font-bold text-[#111111] dark:text-[#E1DCC9]">Recent Ingestion & Enrichment Jobs</h2>
-          </div>
-          <div className="divide-y divide-[#ECEBE4] dark:divide-[#2A2A27]">
-            {jobs.slice(0, 8).map((j) => (
-              <div key={j.id} className="px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="space-y-0.5">
-                  <div className="font-medium text-[#111111] dark:text-[#E1DCC9]">{j.message}</div>
-                  <div className="font-mono text-[11px] text-[#5C5C58] dark:text-[#A1A19A]">
-                    {j.type} · {formatLocalDateTime(j.startedAt)}
+            {syncOptionsOpen && (
+              <div className="mt-2 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={syncing}
+                    onClick={() => handleManualSync('new_only')}
+                  >
+                    Sync new only
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={syncing || Boolean(checkpoint?.historyExhausted)}
+                    onClick={() => handleManualSync('older_batch')}
+                  >
+                    Fetch older (+1,000)
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={syncing || Boolean(checkpoint?.historyExhausted)}
+                    onClick={() => handleManualSync('full_history')}
+                  >
+                    Backfill all history
+                  </Button>
+                </div>
+                {checkpoint && (
+                  <div className="text-[12px] leading-[16px] font-mono text-ink-muted">
+                    {checkpoint.oldestTs && checkpoint.newestTs
+                      ? `Window: ${formatLocalDate(checkpoint.oldestTs)} – ${formatLocalDate(checkpoint.newestTs)} · ${
+                          checkpoint.historyExhausted ? 'History complete' : 'Older history available'
+                        }`
+                      : 'No ListenBrainz cursor recorded yet.'}
                   </div>
-                </div>
-                <div className="font-mono text-xs text-[#111111] dark:text-[#E1DCC9] shrink-0">
-                  {j.status} ({j.progress}%)
-                </div>
+                )}
               </div>
-            ))}
+            )}
           </div>
         </section>
-      )}
+
+        {/* Sample archive */}
+        <section
+          id="chapter-sample"
+          className="scroll-mt-4 pt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-6"
+        >
+          <div className="min-w-0 flex-1">
+            <ChapterMark index="02" title="Sample archive" />
+            <p className="mt-3 text-[13px] leading-[19px] text-ink-muted max-w-[62ch]">
+              Load 30 days of sample plays to try every chart without a ListenBrainz account.
+            </p>
+          </div>
+          <Button variant="secondary" iconLeft={<Download />} onClick={handleLoadSample}>
+            Load 30-day sample
+          </Button>
+        </section>
+
+        {/* Import scrobbles */}
+        <section id="chapter-import" className="scroll-mt-4 pt-4 space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+            <div className="min-w-0">
+              <ChapterMark index="03" title="Import scrobbles" />
+              <p className="mt-3 text-[13px] leading-[19px] text-ink-muted max-w-[62ch]">
+                Paste a file or drop it below. CSV columns: <span className="font-mono">timestamp, artist, track, album</span>{' '}
+                (ISO-8601 or Unix seconds).
+              </p>
+            </div>
+            <Segmented
+              ariaLabel="Import file format"
+              value={importFormat}
+              onChange={(value) => setImportFormat(value)}
+              options={[
+                { value: 'csv', label: 'CSV' },
+                { value: 'json', label: 'JSON' },
+              ]}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <label
+              htmlFor="settings-import-file"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) readFile(file);
+              }}
+              className={`flex flex-col items-center justify-center gap-2 min-h-24 px-4 py-4 border border-dashed rounded-[2px] text-center cursor-pointer ${
+                dragActive ? 'border-accent bg-accent-soft' : 'border-border-strong bg-surface-muted hover:bg-surface'
+              }`}
+            >
+              <Upload className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+              <span className="text-[13px] font-medium text-ink">Drop a CSV or JSON file, or choose one</span>
+              <span className="text-[12px] leading-[16px] text-ink-muted">Files stay in this browser until you import.</span>
+              <input
+                id="settings-import-file"
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.json,.txt"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) readFile(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+
+          <Field
+            label="File content"
+            htmlFor="settings-import-content"
+            error={importError || undefined}
+            helper={hasImportContent ? undefined : 'Add CSV or JSON content to enable importing.'}
+          >
+            <textarea
+              id="settings-import-content"
+              rows={5}
+              value={importContent}
+              aria-invalid={importError ? true : undefined}
+              onChange={(e) => {
+                setImportContent(e.target.value);
+                if (importError) setImportError(null);
+              }}
+              placeholder={
+                importFormat === 'csv'
+                  ? '2026-12-07T20:15:00Z,Ryuichi Sakamoto,andata,async'
+                  : '[{"listened_at":"2026-12-07T20:15:00Z","artist":"Ryuichi Sakamoto","track":"andata","album":"async"}]'
+              }
+              className={textareaClass}
+            />
+          </Field>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[12px] leading-[16px] text-ink-muted">
+              {importFormat === 'csv' ? 'CSV format selected.' : 'JSON format selected.'}
+            </span>
+            <Button
+              variant="primary"
+              loading={importing}
+              disabled={!hasImportContent || importing}
+              onClick={handleImport}
+            >
+              {importing ? 'Importing…' : 'Import scrobbles'}
+            </Button>
+          </div>
+        </section>
+
+        {/* Enrichment + Retention */}
+        <section id="chapter-metadata" className="scroll-mt-4 pt-4">
+          <ChapterMark index="04" title="Metadata & retention" />
+          <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8">
+          <div className="space-y-4">
+            <div>
+              <h3 className="font-display text-[17px] leading-[22px] font-semibold text-ink">Enrichment</h3>
+              <p className="mt-1.5 text-[13px] leading-[19px] text-ink-muted">
+                Adds release year, genre, area, and artwork from ListenBrainz, MusicBrainz, Cover Art Archive, and
+                TheAudioDB. Missing values stay marked, never guessed.
+              </p>
+            </div>
+            {dataStatus && (
+              <div className="space-y-1 text-[12px] leading-[16px] font-mono text-ink-muted tabular-nums">
+                <div>
+                  Available {dataStatus.metadataAvailableCount.toLocaleString()} · Pending{' '}
+                  {dataStatus.metadataPendingCount.toLocaleString()} · Unavailable{' '}
+                  {dataStatus.metadataUnavailableCount.toLocaleString()} · Errors{' '}
+                  {dataStatus.metadataErrorCount.toLocaleString()}
+                </div>
+                {dataStatus.dimensionCoverage && (
+                  <div>
+                    Year {dataStatus.dimensionCoverage.releaseYearCount.toLocaleString()} · Genre{' '}
+                    {dataStatus.dimensionCoverage.genreCount.toLocaleString()} · Area{' '}
+                    {dataStatus.dimensionCoverage.areaCount.toLocaleString()} · Missing{' '}
+                    {dataStatus.dimensionCoverage.missingDimensionsCount.toLocaleString()}
+                  </div>
+                )}
+              </div>
+            )}
+            <Button
+              variant="secondary"
+              loading={enriching}
+              iconLeft={!enriching ? <Sparkles /> : undefined}
+              onClick={handleEnrich}
+            >
+              {enriching ? 'Enriching metadata…' : 'Enrich metadata'}
+            </Button>
+          </div>
+
+          <div className="space-y-4 lg:border-l lg:border-border lg:pl-8">
+            <div>
+              <h3 className="font-display text-[17px] leading-[22px] font-semibold text-ink">Retention</h3>
+              <p className="mt-1.5 text-[13px] leading-[19px] text-ink-muted">
+                Listening records are a permanent archive. Raw scrobbles stay as the source of record and cannot be
+                deleted from the app. Clearing local drafts does not remove saved server data.
+              </p>
+            </div>
+            <Button
+              variant="danger"
+              iconLeft={<Database />}
+              onClick={() => setConfirmClearOpen(true)}
+            >
+              Clear local cache
+            </Button>
+          </div>
+          </div>
+        </section>
+
+        {/* Jobs */}
+        {jobs.length > 0 && (
+          <section id="chapter-jobs" className="scroll-mt-4 pt-4">
+            <ChapterMark index="05" title="Recent jobs" />
+            <div className="mt-4 bg-surface border border-border divide-y divide-border">
+              {jobs.slice(0, 8).map((j) => {
+                const failed = j.status === 'failed';
+                const done = j.status === 'completed';
+                const running = j.status === 'running' || j.status === 'queued';
+                return (
+                  <div key={j.id} className="px-4 md:px-5 py-3 flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <span
+                        className={`mt-0.5 shrink-0 ${failed ? 'text-danger' : done ? 'text-success' : 'text-ink-muted'}`}
+                        aria-hidden="true"
+                      >
+                        {failed ? (
+                          <AlertCircle className="w-4 h-4" />
+                        ) : done ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : running ? (
+                          <Clock className="w-4 h-4" />
+                        ) : (
+                          <Loader2 className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[13px] leading-[18px] font-medium text-ink">
+                          {jobTitle(j)} · {failed ? 'failed' : done ? 'completed' : j.status}
+                        </div>
+                        <div className="mt-0.5 text-[12px] leading-[16px] text-ink-muted break-words">
+                          {jobDisplayMessage(j)}
+                        </div>
+                        <div className="mt-0.5 text-[12px] leading-[16px] font-mono text-ink-muted">
+                          {formatShortDateTime(j.startedAt)}
+                        </div>
+                      </div>
+                    </div>
+                    {failed && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => handleRetryJob(j)}
+                        disabled={syncing || enriching}
+                      >
+                        Retry sync
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        </div>
+      </div>
+
+      <Dialog
+        open={confirmClearOpen}
+        title="Clear local cache?"
+        description="Local drafts stored in this browser are removed. Server records stay intact."
+        onClose={() => setConfirmClearOpen(false)}
+        footer={
+          <>
+            <Button variant="secondary" data-autofocus onClick={() => setConfirmClearOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" loading={clearing} onClick={handleClearLocalCache}>
+              {clearing ? 'Clearing…' : 'Clear local cache'}
+            </Button>
+          </>
+        }
+      />
     </main>
   );
 };
+

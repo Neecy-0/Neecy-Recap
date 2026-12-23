@@ -193,7 +193,7 @@ const BarChart: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={palette.ink}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(r.value)}
               </text>
@@ -241,7 +241,7 @@ const BarChart: React.FC<VizModelProps> = ({
             textAnchor="end"
             fill={palette.refLine}
             fontFamily={VIZ_FONT_MONO}
-            fontSize={9.5}
+            fontSize={11}
           >
             {encoding.referenceLabel || 'Target'}: {encoding.referenceValue}
           </text>

@@ -21,6 +21,39 @@ export interface VizModelSpec {
   };
 }
 
+export interface VizEncodingSupport {
+  grid: boolean;
+  labels: boolean;
+  legend: boolean;
+  referenceLine: boolean;
+  logScale: boolean;
+}
+
+export const VIZ_ENCODING_SUPPORT: Record<VizModelId, VizEncodingSupport> = {
+  bar: { grid: true, labels: true, legend: false, referenceLine: true, logScale: true },
+  lollipop: { grid: true, labels: true, legend: false, referenceLine: false, logScale: true },
+  pie: { grid: false, labels: true, legend: true, referenceLine: false, logScale: false },
+  treemap: { grid: false, labels: true, legend: false, referenceLine: false, logScale: false },
+  histogram: { grid: true, labels: true, legend: false, referenceLine: false, logScale: false },
+  box_plot: { grid: true, labels: true, legend: false, referenceLine: false, logScale: false },
+  line: { grid: true, labels: true, legend: false, referenceLine: true, logScale: true },
+  area: { grid: true, labels: false, legend: false, referenceLine: true, logScale: true },
+  calendar_heatmap: { grid: false, labels: false, legend: true, referenceLine: false, logScale: false },
+  scatter: { grid: true, labels: true, legend: false, referenceLine: false, logScale: true },
+  network_graph: { grid: false, labels: true, legend: false, referenceLine: false, logScale: false },
+  tree: { grid: false, labels: true, legend: false, referenceLine: false, logScale: false },
+  sunburst: { grid: false, labels: true, legend: true, referenceLine: false, logScale: false },
+  sankey: { grid: false, labels: true, legend: false, referenceLine: false, logScale: false },
+  chord: { grid: false, labels: true, legend: false, referenceLine: false, logScale: false },
+  radar: { grid: false, labels: false, legend: true, referenceLine: false, logScale: false },
+  parallel_coordinates: { grid: true, labels: false, legend: true, referenceLine: false, logScale: false },
+  continuity_flow: { grid: false, labels: true, legend: true, referenceLine: false, logScale: false },
+};
+
+export function getEncodingSupport(model: VizModelId): VizEncodingSupport {
+  return VIZ_ENCODING_SUPPORT[model];
+}
+
 export const VIZ_PALETTES: Record<
   VizPaletteId,
   { name: string; colors: string[]; ink: string; grid: string; bg: string }

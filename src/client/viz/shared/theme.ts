@@ -4,9 +4,9 @@ import { isLightHex as isLightHexColor } from '../color/contrast.ts';
 import { resolveThemePalette } from '../color/resolver.ts';
 import type { VizResolvedPalette } from './types.ts';
 
-export const VIZ_FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace";
-export const VIZ_FONT_SANS = "'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif";
-export const VIZ_FONT_DISPLAY = "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif";
+export const VIZ_FONT_MONO = "'Martian Mono', ui-monospace, SFMono-Regular, monospace";
+export const VIZ_FONT_SANS = "'Archivo', -apple-system, BlinkMacSystemFont, sans-serif";
+export const VIZ_FONT_DISPLAY = "'Archivo', -apple-system, BlinkMacSystemFont, sans-serif";
 
 export function useIsDarkTheme(): boolean {
   const [isDark, setIsDark] = useState<boolean>(() =>

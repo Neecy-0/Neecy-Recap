@@ -9,8 +9,10 @@ import type {
   DataQueryConfig,
   DataQueryResult,
   DataStatusSummary,
+  DimensionKey,
   ListenBrainzSyncMode,
   PaginatedScrobblesResult,
+  ScrobbleMetadataPatch,
   ScrobbleSortColumn,
   ScrobbleSortDirection,
   SyncCheckpoint,
@@ -60,6 +62,14 @@ export const api = {
     pageSize: 10 | 15 | 30 | 50;
     sortBy: ScrobbleSortColumn;
     sortDir: ScrobbleSortDirection;
+    timeScope?: {
+      preset: TimePreset;
+      startDate?: string;
+      endDate?: string;
+      timeZone?: string;
+    };
+    dimension?: DimensionKey;
+    value?: string;
   }): Promise<PaginatedScrobblesResult> {
     const q = new URLSearchParams({
       page: String(params.page),
@@ -67,7 +77,34 @@ export const api = {
       sortBy: params.sortBy,
       sortDir: params.sortDir,
     });
+    if (params.timeScope) {
+      q.set('preset', params.timeScope.preset);
+      if (params.timeScope.startDate) q.set('startDate', params.timeScope.startDate);
+      if (params.timeScope.endDate) q.set('endDate', params.timeScope.endDate);
+      q.set('tz', params.timeScope.timeZone || getBrowserTimeZone());
+    }
+    if (params.dimension && params.value !== undefined) {
+      q.set('dimension', params.dimension);
+      q.set('value', params.value);
+    }
     return requestJson<PaginatedScrobblesResult>(`/api/v1/scrobbles?${q.toString()}`);
+  },
+
+  deleteScrobbles(ids: string[]): Promise<{ deleted: number; requested: number }> {
+    return requestJson('/api/v1/scrobbles', {
+      method: 'DELETE',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
+  updateScrobblesMetadata(
+    ids: string[],
+    patch: ScrobbleMetadataPatch
+  ): Promise<{ updated: number; requested: number }> {
+    return requestJson('/api/v1/scrobbles', {
+      method: 'PATCH',
+      body: JSON.stringify({ ids, patch }),
+    });
   },
 
   runQuery(config: DataQueryConfig): Promise<DataQueryResult> {

@@ -73,7 +73,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
     return (
       <div
         ref={containerRef}
-        className={`${containerSizeClass} relative flex items-center justify-center bg-[#FFFFFF] dark:bg-[#1A1A18] text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A]`}
+        className={`${containerSizeClass} relative flex items-center justify-center bg-surface text-xs font-mono text-ink-muted`}
       >
         Computing query via Data Engine...
       </div>
@@ -84,12 +84,12 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
     return (
       <div
         ref={containerRef}
-        className={`${containerSizeClass} relative flex flex-col items-center justify-center p-4 bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DC2626]/30 dark:border-[#F87171]/40 text-center`}
+        className={`${containerSizeClass} relative flex flex-col items-center justify-center p-4 bg-surface border border-danger/40 text-center`}
       >
-        <div className="text-xs font-mono font-semibold text-[#DC2626] dark:text-[#F87171]">
+        <div className="text-xs font-mono font-semibold text-danger">
           Error State
         </div>
-        <p className="mt-1 text-xs text-[#111111] dark:text-[#E1DCC9]">{error}</p>
+        <p className="mt-1 text-xs text-ink">{error}</p>
       </div>
     );
   }
@@ -98,10 +98,10 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
     return (
       <div
         ref={containerRef}
-        className={`${containerSizeClass} relative flex flex-col items-center justify-center p-4 bg-[#FFFFFF] dark:bg-[#1A1A18] text-center`}
+        className={`${containerSizeClass} relative flex flex-col items-center justify-center p-4 bg-surface text-center`}
       >
-        <div className="text-xs font-mono text-[#5C5C58] dark:text-[#A1A19A]">Empty Scope</div>
-        <p className="mt-1 text-xs text-[#111111] dark:text-[#E1DCC9]">
+        <div className="text-xs font-mono text-ink-muted">Empty Scope</div>
+        <p className="mt-1 text-xs text-ink">
           No normalized scrobbles match the active time scope and filters.
         </p>
       </div>
@@ -112,12 +112,12 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
     return (
       <div
         ref={containerRef}
-        className={`${containerSizeClass} relative flex flex-col items-center justify-center p-4 bg-[#FFE8A3]/45 dark:bg-[#3D3519]/55 text-center`}
+        className={`${containerSizeClass} relative flex flex-col items-center justify-center p-4 bg-accent-soft text-center`}
       >
-        <div className="text-xs font-mono font-semibold text-[#111111] dark:text-[#FFE8A3]">
+        <div className="text-xs font-mono font-semibold text-ink">
           Validation Blocked ({spec.name})
         </div>
-        <p className="mt-1.5 text-xs text-[#5C5C58] dark:text-[#E1DCC9] max-w-md">
+        <p className="mt-1.5 text-xs text-ink-muted max-w-md">
           {validation.invalidReason}
         </p>
       </div>
@@ -164,7 +164,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
             }}
             aria-expanded={warningsOpen}
             title={allWarnings.join(' · ')}
-            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono bg-[#FFE8A3]/90 dark:bg-[#3D3519]/90 border border-[#DDDCD5] dark:border-[#FFE8A3]/60 text-[#111111] dark:text-[#FFE8A3] cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-accent-soft border border-accent rounded-[2px] text-ink cursor-pointer"
           >
             <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
@@ -173,7 +173,7 @@ export const VisualizationRenderer: React.FC<VisualizationRendererProps> = ({
           </button>
 
           {warningsOpen && (
-            <div className="mt-1 w-64 max-w-[calc(100vw-48px)] p-2.5 bg-[#FFFFFF]/95 dark:bg-[#1A1A18]/95 border border-[#111111] dark:border-[#FFE8A3] shadow-sm text-[11px] text-[#5C5C58] dark:text-[#E1DCC9] space-y-1">
+            <div className="mt-1 w-64 max-w-[calc(100vw-48px)] p-2.5 bg-surface/95 border border-accent shadow-sm text-[11px] text-ink-muted space-y-1">
               {allWarnings.map((w, i) => (
                 <div key={i}>• {w}</div>
               ))}

@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
-import { BookOpen, Loader2 } from 'lucide-react';
+import { BookOpen } from 'lucide-react';
 import type {
   BookletAvailablePeriodsResponse,
   BookletReportType,
 } from '../../../shared/types.ts';
-import { getEditionPalette } from './editorialTheme.ts';
+import { Button } from '../ui/Button.tsx';
+import { selectClass } from '../ui/Field.tsx';
 
 const MONTH_OPTIONS = [
   { value: 1, label: 'January' },
@@ -75,7 +76,6 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
   onGenerate,
 }) => {
   const years = periodsMeta?.years ?? [year];
-  const palette = getEditionPalette(reportType);
   const maxWeeks = useMemo(() => {
     return periodsMeta?.weeksInYear?.[year] ?? clientIsoWeeksInYear(year);
   }, [periodsMeta, year]);
@@ -91,47 +91,45 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
   }, [maxWeeks, year]);
 
   return (
-    <div className="bg-[#FBF9F4] dark:bg-[#181714] border border-[#DDD7C9] dark:border-[#2E2C27] p-4 sm:p-5">
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 sm:gap-4 items-end">
-        {/* Year selector */}
+    <div className="bg-paper border border-paper-border rounded-none p-4 md:p-5">
+      <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-4 items-end">
         <div className={reportType === 'yearly' ? 'sm:col-span-7' : 'sm:col-span-3'}>
           <label
             htmlFor="booklet-year-select"
-            className="block font-sans text-[11px] font-medium text-[#6B6860] dark:text-[#9E9A8F] mb-1.5"
+            className="block text-[12px] leading-[16px] font-medium text-ink-muted mb-2"
           >
-            {reportType === 'weekly' ? 'ISO Week-Year' : 'Calendar Year'}
+            {reportType === 'weekly' ? 'ISO week-year' : 'Calendar year'}
           </label>
           <select
             id="booklet-year-select"
             value={year}
             disabled={isLoadingPeriods || isGenerating}
             onChange={(e) => onChangeYear(Number(e.target.value))}
-            className="w-full h-10 px-3 bg-[#FFFFFF] dark:bg-[#22201C] border border-[#D8D2C5] dark:border-[#36332D] text-sm font-sans font-medium text-[#171614] dark:text-[#EBE7DC] focus:outline-none focus:border-[#171614] dark:focus:border-[#EBE7DC]"
+            className={`${selectClass} h-11 md:h-10 bg-surface`}
           >
             {years.map((y) => (
               <option key={y} value={y}>
                 {y}
-                {periodsMeta && y === periodsMeta.currentCalendarYear ? ' (Current)' : ''}
+                {periodsMeta && y === periodsMeta.currentCalendarYear ? ' (current)' : ''}
               </option>
             ))}
           </select>
         </div>
 
-        {/* Week selector (Weekly only) */}
         {reportType === 'weekly' && (
           <div className="sm:col-span-5">
             <label
               htmlFor="booklet-week-select"
-              className="block font-sans text-[11px] font-medium text-[#6B6860] dark:text-[#9E9A8F] mb-1.5"
+              className="block text-[12px] leading-[16px] font-medium text-ink-muted mb-2"
             >
-              ISO Week (1–{maxWeeks}, Mon–Sun WITA)
+              ISO week (1–{maxWeeks}, Mon–Sun WITA)
             </label>
             <select
               id="booklet-week-select"
               value={Math.min(week, maxWeeks)}
               disabled={isLoadingPeriods || isGenerating}
               onChange={(e) => onChangeWeek(Number(e.target.value))}
-              className="w-full h-10 px-3 bg-[#FFFFFF] dark:bg-[#22201C] border border-[#D8D2C5] dark:border-[#36332D] text-sm font-sans font-medium text-[#171614] dark:text-[#EBE7DC] focus:outline-none focus:border-[#171614] dark:focus:border-[#EBE7DC]"
+              className={`${selectClass} h-11 md:h-10 bg-surface`}
             >
               {weekOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -142,21 +140,20 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
           </div>
         )}
 
-        {/* Month selector (Monthly only) */}
         {reportType === 'monthly' && (
           <div className="sm:col-span-5">
             <label
               htmlFor="booklet-month-select"
-              className="block font-sans text-[11px] font-medium text-[#6B6860] dark:text-[#9E9A8F] mb-1.5"
+              className="block text-[12px] leading-[16px] font-medium text-ink-muted mb-2"
             >
-              Calendar Month (WITA)
+              Calendar month (WITA)
             </label>
             <select
               id="booklet-month-select"
               value={month}
               disabled={isLoadingPeriods || isGenerating}
               onChange={(e) => onChangeMonth(Number(e.target.value))}
-              className="w-full h-10 px-3 bg-[#FFFFFF] dark:bg-[#22201C] border border-[#D8D2C5] dark:border-[#36332D] text-sm font-sans font-medium text-[#171614] dark:text-[#EBE7DC] focus:outline-none focus:border-[#171614] dark:focus:border-[#EBE7DC]"
+              className={`${selectClass} h-11 md:h-10 bg-surface`}
             >
               {MONTH_OPTIONS.map((m) => (
                 <option key={m.value} value={m.value}>
@@ -167,44 +164,29 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
           </div>
         )}
 
-        {/* Explicit Generate Booklet Action */}
         <div className={reportType === 'yearly' ? 'sm:col-span-5' : 'sm:col-span-4'}>
-          <button
-            type="button"
-            disabled={isGenerating || isLoadingPeriods}
+          <Button
+            variant="primary"
+            fullWidth
+            loading={isGenerating}
+            iconLeft={!isGenerating ? <BookOpen /> : undefined}
+            disabled={isLoadingPeriods}
             onClick={onGenerate}
-            style={{ backgroundColor: palette.accentLight }}
-            className="w-full h-10 px-4 inline-flex items-center justify-center gap-2 text-[#FBF9F4] hover:opacity-90 disabled:opacity-50 font-sans font-semibold text-xs tracking-[0.04em] uppercase transition-opacity cursor-pointer"
+            className="h-11"
           >
-            {isGenerating ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                <span>Compiling Edition...</span>
-              </>
-            ) : (
-              <>
-                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Generate Booklet</span>
-              </>
-            )}
-          </button>
+            {isGenerating ? 'Generating booklet…' : 'Generate booklet'}
+          </Button>
         </div>
       </div>
 
-      {/* Authoritative Reporting Calendar & Explicit Trigger Notice */}
-      <div className="mt-3 pt-2.5 border-t border-[#EAE5DA] dark:border-[#2B2925] flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans text-[#6B6860] dark:text-[#9E9A8F]">
+      <div className="mt-4 pt-3 border-t border-paper-rule flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between text-[12px] leading-[16px] text-ink-muted">
         <span>
-          Reporting Calendar: Asia/Makassar (WITA)
-          {maxWeeks === 53 && reportType === 'weekly'
-            ? ` · ISO year ${year} includes Week 53`
-            : ''}
+          Reporting calendar: Asia/Makassar (WITA)
+          {maxWeeks === 53 && reportType === 'weekly' ? ` · ISO year ${year} includes week 53` : ''}
         </span>
         {hasUnsavedSelectionChange && (
-          <span
-            className="font-medium dark:text-[#E38D6F]"
-            style={{ color: palette.secondaryLight }}
-          >
-            Selection updated — click Generate Booklet to compile this edition
+          <span className="font-medium text-warning">
+            Selection changed. Generate the booklet to compile this edition.
           </span>
         )}
       </div>

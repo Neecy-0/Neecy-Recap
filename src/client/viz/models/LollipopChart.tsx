@@ -77,7 +77,7 @@ const LollipopChart: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9}
+                fontSize={11}
               >
                 {formatCompactNumber(tick)}
               </text>
@@ -163,7 +163,7 @@ const LollipopChart: React.FC<VizModelProps> = ({
                 y={cy + 3.5}
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(r.value)}
               </text>

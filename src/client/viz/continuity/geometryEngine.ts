@@ -9,6 +9,7 @@ import type {
   RankedNodeRecord,
 } from './continuityProcessor.ts';
 import {
+  CONTINUITY_ALL_STATS,
   CONTINUITY_FLOW_BASE_HEIGHT,
   CONTINUITY_FLOW_BASE_WIDTH,
 } from './defaults.ts';
@@ -85,6 +86,10 @@ export interface ContinuityGeometry {
   ribbons: PositionedRibbon[];
   legendTopY: number;
   headerHeight: number;
+  headerTitleY: number | null;
+  headerSubtitleY: number | null;
+  headerStatsY: number | null;
+  headerDividerY: number | null;
   isSeparateLanes: boolean;
 }
 
@@ -274,7 +279,37 @@ export function computeContinuityGeometry(
   const dimOrder = analysis.dimensions.map((d) => d.id);
 
   const layoutPlan = buildSerpentineLayoutPlan(analysis.periods.map((p) => p.id));
-  const headerHeight = baseHeight < 560 ? 104 : 128;
+
+  // Adaptive header: reserve space only for visible title / subtitle / stats, like the legend.
+  const showHeaderTitle = config.showHeaderTitle !== false;
+  const showHeaderSubtitle = config.showHeaderSubtitle !== false;
+  const hasHeaderStats = config.visibleStats.some((k) =>
+    CONTINUITY_ALL_STATS.some((s) => s.key === k)
+  );
+  let headerCursor = 20;
+  let headerTitleY: number | null = null;
+  let headerSubtitleY: number | null = null;
+  let headerStatsY: number | null = null;
+  if (showHeaderTitle) {
+    headerCursor += 28;
+    headerTitleY = headerCursor;
+    headerCursor += 10;
+  }
+  if (showHeaderSubtitle) {
+    headerCursor += 14;
+    headerSubtitleY = headerCursor;
+    headerCursor += 10;
+  }
+  if (hasHeaderStats) {
+    headerCursor += 12;
+    headerStatsY = headerCursor;
+    headerCursor += 8;
+  }
+  const hasHeaderContent =
+    headerTitleY !== null || headerSubtitleY !== null || headerStatsY !== null;
+  const headerDividerY = hasHeaderContent ? headerCursor + 6 : null;
+  const headerHeight =
+    headerDividerY !== null ? headerDividerY + (baseHeight < 560 ? 12 : 20) : 20;
   const uTurnReserve = Math.max(
     viewBoxWidth < 740 ? 60 : 76,
     g.outerMargin + g.minBendWidth + (viewBoxWidth < 740 ? 14 : 30)
@@ -395,15 +430,8 @@ export function computeContinuityGeometry(
       const pNodes = analysis.nodesByPeriod.get(slot.periodId) || [];
       const laneHeaderOffsets: { dimensionId: string; label: string; y: number }[] = [];
 
-      // Choose label side cleanly toward open space inside column
-      const labelSide: 'left' | 'right' =
-        slot.colIndex === rowCols - 1 && slot.direction === 'ltr'
-          ? 'left'
-          : slot.colIndex === 0 && slot.direction === 'rtl'
-          ? 'right'
-          : slot.direction === 'ltr'
-          ? 'right'
-          : 'left';
+      // Row-based label side: odd rows (1-indexed) right, even rows left
+      const labelSide: 'left' | 'right' = r % 2 === 0 ? 'right' : 'left';
 
       let nodeY = rowTopCursor + 44;
 
@@ -651,6 +679,10 @@ export function computeContinuityGeometry(
     ribbons,
     legendTopY,
     headerHeight,
+    headerTitleY,
+    headerSubtitleY,
+    headerStatsY,
+    headerDividerY,
     isSeparateLanes,
   };
 }

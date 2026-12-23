@@ -85,7 +85,7 @@ const BoxPlotChart: React.FC<VizModelProps> = ({
                 textAnchor="end"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(tick)}
               </text>
@@ -170,7 +170,7 @@ const BoxPlotChart: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={8.5}
+                fontSize={11}
               >
                 {formatCompactNumber(stats.median)}
               </text>

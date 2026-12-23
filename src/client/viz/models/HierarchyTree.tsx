@@ -64,7 +64,7 @@ const HierarchyTree: React.FC<VizModelProps> = ({
           y={rootY - 10}
           fill={palette.ink}
           fontFamily={VIZ_FONT_MONO}
-          fontSize={9.5}
+          fontSize={11}
           fontWeight={600}
         >
           Scope ({formatCompactNumber(result.hierarchy.value)})

@@ -64,7 +64,7 @@ const RadarChart: React.FC<VizModelProps> = ({
               y={cy - r * ring - 2}
               fill={palette.muted}
               fontFamily={VIZ_FONT_MONO}
-              fontSize={8}
+              fontSize={11}
             >
               {Math.round(ring * 100)}
             </text>
@@ -146,7 +146,7 @@ const RadarChart: React.FC<VizModelProps> = ({
             return (
               <g key={s.label} transform={`translate(0, ${i * 22})`}>
                 <rect x={0} y={2} width={10} height={10} fill={col} />
-                <text x={15} y={10.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={9.5}>
+                <text x={15} y={10.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={11}>
                   {fitLabelToWidth(s.label, legendW - 22, 9.5)}
                 </text>
               </g>
@@ -165,7 +165,7 @@ const RadarChart: React.FC<VizModelProps> = ({
             return (
               <g key={s.label} transform={`translate(${col * colW}, ${row * 15})`}>
                 <rect x={0} y={2} width={8} height={8} fill={swatchCol} />
-                <text x={12} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={8.5}>
+                <text x={12} y={9.5} fill={palette.ink} fontFamily={VIZ_FONT_MONO} fontSize={11}>
                   {fitLabelToWidth(s.label, colW - 18, 8.5)}
                 </text>
               </g>

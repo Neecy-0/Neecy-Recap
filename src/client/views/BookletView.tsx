@@ -10,6 +10,8 @@ import { PeriodSelector } from '../components/booklet/PeriodSelector.tsx';
 import { BookletReader } from '../components/booklet/BookletReader.tsx';
 import { BookletStandby } from '../components/booklet/BookletEmptyState.tsx';
 import type { AppRoute } from '../components/TopBar.tsx';
+import { PageMasthead } from '../components/editorial.tsx';
+import { Reveal } from '../components/motion/Reveal.tsx';
 
 interface BookletViewProps {
   refreshToken: number;
@@ -154,22 +156,24 @@ export const BookletView: React.FC<BookletViewProps> = ({
     generatedDoc !== null && lastGeneratedKey !== null && lastGeneratedKey !== currentSelectionKey;
 
   return (
-    <main className="max-w-[1600px] w-full mx-auto px-4 md:px-8 py-6 md:py-8 space-y-6">
-      {/* Editorial Header */}
-      <section className="border-b border-[#DDD7C9] dark:border-[#2E2C27] pb-5">
-        <div className="font-sans text-[11px] uppercase tracking-[0.14em] text-[#6B6860] dark:text-[#9E9A8F]">
-          Neecap Music Publication · Four-Page Edition
-        </div>
-        <h1 className="mt-1.5 font-serif font-medium text-3xl sm:text-[42px] leading-[1.06] tracking-[-0.025em] text-[#171614] dark:text-[#EBE7DC]">
-          Your Listening, Told in Stories.
-        </h1>
-        <p className="mt-2 font-sans text-sm sm:text-[15px] text-[#6B6860] dark:text-[#9E9A8F] max-w-2xl">
-          Explore the patterns, artists, and sounds that shape your listening journey.
-        </p>
-      </section>
+    <main id="main" className="max-w-[1600px] w-full mx-auto px-4 md:px-8 pt-2 md:pt-4 pb-12 flex-1">
+      {/* Editorial masthead */}
+      <PageMasthead
+        index="04"
+        section="Booklet — four-page edition"
+        title="Your listening, told in stories."
+        titleClassName="font-serif font-medium text-[34px] leading-[38px] md:text-[58px] md:leading-[60px] tracking-[-0.025em]"
+        deck="Compile one period into a four-page edition: cover, listening journey, artists and albums, and musical landscape."
+        meta={
+          <div className="font-mono text-[11px] leading-[17px] text-ink-muted md:text-right">
+            <div className="text-ink">Edition in preparation</div>
+            <div>Asia/Makassar (WITA)</div>
+          </div>
+        }
+      />
 
-      {/* Report Type Tabs + Explicit Period Controls */}
-      <section className="space-y-3">
+      {/* Report type tabs + explicit period controls */}
+      <Reveal className="mt-6 md:mt-8 space-y-4" as="section">
         <BookletTabs activeTab={reportType} onSelectTab={handleSelectTab} />
         <PeriodSelector
           reportType={reportType}
@@ -185,20 +189,22 @@ export const BookletView: React.FC<BookletViewProps> = ({
           onChangeMonth={setMonth}
           onGenerate={handleGenerate}
         />
-      </section>
+      </Reveal>
 
       {/* Output Area: Standby before first generation, or 4-page Reader after explicit click */}
-      {generatedDoc ? (
-        <BookletReader doc={generatedDoc} onNotify={onNotify} />
-      ) : (
-        <BookletStandby
-          reportType={reportType}
-          selectedLabel={currentSelectionLabel}
-          totalNormalizedScrobbles={periodsMeta?.totalNormalizedScrobbles ?? 0}
-          onGenerate={handleGenerate}
-          onNavigate={onNavigate}
-        />
-      )}
+      <Reveal className="mt-6 md:mt-8" delay={60}>
+        {generatedDoc ? (
+          <BookletReader doc={generatedDoc} onNotify={onNotify} />
+        ) : (
+          <BookletStandby
+            reportType={reportType}
+            selectedLabel={currentSelectionLabel}
+            totalNormalizedScrobbles={periodsMeta?.totalNormalizedScrobbles ?? 0}
+            onGenerate={handleGenerate}
+            onNavigate={onNavigate}
+          />
+        )}
+      </Reveal>
     </main>
   );
 };

@@ -10,57 +10,57 @@ export const VizLoadingSkeleton: React.FC<{ model: VizModelId; label: string }> 
 
   return (
     <div
-      className="w-full h-full flex flex-col items-center justify-center p-4 bg-[#FFFFFF] dark:bg-[#1A1A18] select-none"
+      className="w-full h-full flex flex-col items-center justify-center p-4 bg-surface select-none"
       role="status"
       aria-label={`Loading ${label} visualization`}
     >
       <div className="w-full max-w-[260px] space-y-2.5 animate-pulse">
         {archetype === 'cartesian_bars' && (
-          <div className="h-24 flex items-end gap-2 px-3 pb-2 border-b border-l border-[#DDDCD5] dark:border-[#333330]">
-            <div className="flex-1 h-[55%] bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-            <div className="flex-1 h-[85%] bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-            <div className="flex-1 h-[40%] bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-            <div className="flex-1 h-[70%] bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-            <div className="flex-1 h-[50%] bg-[#ECEBE4] dark:bg-[#2A2A27]" />
+          <div className="h-24 flex items-end gap-2 px-3 pb-2 border-b border-l border-border">
+            <div className="flex-1 h-[55%] bg-surface-sunken" />
+            <div className="flex-1 h-[85%] bg-surface-sunken" />
+            <div className="flex-1 h-[40%] bg-surface-sunken" />
+            <div className="flex-1 h-[70%] bg-surface-sunken" />
+            <div className="flex-1 h-[50%] bg-surface-sunken" />
           </div>
         )}
         {archetype === 'horizontal_stems' && (
           <div className="space-y-2.5 py-2">
             {[78, 62, 46, 32].map((w, i) => (
               <div key={i} className="flex items-center gap-2">
-                <div className="w-14 h-2 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-                <div className="h-0.5 bg-[#DDDCD5] dark:bg-[#333330]" style={{ width: `${w}%` }} />
-                <div className="w-2.5 h-2.5 rounded-full bg-[#ECEBE4] dark:bg-[#2A2A27]" />
+                <div className="w-14 h-2 bg-surface-sunken" />
+                <div className="h-0.5 bg-border" style={{ width: `${w}%` }} />
+                <div className="w-2.5 h-2.5 rounded-full bg-surface-sunken" />
               </div>
             ))}
           </div>
         )}
         {archetype === 'radial_ring' && (
           <div className="flex justify-center py-2">
-            <div className="w-24 h-24 rounded-full border-[12px] border-[#ECEBE4] dark:border-[#2A2A27]" />
+            <div className="w-24 h-24 rounded-full border-[12px] border-border" />
           </div>
         )}
         {archetype === 'treemap_blocks' && (
           <div className="grid grid-cols-3 grid-rows-2 gap-1 h-24">
-            <div className="col-span-2 row-span-2 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-            <div className="bg-[#DDDCD5] dark:bg-[#333330]" />
-            <div className="bg-[#ECEBE4] dark:bg-[#2A2A27]" />
+            <div className="col-span-2 row-span-2 bg-surface-sunken" />
+            <div className="bg-border" />
+            <div className="bg-surface-sunken" />
           </div>
         )}
         {archetype === 'line_trend' && (
-          <div className="h-24 border-b border-l border-[#DDDCD5] dark:border-[#333330] flex items-center px-2">
-            <div className="w-full h-12 bg-gradient-to-t from-[#ECEBE4]/70 to-transparent dark:from-[#2A2A27]/70" />
+          <div className="h-24 border-b border-l border-border flex items-center px-2">
+            <div className="w-full h-12 bg-gradient-to-t from-border/70 to-transparent" />
           </div>
         )}
         {archetype === 'matrix_grid' && (
           <div className="grid grid-cols-7 gap-1 py-2">
             {Array.from({ length: 21 }).map((_, idx) => (
-              <div key={idx} className="h-3 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
+              <div key={idx} className="h-3 bg-surface-sunken" />
             ))}
           </div>
         )}
         {archetype === 'scatter_points' && (
-          <div className="h-24 relative border-b border-l border-[#DDDCD5] dark:border-[#333330]">
+          <div className="h-24 relative border-b border-l border-border">
             {[
               [22, 62],
               [42, 36],
@@ -69,7 +69,7 @@ export const VizLoadingSkeleton: React.FC<{ model: VizModelId; label: string }> 
             ].map(([left, top], i) => (
               <div
                 key={i}
-                className="absolute w-2.5 h-2.5 rounded-full bg-[#DDDCD5] dark:bg-[#333330]"
+                className="absolute w-2.5 h-2.5 rounded-full bg-border"
                 style={{ left: `${left}%`, top: `${top}%` }}
               />
             ))}
@@ -78,24 +78,24 @@ export const VizLoadingSkeleton: React.FC<{ model: VizModelId; label: string }> 
         {(archetype === 'network_nodes' || archetype === 'flow_ribbons') && (
           <div className="h-24 flex items-center justify-between px-4">
             <div className="space-y-3">
-              <div className="w-10 h-3 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-              <div className="w-10 h-3 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
+              <div className="w-10 h-3 bg-surface-sunken" />
+              <div className="w-10 h-3 bg-surface-sunken" />
             </div>
-            <div className="flex-1 mx-3 h-8 border-y border-dashed border-[#DDDCD5] dark:border-[#333330]" />
+            <div className="flex-1 mx-3 h-8 border-y border-dashed border-border" />
             <div className="space-y-3">
-              <div className="w-10 h-3 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
-              <div className="w-10 h-3 bg-[#ECEBE4] dark:bg-[#2A2A27]" />
+              <div className="w-10 h-3 bg-surface-sunken" />
+              <div className="w-10 h-3 bg-surface-sunken" />
             </div>
           </div>
         )}
         {archetype === 'multidim_axes' && (
           <div className="h-24 flex items-stretch justify-between px-4">
             {[0, 1, 2, 3, 4].map((ax) => (
-              <div key={ax} className="w-0.5 bg-[#DDDCD5] dark:bg-[#333330]" />
+              <div key={ax} className="w-0.5 bg-border" />
             ))}
           </div>
         )}
-        <div className="text-center font-mono text-[10px] text-[#5C5C58] dark:text-[#A1A19A]">
+        <div className="text-center font-mono text-[11px] text-ink-muted">
           Loading {label}…
         </div>
       </div>
@@ -138,17 +138,17 @@ export class VizErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-[#FFFFFF] dark:bg-[#1A1A18] border border-[#DC2626]/30 dark:border-[#F87171]/40 text-center space-y-2">
-          <div className="font-mono text-xs font-semibold text-[#DC2626] dark:text-[#F87171]">
+        <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-surface border border-danger/40 text-center space-y-2">
+          <div className="font-mono text-xs font-semibold text-danger">
             Module Load Error ({this.props.model})
           </div>
-          <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] max-w-xs">
+          <p className="text-xs text-ink-muted max-w-xs">
             {this.state.errorMessage}
           </p>
           <button
             type="button"
             onClick={() => this.setState({ hasError: false, errorMessage: '' })}
-            className="px-2.5 py-1 text-[11px] font-mono border border-[#DDDCD5] dark:border-[#333330] bg-[#F5F4EF] dark:bg-[#181816] text-[#111111] dark:text-[#E1DCC9] hover:bg-[#FFE8A3] dark:hover:bg-[#3D3519] cursor-pointer pointer-events-auto"
+            className="px-3 min-h-11 md:min-h-9 text-[12px] font-medium border border-border rounded-[2px] bg-surface text-ink hover:bg-accent-soft cursor-pointer pointer-events-auto"
           >
             Retry
           </button>

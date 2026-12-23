@@ -97,7 +97,7 @@ const AreaChart: React.FC<VizModelProps> = ({
                 textAnchor="end"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(tick)}
               </text>
@@ -141,7 +141,7 @@ const AreaChart: React.FC<VizModelProps> = ({
             textAnchor="end"
             fill={palette.refLine}
             fontFamily={VIZ_FONT_MONO}
-            fontSize={9.5}
+            fontSize={11}
           >
             {encoding.referenceLabel || 'Target'}: {encoding.referenceValue}
           </text>

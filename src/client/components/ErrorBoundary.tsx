@@ -30,26 +30,26 @@ export class ErrorBoundary extends React.Component<
     const rawMessage = this.state.error?.message || 'An unexpected error occurred.';
 
     return (
-      <div className="min-h-screen bg-[#FCF1D0] dark:bg-[#121212] text-[#111111] dark:text-[#E1DCC9] flex items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-[#FFFFFF] dark:bg-[#1A1A18] border-[1.5px] border-[#111111] dark:border-[#E1DCC9] p-6 space-y-4">
-          <h1 className="font-display text-lg font-bold text-[#111111] dark:text-[#E1DCC9]">
+      <div className="min-h-screen bg-bg text-ink flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-surface border-[1.5px] border-accent p-6 space-y-4">
+          <h1 className="font-display text-lg font-bold text-ink">
             Something went wrong
           </h1>
-          <p className="text-xs text-[#5C5C58] dark:text-[#A1A19A] leading-relaxed">
+          <p className="text-xs text-ink-muted leading-relaxed">
             {rawMessage}
           </p>
           <div className="flex items-center gap-3 pt-2">
             <button
               type="button"
               onClick={() => this.setState({ hasError: false, error: null })}
-              className="px-4 py-2 text-xs font-semibold bg-[#FFE8A3] dark:bg-[#3D3519] border border-[#111111] dark:border-[#FFE8A3] text-[#111111] dark:text-[#FFE8A3] cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold bg-accent-soft border border-accent text-ink cursor-pointer"
             >
               Try Again
             </button>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 text-xs font-medium border border-[#DDDCD5] dark:border-[#333330] text-[#111111] dark:text-[#E1DCC9] cursor-pointer"
+              className="px-4 py-2 text-xs font-medium border border-border text-ink cursor-pointer"
             >
               Reload App
             </button>

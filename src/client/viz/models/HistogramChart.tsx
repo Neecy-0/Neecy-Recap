@@ -77,7 +77,7 @@ const HistogramChart: React.FC<VizModelProps> = ({
                 textAnchor="end"
                 fill={palette.muted}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(tick)}
               </text>
@@ -134,7 +134,7 @@ const HistogramChart: React.FC<VizModelProps> = ({
                 textAnchor="middle"
                 fill={palette.ink}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9}
+                fontSize={11}
               >
                 {b.count}
               </text>
@@ -172,7 +172,7 @@ const HistogramChart: React.FC<VizModelProps> = ({
             textAnchor={medianX > pad.left + plotW - 60 ? 'end' : 'start'}
             fill={palette.refLine}
             fontFamily={VIZ_FONT_MONO}
-            fontSize={9}
+            fontSize={11}
           >
             Med {formatCompactNumber(medianVal)}
           </text>

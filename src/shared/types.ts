@@ -339,8 +339,33 @@ export interface DashboardSummary {
   dataStatus: DataStatusSummary;
 }
 
-export type ScrobbleSortColumn = 'timestamp' | 'track' | 'artist' | 'album' | 'metadata';
+export type ScrobbleSortColumn = 'timestamp' | 'track' | 'artist' | 'album' | 'genre' | 'metadata';
 export type ScrobbleSortDirection = 'asc' | 'desc';
+
+export interface ScrobbleHistoryQuery {
+  page: number;
+  pageSize: 10 | 15 | 30 | 50;
+  sortBy: ScrobbleSortColumn;
+  sortDir: ScrobbleSortDirection;
+  timeScope?: {
+    preset: TimePreset;
+    startDate?: string;
+    endDate?: string;
+    timeZone?: string;
+  };
+  filter?: {
+    dimension: DimensionKey;
+    value: string;
+  };
+}
+
+export interface ScrobbleMetadataPatch {
+  trackName?: string;
+  artistName?: string;
+  albumName?: string;
+  mainGenre?: string;
+  subGenre?: string;
+}
 
 export interface PaginatedScrobblesResult {
   items: NormalizedScrobble[];
@@ -453,6 +478,20 @@ export interface EditorialBlock extends BaseBlock {
 
 export type WorkspaceBlock = VisualizationBlock | EditorialBlock;
 
+export type WorkspaceGuidesStyle = 'filled' | 'outline';
+
+export interface WorkspaceGuidesConfig {
+  enabled: boolean;
+  columns: number;
+  rows: number;
+  gutter: number;
+  marginTop: number;
+  marginRight: number;
+  marginBottom: number;
+  marginLeft: number;
+  style: WorkspaceGuidesStyle;
+}
+
 export interface WorkspaceConfig {
   id: string;
   name: string;
@@ -466,8 +505,10 @@ export interface WorkspaceConfig {
     backgroundColor: string;
     showGrid: boolean;
     snapToGrid: boolean;
+    snapToGuides?: boolean;
     gridSize: number;
     locked?: boolean;
+    guides?: WorkspaceGuidesConfig;
   };
   blocks: WorkspaceBlock[];
 }
@@ -898,7 +939,11 @@ export interface ContinuityFlowConfig {
   showEntityLabels: boolean;
   showMetricValues: boolean;
   showLegend: boolean;
+  showHeaderTitle: boolean;
+  showHeaderSubtitle: boolean;
   visibleStats: ContinuityFlowStatKey[];
+  headerTitle?: string;
+  headerSubtitle?: string;
   // Interaction & theme overrides
   selectionMode: ContinuityFlowSelectionMode;
   surfaceColorOverride: string | null;

@@ -124,7 +124,7 @@ const TreemapChart: React.FC<VizModelProps> = ({
                 y={rc.y + 17}
                 fill={textFill}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={10}
+                fontSize={11}
                 fontWeight={600}
               >
                 {fitLabelToWidth(rc.item.label, tileW - 14, 10)}
@@ -136,7 +136,7 @@ const TreemapChart: React.FC<VizModelProps> = ({
                 y={rc.y + 31}
                 fill={subFill}
                 fontFamily={VIZ_FONT_MONO}
-                fontSize={9.5}
+                fontSize={11}
               >
                 {formatCompactNumber(rc.item.value)} · {rc.item.data.share}%
               </text>
