@@ -25,7 +25,6 @@
     "uuid": "^11.1.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261217.1",
     "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/vite": "^4.0.9",
     "@types/express": "^5.0.0",

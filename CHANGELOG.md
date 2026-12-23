@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-22 — P1 Button Motion (Impeccable Motion Audit)
+
+### Added
+- **`src/index.css`**: press feedback for every enabled `<button>`: 120ms `cubic-bezier(0.16, 1, 0.3, 1)` transitions on color/background/border/opacity/transform/scale/translate, and `scale: 0.95; translate: 0 1px` while `:active`. `.motion-menu-in` (160ms fade + 4px rise) animates menu entrance.
+- **`src/index.css`**: reduced-motion block keeps 100ms color/opacity feedback on buttons, removes the press scale/translate, and stops looping animations after one cycle.
+
+### Changed
+- **All buttons**: press feedback and shared transition are now global, so buttons without a motion class are covered too (booklet controls, dashboard, explorer, workbench, settings, pagination, table sort headers, icon buttons).
+- **Booklet Export dropdown** (`BookletReader.tsx`): menu panel uses the `.motion-menu-in` entrance animation.
+- **`DESIGN.md`**: Motion section updated with the global button rules and reduced-motion behavior.
+
+### Verified
+- `npm run lint` (`tsc --noEmit`) passed; `npm run build` passed (existing >500 kB chunk warning only).
+- Not run: browser interaction check for the new hover/active/menu motion.
+- Not changed: colors, layout, tokens, `useIsDarkTheme()`, light/dark behavior.
+
+## 2026-12-22 — Booklet Dark Mode Corrections (Iteration 1)
+
+### Fixed
+- **`src/client/components/booklet/PeriodSelector.tsx`**:
+  - Generate Booklet button now uses `palette.accentDark` with `#141311` text in dark mode (`palette.accentLight` / `#FBF9F4` kept in light mode) via the existing `useIsDarkTheme()` hook.
+  - "Selection updated" notice now switches to `#E38D6F` in dark mode; the inline `palette.secondaryLight` style can no longer override dark mode.
+- **`src/client/components/booklet/BookletReader.tsx`**: Export button now uses `palette.accentDark` with `#141311` text in dark mode; light mode and export handlers unchanged.
+- **`src/client/components/booklet/BookletTabs.tsx`**: active tab bottom border now uses `palette.accentDark` in dark mode (`palette.accentLight` in light mode); border size and inactive tab styles unchanged.
+
+### Verified
+- `npm run lint` (`tsc --noEmit`) passed; `npm run build` passed (existing >500 kB chunk warning only).
+- Browser check on `/booklet` (Weekly Week 50) in light and dark mode: Generate and Export produce the booklet; Export Current View succeeds.
+- Measured contrast after fix: dark notice `#E38D6F` on `#181714` = 7.09:1; dark active tab border `#8FB1E9` on `#22201C` = 7.46:1; dark Generate/Export `#141311` on `#8FB1E9` = 8.52:1; light button 8.84:1; light notice 5.05:1.
+- Not changed: visual design tokens, `BookletCharts.tsx` paper shade (`#1A1916`), palette files, CSS variables.
+
 ## 2026-12-19 — Full SQL Read Pushdown for 40k+ Datasets (Fase D Option B)
 
 ### Added
