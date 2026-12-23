@@ -1153,10 +1153,16 @@ function isValidWorkspaceCanvasObject(
     c.backgroundColor.trim().length > 0 &&
     typeof c.showGrid === 'boolean' &&
     typeof c.snapToGrid === 'boolean' &&
+    (c.snapToGuides === undefined || typeof c.snapToGuides === 'boolean') &&
     typeof c.gridSize === 'number' &&
     Number.isFinite(c.gridSize) &&
     c.gridSize > 0 &&
-    (c.locked === undefined || typeof c.locked === 'boolean')
+    (c.locked === undefined || typeof c.locked === 'boolean') &&
+    (c.guides === undefined ||
+      (typeof c.guides === 'object' &&
+        c.guides !== null &&
+        !Array.isArray(c.guides) &&
+        typeof (c.guides as Record<string, unknown>).enabled === 'boolean'))
   );
 }
 

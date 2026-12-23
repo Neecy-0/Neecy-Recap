@@ -12,8 +12,7 @@ import type {
   NormalizedScrobble,
   PaginatedScrobblesResult,
   QueryDataPoint,
-  ScrobbleSortColumn,
-  ScrobbleSortDirection,
+  ScrobbleHistoryQuery,
   SourceType,
   TimePreset,
 } from '../../shared/types.ts';
@@ -1048,6 +1047,18 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     releaseYears: number[];
     days: Set<string>;
     dailyCounts: Map<string, number>;
+    dailyStats: Map<
+      string,
+      {
+        count: number;
+        artists: Set<string>;
+        albums: Set<string>;
+        tracks: Set<string>;
+        genres: Set<string>;
+        areas: Set<string>;
+        releaseYears: number[];
+      }
+    >;
   }
 
   const buckets = new Map<string, BucketAgg>();
@@ -1068,6 +1079,7 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
         releaseYears: [],
         days: new Set(),
         dailyCounts: new Map(),
+        dailyStats: new Map(),
       };
       buckets.set(key, b);
     }
@@ -1123,6 +1135,26 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     const day = zoned.dayIso;
     b.days.add(day);
     b.dailyCounts.set(day, (b.dailyCounts.get(day) ?? 0) + 1);
+    let dayStats = b.dailyStats.get(day);
+    if (!dayStats) {
+      dayStats = {
+        count: 0,
+        artists: new Set(),
+        albums: new Set(),
+        tracks: new Set(),
+        genres: new Set(),
+        areas: new Set(),
+        releaseYears: [],
+      };
+      b.dailyStats.set(day, dayStats);
+    }
+    dayStats.count += 1;
+    dayStats.artists.add(s.artistName);
+    if (s.albumName) dayStats.albums.add(s.albumName);
+    dayStats.tracks.add(s.trackName);
+    if (dims.mainGenre) dayStats.genres.add(dims.mainGenre);
+    if (dims.area) dayStats.areas.add(dims.area);
+    if (dims.releaseYear) dayStats.releaseYears.push(dims.releaseYear);
   }
 
   const totalMatched = scoped.length;
@@ -1145,8 +1177,40 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     return bestDec;
   };
 
+  const getDailyMetricValues = (b: BucketAgg): number[] => {
+    const stats = Array.from(b.dailyStats.values());
+    switch (config.metric) {
+      case 'total_scrobbles':
+        return stats.map((s) => s.count);
+      case 'unique_artists':
+        return stats.map((s) => s.artists.size);
+      case 'unique_albums':
+        return stats.map((s) => s.albums.size);
+      case 'unique_tracks':
+        return stats.map((s) => s.tracks.size);
+      case 'unique_genres':
+        return stats.map((s) => s.genres.size);
+      case 'unique_areas':
+        return stats.map((s) => s.areas.size);
+      case 'listening_days':
+        return stats.map(() => 1);
+      case 'listening_frequency':
+        return stats.map((s) => s.count);
+      case 'avg_release_year':
+        return stats.map((s) =>
+          s.releaseYears.length > 0
+            ? Math.round(s.releaseYears.reduce((acc, y) => acc + y, 0) / s.releaseYears.length)
+            : 0
+        );
+      case 'decade':
+        return stats.map((s) => computeDominantDecade(s.releaseYears));
+      case 'share_percent':
+        return [];
+    }
+  };
+
   const computeBucketMetric = (b: BucketAgg): number => {
-    const dailyVals = Array.from(b.dailyCounts.values());
+    const dailyVals = getDailyMetricValues(b);
     const baseMetric = (() => {
       switch (config.metric) {
         case 'total_scrobbles':
@@ -1176,30 +1240,22 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       }
     })();
 
-    if (config.metric === 'total_scrobbles' && dailyVals.length > 0) {
-      if (config.aggregation === 'avg') {
-        return Number((b.scrobbles.length / Math.max(1, b.days.size)).toFixed(2));
-      }
-      if (config.aggregation === 'median') {
-        const sorted = [...dailyVals].sort((a, b) => a - b);
-        const mid = Math.floor(sorted.length / 2);
-        return sorted.length % 2 !== 0 ? sorted[mid] : Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(2));
-      }
-      if (config.aggregation === 'min') {
-        let minVal = dailyVals[0];
-        for (let i = 1; i < dailyVals.length; i++) {
-          if (dailyVals[i] < minVal) minVal = dailyVals[i];
-        }
-        return minVal;
-      }
-      if (config.aggregation === 'max') {
-        let maxVal = dailyVals[0];
-        for (let i = 1; i < dailyVals.length; i++) {
-          if (dailyVals[i] > maxVal) maxVal = dailyVals[i];
-        }
-        return maxVal;
-      }
+    if (config.aggregation === 'count') return b.scrobbles.length;
+    if (config.aggregation === 'distinct_count') return b.days.size;
+    if (dailyVals.length === 0) return baseMetric;
+
+    const sum = dailyVals.reduce((acc, v) => acc + v, 0);
+    if (config.aggregation === 'sum') return Number(sum.toFixed(2));
+    if (config.aggregation === 'avg') return Number((sum / dailyVals.length).toFixed(2));
+    const sorted = [...dailyVals].sort((a, b) => a - b);
+    if (config.aggregation === 'median') {
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 !== 0
+        ? sorted[mid]
+        : Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(2));
     }
+    if (config.aggregation === 'min') return sorted[0];
+    if (config.aggregation === 'max') return sorted[sorted.length - 1];
 
     return baseMetric;
   };
@@ -1486,15 +1542,45 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
   };
 }
 
-export function getPaginatedScrobbles(params: {
-  page: number;
-  pageSize: 10 | 15 | 30 | 50;
-  sortBy: ScrobbleSortColumn;
-  sortDir: ScrobbleSortDirection;
-}): PaginatedScrobblesResult {
-  const all = [...store.getNormalizedScrobbles()];
-  const { pageSize, sortBy, sortDir } = params;
+export function getPaginatedScrobbles(params: ScrobbleHistoryQuery): PaginatedScrobblesResult {
+  const { pageSize, sortBy, sortDir, timeScope, filter } = params;
   const dir = sortDir === 'asc' ? 1 : -1;
+  const lookups: EntityLookups = {
+    artists: new Map(store.getArtists().map((a) => [a.id, a])),
+    albums: new Map(store.getAlbums().map((a) => [a.id, a])),
+  };
+  const dimsCache = new WeakMap<NormalizedScrobble, ResolvedScrobbleDims>();
+  const timeZone = safeTimeZone(timeScope?.timeZone);
+  let startMs = -Infinity;
+  let endMs = Infinity;
+  if (timeScope) {
+    const bounds = resolveTimeBounds(
+      timeScope.preset,
+      timeScope.startDate,
+      timeScope.endDate,
+      timeScope.timeZone
+    );
+    startMs = bounds.start.getTime();
+    endMs = bounds.end.getTime();
+  }
+
+  const all: NormalizedScrobble[] = [];
+  for (const s of store.getNormalizedScrobbles()) {
+    const t = Date.parse(s.listenedAtUtc);
+    if (timeScope && !Number.isNaN(t) && (t < startMs || t > endMs)) continue;
+    if (filter) {
+      const bucket = getBucketKey(s, filter.dimension, lookups, timeZone, dimsCache);
+      if (bucket.key !== filter.value) continue;
+    }
+    const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
+    all.push({
+      ...s,
+      mainGenre: s.mainGenre ?? dims.mainGenre,
+      subGenre: s.subGenre ?? dims.subGenre,
+      area: s.area ?? dims.area,
+      releaseYear: s.releaseYear ?? dims.releaseYear,
+    });
+  }
 
   all.sort((a, b) => {
     let cmp = 0;
@@ -1510,6 +1596,12 @@ export function getPaginatedScrobbles(params: {
         break;
       case 'album':
         cmp = baseCollator.compare(a.albumName || 'Unavailable', b.albumName || 'Unavailable');
+        break;
+      case 'genre':
+        cmp = baseCollator.compare(
+          a.subGenre || a.mainGenre || 'Unavailable',
+          b.subGenre || b.mainGenre || 'Unavailable'
+        );
         break;
       case 'metadata':
         cmp = baseCollator.compare(a.metadataStatus, b.metadataStatus);
@@ -1567,12 +1659,9 @@ export async function executeDataQueryAsync(config: DataQueryConfig): Promise<Da
   return executeDataQuery(config);
 }
 
-export async function getPaginatedScrobblesAsync(params: {
-  page: number;
-  pageSize: 10 | 15 | 30 | 50;
-  sortBy: ScrobbleSortColumn;
-  sortDir: ScrobbleSortDirection;
-}): Promise<PaginatedScrobblesResult> {
+export async function getPaginatedScrobblesAsync(
+  params: ScrobbleHistoryQuery
+): Promise<PaginatedScrobblesResult> {
   const fromDb = await store.getPaginatedScrobblesFromDb(params);
   if (fromDb) return fromDb;
   return getPaginatedScrobbles(params);

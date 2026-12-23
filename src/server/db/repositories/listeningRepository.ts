@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
-import type { MetadataStatus, ProcessingStatus, SourceType } from '../../../shared/types.ts';
+import type {
+  MetadataStatus,
+  ProcessingStatus,
+  ScrobbleMetadataPatch,
+  SourceType,
+} from '../../../shared/types.ts';
 import { assertRawArchiveUpdateAllowed } from '../rawArchivePolicy.ts';
 import type {
   DbQueryable,
@@ -417,6 +422,54 @@ export class ListeningRepository {
         patch.coverArtUrl ?? null,
       ]
     );
+  }
+
+  /**
+   * Deletes normalized scrobbles and any metadata provenance rows keyed to them.
+   * Runs inside the caller's transaction. Raw scrobbles stay in the permanent raw archive.
+   */
+  public async deleteNormalizedScrobblesByIds(db: DbQueryable, ids: string[]): Promise<number> {
+    await db.query(
+      `DELETE FROM metadata_provenance
+       WHERE entity_type = 'normalized_scrobble' AND entity_id = ANY($1::uuid[]);`,
+      [ids]
+    );
+    const res = await db.query<{ id: string }>(
+      `DELETE FROM normalized_scrobbles WHERE id = ANY($1::uuid[]) RETURNING id;`,
+      [ids]
+    );
+    return res.rowCount ?? res.rows.length;
+  }
+
+  /**
+   * Bulk metadata update in one statement. NULL patch fields keep the stored value;
+   * manually edited rows are marked Available per the existing metadata status pattern.
+   */
+  public async updateNormalizedScrobblesMetadataByIds(
+    db: DbQueryable,
+    ids: string[],
+    patch: ScrobbleMetadataPatch
+  ): Promise<number> {
+    const res = await db.query(
+      `UPDATE normalized_scrobbles
+       SET track_name = COALESCE($2, track_name),
+           artist_name = COALESCE($3, artist_name),
+           album_name = COALESCE($4, album_name),
+           main_genre_name = COALESCE($5, main_genre_name),
+           sub_genre_name = COALESCE($6, sub_genre_name),
+           metadata_status = 'Available',
+           updated_at = NOW()
+       WHERE id = ANY($1::uuid[]);`,
+      [
+        ids,
+        patch.trackName ?? null,
+        patch.artistName ?? null,
+        patch.albumName ?? null,
+        patch.mainGenre ?? null,
+        patch.subGenre ?? null,
+      ]
+    );
+    return res.rowCount ?? 0;
   }
 
   public async listAllRawScrobbles(db: DbQueryable): Promise<RawScrobbleRow[]> {

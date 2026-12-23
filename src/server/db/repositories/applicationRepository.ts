@@ -5,6 +5,7 @@ import type {
   WorkspaceBlock,
   WorkspaceConfig,
 } from '../../../shared/types.ts';
+import { normalizeWorkspaceGuides } from '../../../shared/guides.ts';
 import type {
   AppSettingRow,
   BookletRevisionRow,
@@ -113,8 +114,10 @@ export class ApplicationRepository {
       backgroundColor: input.canvas?.backgroundColor ?? '#FFFFFF',
       showGrid: input.canvas?.showGrid ?? true,
       snapToGrid: input.canvas?.snapToGrid ?? true,
+      snapToGuides: input.canvas?.snapToGuides ?? false,
       gridSize: input.canvas?.gridSize ?? 20,
       locked: input.canvas?.locked ?? false,
+      guides: normalizeWorkspaceGuides(input.canvas?.guides),
     };
     const blocks = input.blocks ?? [];
 

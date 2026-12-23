@@ -11,9 +11,12 @@ import express from 'express';
 import type {
   BookletGenerateRequest,
   DataQueryConfig,
+  DimensionKey,
   ListenBrainzSyncMode,
   ScrobbleSortColumn,
   ScrobbleSortDirection,
+  ScrobbleHistoryQuery,
+  ScrobbleMetadataPatch,
   TimePreset,
   WorkspaceConfig,
 } from '../shared/types.ts';
@@ -60,8 +63,92 @@ const WORKER_SYNC_CONTINUATION_NOTE =
 const WORKER_ENRICH_CONTINUATION_NOTE =
   'Remaining jobs continue with the GitHub Actions metadata-enrichment automation.';
 
+/** Upper bound for bulk scrobble mutations so one request stays inside Worker CPU limits. */
+const MAX_BULK_SCROBBLE_IDS = 500;
+const METADATA_FIELD_LIMITS: Record<keyof ScrobbleMetadataPatch, number> = {
+  trackName: 300,
+  artistName: 300,
+  albumName: 300,
+  mainGenre: 100,
+  subGenre: 100,
+};
+
+function parseScrobbleIds(value: unknown): { ok: true; ids: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(value) || value.length === 0) {
+    return { ok: false, error: 'Provide a non-empty "ids" array of scrobble ids.' };
+  }
+  if (value.length > MAX_BULK_SCROBBLE_IDS) {
+    return {
+      ok: false,
+      error: `A maximum of ${MAX_BULK_SCROBBLE_IDS} scrobbles can be changed per request.`,
+    };
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (typeof raw !== 'string') {
+      return { ok: false, error: 'Every scrobble id must be a string.' };
+    }
+    const id = raw.trim();
+    if (!id || id.length > 64) {
+      return {
+        ok: false,
+        error: 'Every scrobble id must be a non-empty string of at most 64 characters.',
+      };
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return { ok: true, ids };
+}
+
+function parseMetadataPatch(
+  raw: unknown
+): { ok: true; patch: ScrobbleMetadataPatch } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Provide a "patch" object with metadata fields.' };
+  }
+  const record = raw as Record<string, unknown>;
+  const patch: ScrobbleMetadataPatch = {};
+  for (const key of Object.keys(METADATA_FIELD_LIMITS) as (keyof ScrobbleMetadataPatch)[]) {
+    const value = record[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string') {
+      return { ok: false, error: `Field "${key}" must be a string.` };
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > METADATA_FIELD_LIMITS[key]) {
+      return {
+        ok: false,
+        error: `Field "${key}" is too long (max ${METADATA_FIELD_LIMITS[key]} characters).`,
+      };
+    }
+    if (trimmed.length === 0) continue;
+    patch[key] = trimmed;
+  }
+  if (Object.keys(patch).length === 0) {
+    return { ok: false, error: 'Provide at least one metadata field to update.' };
+  }
+  return { ok: true, patch };
+}
+
 export function createApp(): express.Express {
   const app = express();
+  // Reject oversized bulk mutation bodies before JSON parsing keeps Worker CPU bounded.
+  const maxBulkBodyBytes = 64 * 1024;
+  app.use((req, res, next) => {
+    if ((req.method === 'DELETE' || req.method === 'PATCH') && req.path === '/api/v1/scrobbles') {
+      const declared = Number(req.headers['content-length']);
+      if (Number.isFinite(declared) && declared > maxBulkBodyBytes) {
+        return res.status(413).json({
+          error: `Request body is too large for a bulk scrobble change (max ${maxBulkBodyBytes / 1024} KB).`,
+        });
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   // Health check
@@ -103,20 +190,56 @@ export function createApp(): express.Express {
     const pageSize = allowedSizes.includes(rawPageSize as 10 | 15 | 30 | 50)
       ? (rawPageSize as 10 | 15 | 30 | 50)
       : 10;
-    const allowedCols: ScrobbleSortColumn[] = ['timestamp', 'track', 'artist', 'album', 'metadata'];
+    const allowedCols: ScrobbleSortColumn[] = ['timestamp', 'track', 'artist', 'album', 'genre', 'metadata'];
     const sortBy = allowedCols.includes(req.query.sortBy as ScrobbleSortColumn)
       ? (req.query.sortBy as ScrobbleSortColumn)
       : 'timestamp';
     const sortDir: ScrobbleSortDirection = req.query.sortDir === 'asc' ? 'asc' : 'desc';
 
-    res.json(
-      await getPaginatedScrobblesAsync({
-        page: Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1,
-        pageSize,
-        sortBy,
-        sortDir,
-      })
-    );
+    const allowedPresets: TimePreset[] = ['1d', '3d', '5d', '7d', '14d', '30d', '12m', 'all', 'custom'];
+    const allowedDimensions: DimensionKey[] = [
+      'time_day',
+      'time_hour',
+      'time_week',
+      'time_month',
+      'time_year',
+      'time_decade',
+      'artist',
+      'album',
+      'track',
+      'release_year',
+      'release_decade',
+      'genre_main',
+      'genre_sub',
+      'area',
+      'source',
+      'metadata_status',
+    ];
+    const presetRaw = typeof req.query.preset === 'string' ? req.query.preset : undefined;
+    const timeScope = allowedPresets.includes(presetRaw as TimePreset)
+      ? {
+          preset: presetRaw as TimePreset,
+          startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+          endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+          timeZone: typeof req.query.tz === 'string' ? req.query.tz : undefined,
+        }
+      : undefined;
+    const dimensionRaw = typeof req.query.dimension === 'string' ? req.query.dimension : undefined;
+    const valueRaw = typeof req.query.value === 'string' ? req.query.value : undefined;
+    const filter =
+      allowedDimensions.includes(dimensionRaw as DimensionKey) && valueRaw !== undefined
+        ? { dimension: dimensionRaw as DimensionKey, value: valueRaw }
+        : undefined;
+
+    const query: ScrobbleHistoryQuery = {
+      page: Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1,
+      pageSize,
+      sortBy,
+      sortDir,
+      timeScope,
+      filter,
+    };
+    res.json(await getPaginatedScrobblesAsync(query));
   });
 
   // Data Engine Query
@@ -493,17 +616,40 @@ export function createApp(): express.Express {
     }
   });
 
-  // Raw listening archive is permanent: deleting Raw scrobbles is not supported by the application.
-  app.delete('/api/v1/scrobbles', (_req, res) => {
+  // Bulk delete of selected normalized scrobbles. The permanent raw archive is not touched.
+  app.delete('/api/v1/scrobbles', async (req, res) => {
     try {
-      store.clearListeningData();
-      res.status(500).json({ error: 'Unreachable: Raw archive deletion is not supported.' });
+      await store.ensureInitialized();
+      const parsed = parseScrobbleIds(req.body?.ids);
+      if (!parsed.ok) {
+        return res.status(400).json({ error: parsed.error });
+      }
+      const result = await store.deleteScrobblesAsync(parsed.ids);
+      res.json({ deleted: result.deleted, requested: parsed.ids.length });
     } catch (err) {
-      res.status(403).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Raw scrobble archive is permanent; deletion is not permitted.',
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Failed to delete the selected scrobbles.',
+      });
+    }
+  });
+
+  // Bulk metadata update for selected normalized scrobbles (one UPDATE statement per request).
+  app.patch('/api/v1/scrobbles', async (req, res) => {
+    try {
+      await store.ensureInitialized();
+      const parsedIds = parseScrobbleIds(req.body?.ids);
+      if (!parsedIds.ok) {
+        return res.status(400).json({ error: parsedIds.error });
+      }
+      const parsedPatch = parseMetadataPatch(req.body?.patch);
+      if (!parsedPatch.ok) {
+        return res.status(400).json({ error: parsedPatch.error });
+      }
+      const result = await store.updateScrobblesMetadataAsync(parsedIds.ids, parsedPatch.patch);
+      res.json({ updated: result.updated, requested: parsedIds.ids.length });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Failed to update the selected scrobbles.',
       });
     }
   });

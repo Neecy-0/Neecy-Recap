@@ -18,8 +18,8 @@ import type {
   NormalizedScrobble,
   PaginatedScrobblesResult,
   RawScrobble,
-  ScrobbleSortColumn,
-  ScrobbleSortDirection,
+  ScrobbleHistoryQuery,
+  ScrobbleMetadataPatch,
   SourceType,
   SyncCheckpoint,
   SyncJob,
@@ -27,6 +27,7 @@ import type {
   TrackEntity,
   WorkspaceConfig,
 } from '../../shared/types.ts';
+import { normalizeWorkspaceGuides } from '../../shared/guides.ts';
 import { computePayloadSha256 } from '../db/repositories/listeningRepository.ts';
 import { assertRawArchiveDeletionBlocked } from '../db/rawArchivePolicy.ts';
 import { getInvocationScope } from '../platform/subrequestBudget.ts';
@@ -417,15 +418,56 @@ export class PersistenceStore {
     return this.state.normalizedScrobbles;
   }
 
-  public async getPaginatedScrobblesFromDb(params: {
-    page: number;
-    pageSize: 10 | 15 | 30 | 50;
-    sortBy: ScrobbleSortColumn;
-    sortDir: ScrobbleSortDirection;
-  }): Promise<PaginatedScrobblesResult | null> {
+  public async getPaginatedScrobblesFromDb(
+    params: ScrobbleHistoryQuery
+  ): Promise<PaginatedScrobblesResult | null> {
     await this.ensureInitialized();
     if (!this.neonGateway.isConnected()) return null;
     return this.neonGateway.getPaginatedScrobbles(params);
+  }
+
+  public async deleteScrobblesAsync(ids: string[]): Promise<{ deleted: number }> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const deleted = await this.neonGateway.deleteScrobblesByIds(ids);
+      if (this.normalizedCountOverride !== null) {
+        this.normalizedCountOverride = Math.max(0, this.normalizedCountOverride - deleted);
+      }
+      return { deleted };
+    }
+    const idSet = new Set(ids);
+    const before = this.state.normalizedScrobbles.length;
+    this.state.normalizedScrobbles = this.state.normalizedScrobbles.filter((s) => !idSet.has(s.id));
+    const deleted = before - this.state.normalizedScrobbles.length;
+    this.writeLocalFile();
+    return { deleted };
+  }
+
+  public async updateScrobblesMetadataAsync(
+    ids: string[],
+    patch: ScrobbleMetadataPatch
+  ): Promise<{ updated: number }> {
+    await this.ensureInitialized();
+    this.assertNeonReadyIfConfigured();
+    if (this.neonGateway.isConnected()) {
+      const updated = await this.neonGateway.updateScrobblesMetadataByIds(ids, patch);
+      return { updated };
+    }
+    const idSet = new Set(ids);
+    let updated = 0;
+    for (const s of this.state.normalizedScrobbles) {
+      if (!idSet.has(s.id)) continue;
+      if (patch.trackName) s.trackName = patch.trackName;
+      if (patch.artistName) s.artistName = patch.artistName;
+      if (patch.albumName) s.albumName = patch.albumName;
+      if (patch.mainGenre) s.mainGenre = patch.mainGenre;
+      if (patch.subGenre) s.subGenre = patch.subGenre;
+      s.metadataStatus = 'Available';
+      updated++;
+    }
+    if (updated > 0) this.writeLocalFile();
+    return { updated };
   }
 
   public async computeDataStatusFromDb(opts?: {
@@ -1286,8 +1328,10 @@ export class PersistenceStore {
         backgroundColor: input.canvas?.backgroundColor ?? '#FFFFFF',
         showGrid: input.canvas?.showGrid ?? true,
         snapToGrid: input.canvas?.snapToGrid ?? true,
+        snapToGuides: input.canvas?.snapToGuides ?? false,
         gridSize: input.canvas?.gridSize ?? 20,
         locked: input.canvas?.locked ?? false,
+        guides: normalizeWorkspaceGuides(input.canvas?.guides),
       },
       blocks: input.blocks ?? [],
     };

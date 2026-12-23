@@ -15,8 +15,8 @@ import type {
   NormalizedScrobble,
   PaginatedScrobblesResult,
   RawScrobble,
-  ScrobbleSortColumn,
-  ScrobbleSortDirection,
+  ScrobbleHistoryQuery,
+  ScrobbleMetadataPatch,
   SourceType,
   SyncCheckpoint,
   SyncJob,
@@ -551,6 +551,25 @@ export class NeonPersistenceGateway {
     this.lastWriteAt = new Date().toISOString();
   }
 
+  public async deleteScrobblesByIds(ids: string[]): Promise<number> {
+    const deleted = await this.txManager.withTransaction((tx) =>
+      this.listeningRepo.deleteNormalizedScrobblesByIds(tx, ids)
+    );
+    this.lastWriteAt = new Date().toISOString();
+    return deleted;
+  }
+
+  public async updateScrobblesMetadataByIds(
+    ids: string[],
+    patch: ScrobbleMetadataPatch
+  ): Promise<number> {
+    const updated = await this.txManager.withTransaction((tx) =>
+      this.listeningRepo.updateNormalizedScrobblesMetadataByIds(tx, ids, patch)
+    );
+    this.lastWriteAt = new Date().toISOString();
+    return updated;
+  }
+
   public async updateArtistArtwork(
     artistNameOrId: string,
     patch: {
@@ -783,12 +802,7 @@ export class NeonPersistenceGateway {
     this.lastWriteAt = new Date().toISOString();
   }
 
-  public async getPaginatedScrobbles(params: {
-    page: number;
-    pageSize: 10 | 15 | 30 | 50;
-    sortBy: ScrobbleSortColumn;
-    sortDir: ScrobbleSortDirection;
-  }): Promise<PaginatedScrobblesResult> {
+  public async getPaginatedScrobbles(params: ScrobbleHistoryQuery): Promise<PaginatedScrobblesResult> {
     return this.listeningReadRepo.getPaginatedScrobbles(this.connection, params);
   }
 

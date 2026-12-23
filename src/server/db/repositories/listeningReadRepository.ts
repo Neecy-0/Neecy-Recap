@@ -27,8 +27,7 @@ import type {
   NormalizedScrobble,
   PaginatedScrobblesResult,
   QueryDataPoint,
-  ScrobbleSortColumn,
-  ScrobbleSortDirection,
+  ScrobbleHistoryQuery,
   SourceType,
   SyncJob,
   TimePreset,
@@ -612,15 +611,41 @@ export class ListeningReadRepository {
 
   public async getPaginatedScrobbles(
     db: DbQueryable,
-    params: {
-      page: number;
-      pageSize: 10 | 15 | 30 | 50;
-      sortBy: ScrobbleSortColumn;
-      sortDir: ScrobbleSortDirection;
-    }
+    params: ScrobbleHistoryQuery
   ): Promise<PaginatedScrobblesResult> {
-    const { pageSize, sortBy, sortDir } = params;
+    const { pageSize, sortBy, sortDir, timeScope, filter } = params;
     const dir = sortDir === 'asc' ? 'ASC' : 'DESC';
+
+    const whereClauses: string[] = [];
+    const whereParams: unknown[] = [];
+    let timeZone = safeSqlTimeZone(timeScope?.timeZone);
+
+    if (timeScope) {
+      const boundsMeta = await this.getMinMaxListenedAt(db);
+      const bounds = resolveSqlTimeBounds(
+        timeScope.preset,
+        boundsMeta.minAt,
+        timeScope.startDate,
+        timeScope.endDate,
+        timeScope.timeZone
+      );
+      timeZone = bounds.timeZone;
+      whereParams.push(bounds.start.toISOString());
+      whereClauses.push(`n.listened_at_utc >= $${whereParams.length}::timestamptz`);
+      whereParams.push(bounds.end.toISOString());
+      whereClauses.push(`n.listened_at_utc <= $${whereParams.length}::timestamptz`);
+    }
+
+    if (filter) {
+      whereParams.push(timeZone);
+      const tzParam = `$${whereParams.length}::text`;
+      const { keyExpr } = dimensionSqlExpr(filter.dimension, tzParam);
+      whereParams.push(filter.value);
+      whereClauses.push(`(${keyExpr}) = $${whereParams.length}::text`);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const genreSortExpr = `LOWER(COALESCE(NULLIF(COALESCE(n.sub_genre_name, al.sub_genre_name, ar.sub_genre_name), ''), NULLIF(COALESCE(n.main_genre_name, al.main_genre_name, ar.main_genre_name), ''), 'Unavailable'))`;
 
     let orderExpr: string;
     switch (sortBy) {
@@ -633,6 +658,9 @@ export class ListeningReadRepository {
       case 'album':
         orderExpr = `LOWER(COALESCE(NULLIF(n.album_name, ''), 'Unavailable')) ${dir}, n.listened_at_utc DESC`;
         break;
+      case 'genre':
+        orderExpr = `${genreSortExpr} ${dir}, n.listened_at_utc DESC`;
+        break;
       case 'metadata':
         orderExpr = `LOWER(n.metadata_status) ${dir}, n.listened_at_utc DESC`;
         break;
@@ -643,7 +671,8 @@ export class ListeningReadRepository {
     }
 
     const countRes = await db.query<{ total: string | number }>(
-      `SELECT COUNT(*)::int AS total FROM normalized_scrobbles;`
+      `SELECT COUNT(*)::int AS total ${buildNormalizedJoinSql()} ${whereSql};`,
+      whereParams
     );
     const total = Number(countRes.rows[0]?.total ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -654,17 +683,41 @@ export class ListeningReadRepository {
       return { items: [], total: 0, page: 1, pageSize, totalPages: 1, sortBy, sortDir };
     }
 
-    const dataRes = await db.query<NormalizedScrobbleRow>(
-      `SELECT n.*
-       FROM normalized_scrobbles n
+    const dataParams = [...whereParams, pageSize, offset];
+    const limitParam = `$${whereParams.length + 1}`;
+    const offsetParam = `$${whereParams.length + 2}`;
+    const dataRes = await db.query<
+      NormalizedScrobbleRow & {
+        effective_main_genre: string | null;
+        effective_sub_genre: string | null;
+        effective_area: string | null;
+        effective_cover_art_url: string | null;
+      }
+    >(
+      `SELECT n.*,
+              COALESCE(n.main_genre_name, al.main_genre_name, ar.main_genre_name) AS effective_main_genre,
+              COALESCE(n.sub_genre_name, al.sub_genre_name, ar.sub_genre_name) AS effective_sub_genre,
+              COALESCE(n.area_name, ar.area_name, ar.country_code) AS effective_area,
+              COALESCE(n.cover_art_url, al.cover_art_url) AS effective_cover_art_url
+       ${buildNormalizedJoinSql()}
+       ${whereSql}
        ORDER BY ${orderExpr}
-       LIMIT $1 OFFSET $2;`,
-      [pageSize, offset]
+       LIMIT ${limitParam} OFFSET ${offsetParam};`,
+      dataParams
     );
     const mbids = await this.loadMbidsForNormalizedRows(db, dataRes.rows);
 
     return {
-      items: dataRes.rows.map((r) => mapNormalizedRow(r, mbids)),
+      items: dataRes.rows.map((r) => {
+        const mapped = mapNormalizedRow(r, mbids);
+        return {
+          ...mapped,
+          mainGenre: r.effective_main_genre ?? mapped.mainGenre ?? null,
+          subGenre: r.effective_sub_genre ?? mapped.subGenre ?? null,
+          area: r.effective_area ?? mapped.area ?? null,
+          coverArtUrl: r.effective_cover_art_url ?? mapped.coverArtUrl ?? null,
+        };
+      }),
       total,
       page: safePage,
       pageSize,
@@ -1243,10 +1296,27 @@ export class ListeningReadRepository {
          GROUP BY 1, 2;`,
         tzParams
       ),
-      db.query<{ b_key: string; day_cnt: string | number }>(
+      db.query<{
+        b_key: string;
+        day_cnt: string | number;
+        day_artists: string | number;
+        day_albums: string | number;
+        day_tracks: string | number;
+        day_genres: string | number;
+        day_areas: string | number;
+        day_avg_year: string | number | null;
+        day_decade: string | number | null;
+      }>(
         `SELECT
            ${primary.keyExpr} AS b_key,
-           COUNT(*)::int AS day_cnt
+           COUNT(*)::int AS day_cnt,
+           COUNT(DISTINCT n.artist_name)::int AS day_artists,
+           COUNT(DISTINCT NULLIF(n.album_name, ''))::int AS day_albums,
+           COUNT(DISTINCT n.track_name)::int AS day_tracks,
+           COUNT(DISTINCT ${mainGenreExpr})::int AS day_genres,
+           COUNT(DISTINCT ${areaExpr})::int AS day_areas,
+           ROUND(AVG(${relYearExpr}))::int AS day_avg_year,
+           MODE() WITHIN GROUP (ORDER BY (FLOOR(${relYearExpr} / 10.0)::int * 10)) AS day_decade
          ${buildNormalizedJoinSql()}
          WHERE ${whereSql}
          GROUP BY 1, TO_CHAR((n.listened_at_utc AT TIME ZONE ${tzParam})::date, 'YYYY-MM-DD');`,
@@ -1303,14 +1373,34 @@ export class ListeningReadRepository {
     const sRow = summaryRes.rows[0];
     const totalMatched = Number(sRow?.matched_scrobbles ?? 0);
 
-    const dailyMap = new Map<string, number[]>();
+    interface DailyAgg {
+      count: number;
+      artists: number;
+      albums: number;
+      tracks: number;
+      genres: number;
+      areas: number;
+      avgYear: number;
+      decade: number;
+    }
+
+    const dailyMap = new Map<string, DailyAgg[]>();
     for (const d of dailyBucketRes.rows) {
       let arr = dailyMap.get(d.b_key);
       if (!arr) {
         arr = [];
         dailyMap.set(d.b_key, arr);
       }
-      arr.push(Number(d.day_cnt));
+      arr.push({
+        count: Number(d.day_cnt),
+        artists: Number(d.day_artists),
+        albums: Number(d.day_albums),
+        tracks: Number(d.day_tracks),
+        genres: Number(d.day_genres),
+        areas: Number(d.day_areas),
+        avgYear: d.day_avg_year ? Number(d.day_avg_year) : 0,
+        decade: d.day_decade ? Number(d.day_decade) : 0,
+      });
     }
 
     interface BucketEntry {
@@ -1328,6 +1418,7 @@ export class ListeningReadRepository {
       dominantDecade: number;
       metaStatus?: MetadataStatus;
       dailyVals: number[];
+      dailyStats: DailyAgg[];
     }
 
     const bucketMap = new Map<string, BucketEntry>();
@@ -1348,6 +1439,7 @@ export class ListeningReadRepository {
           avgReleaseYear: 0,
           dominantDecade: 0,
           dailyVals: [],
+          dailyStats: [],
         };
         bucketMap.set(key, entry);
       }
@@ -1377,48 +1469,84 @@ export class ListeningReadRepository {
       e.avgReleaseYear = row.avg_release_year ? Number(row.avg_release_year) : 0;
       e.dominantDecade = row.dominant_decade ? Number(row.dominant_decade) : 0;
       e.metaStatus = row.meta_status ?? undefined;
-      e.dailyVals = (dailyMap.get(row.b_key) ?? []).sort((a, b) => a - b);
+      e.dailyStats = dailyMap.get(row.b_key) ?? [];
+      e.dailyVals = e.dailyStats.map((d) => d.count).sort((a, b) => a - b);
     }
 
-    const computeMetricValue = (b: BucketEntry): number => {
-      if (config.metric === 'total_scrobbles' && b.dailyVals.length > 0) {
-        if (config.aggregation === 'avg') {
-          return Number((b.rawCount / Math.max(1, b.listeningDays)).toFixed(2));
-        }
-        if (config.aggregation === 'median') {
-          const mid = Math.floor(b.dailyVals.length / 2);
-          return b.dailyVals.length % 2 !== 0
-            ? b.dailyVals[mid]
-            : Number(((b.dailyVals[mid - 1] + b.dailyVals[mid]) / 2).toFixed(2));
-        }
-        if (config.aggregation === 'min') return b.dailyVals[0];
-        if (config.aggregation === 'max') return b.dailyVals[b.dailyVals.length - 1];
-      }
-
+    const getDailyMetricValues = (b: BucketEntry): number[] => {
       switch (config.metric) {
         case 'total_scrobbles':
-          return b.rawCount;
+          return b.dailyStats.map((d) => d.count);
         case 'unique_artists':
-          return b.uniqueArtists;
+          return b.dailyStats.map((d) => d.artists);
         case 'unique_albums':
-          return b.uniqueAlbums;
+          return b.dailyStats.map((d) => d.albums);
         case 'unique_tracks':
-          return b.uniqueTracks;
+          return b.dailyStats.map((d) => d.tracks);
         case 'unique_genres':
-          return b.uniqueGenres;
+          return b.dailyStats.map((d) => d.genres);
         case 'unique_areas':
-          return b.uniqueAreas;
+          return b.dailyStats.map((d) => d.areas);
         case 'listening_days':
-          return b.listeningDays;
+          return b.dailyStats.map(() => 1);
         case 'listening_frequency':
-          return b.listeningDays > 0 ? Number((b.rawCount / b.listeningDays).toFixed(2)) : 0;
-        case 'share_percent':
-          return totalMatched > 0 ? Number(((b.rawCount / totalMatched) * 100).toFixed(2)) : 0;
+          return b.dailyStats.map((d) => d.count);
         case 'avg_release_year':
-          return b.avgReleaseYear;
+          return b.dailyStats.map((d) => d.avgYear);
         case 'decade':
-          return b.dominantDecade;
+          return b.dailyStats.map((d) => d.decade);
+        case 'share_percent':
+          return [];
       }
+    };
+
+    const computeMetricValue = (b: BucketEntry): number => {
+      const baseMetric = (() => {
+        switch (config.metric) {
+          case 'total_scrobbles':
+            return b.rawCount;
+          case 'unique_artists':
+            return b.uniqueArtists;
+          case 'unique_albums':
+            return b.uniqueAlbums;
+          case 'unique_tracks':
+            return b.uniqueTracks;
+          case 'unique_genres':
+            return b.uniqueGenres;
+          case 'unique_areas':
+            return b.uniqueAreas;
+          case 'listening_days':
+            return b.listeningDays;
+          case 'listening_frequency':
+            return b.listeningDays > 0 ? Number((b.rawCount / b.listeningDays).toFixed(2)) : 0;
+          case 'share_percent':
+            return totalMatched > 0 ? Number(((b.rawCount / totalMatched) * 100).toFixed(2)) : 0;
+          case 'avg_release_year':
+            return b.avgReleaseYear;
+          case 'decade':
+            return b.dominantDecade;
+        }
+      })();
+
+      if (config.aggregation === 'count') return b.rawCount;
+      if (config.aggregation === 'distinct_count') return b.listeningDays;
+      const dailyVals = getDailyMetricValues(b);
+      if (dailyVals.length === 0) return baseMetric;
+
+      const sum = dailyVals.reduce((acc, v) => acc + v, 0);
+      if (config.aggregation === 'sum') return Number(sum.toFixed(2));
+      if (config.aggregation === 'avg') return Number((sum / dailyVals.length).toFixed(2));
+      const sorted = [...dailyVals].sort((a, b) => a - b);
+      if (config.aggregation === 'median') {
+        const mid = Math.floor(sorted.length / 2);
+        return sorted.length % 2 !== 0
+          ? sorted[mid]
+          : Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(2));
+      }
+      if (config.aggregation === 'min') return sorted[0];
+      if (config.aggregation === 'max') return sorted[sorted.length - 1];
+
+      return baseMetric;
     };
 
     const entries = Array.from(bucketMap.values());
