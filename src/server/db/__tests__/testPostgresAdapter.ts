@@ -1635,6 +1635,18 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     // Normalized scrobbles
+    if (clean.includes('LOWER(track_name) = LOWER($2)') && clean.includes('raw_scrobble_id <> $4')) {
+      this.assertTableExists(state, 'normalized_scrobbles');
+      const low = (v: unknown) => String(v).toLowerCase();
+      const row = state.normalizedScrobbles.find(
+        (n) =>
+          new Date(n.listened_at_utc).getTime() === new Date(params[0] as string).getTime() &&
+          low(n.track_name) === low(params[1]) &&
+          low(n.artist_name) === low(params[2]) &&
+          n.raw_scrobble_id !== params[3]
+      );
+      return { rows: row ? ([row] as unknown as T[]) : [], rowCount: row ? 1 : 0 };
+    }
     if (clean.includes('SELECT id FROM normalized_scrobbles WHERE raw_scrobble_id = $1')) {
       this.assertTableExists(state, 'normalized_scrobbles');
       const row = state.normalizedScrobbles.find((n) => n.raw_scrobble_id === params[0]);
