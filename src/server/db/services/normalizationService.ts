@@ -245,6 +245,23 @@ export class NormalizationService {
     try {
       const fields = extractNormalizationFields(raw.source_id, raw.raw_payload, options.hint);
 
+      // Raw menyimpan semua listen (termasuk kembar); hanya satu yang masuk normalized.
+      // Kembar = detik, judul, dan artis sama.
+      const twin = await db.query<NormalizedScrobbleRow>(
+        `SELECT * FROM normalized_scrobbles
+          WHERE listened_at_utc = $1::timestamptz AND LOWER(track_name) = LOWER($2)
+            AND LOWER(artist_name) = LOWER($3) AND raw_scrobble_id <> $4
+          LIMIT 1`,
+        [fields.listenedAtUtc, fields.trackName, fields.artistName, raw.id]
+      );
+      if (twin.rows[0]) {
+        await this.listeningRepo.updateRawOperationalStatus(db, raw.id, 'Normalized', null);
+        if (options.useSavepoint) {
+          await db.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        return { ok: true, normalized: twin.rows[0] };
+      }
+
       const { artist } = await this.entityService.resolveOrCreateArtist(db, {
         name: fields.artistName,
         mbid: fields.artistMbid,
