@@ -1613,12 +1613,13 @@ export function getPaginatedScrobbles(params: ScrobbleHistoryQuery): PaginatedSc
   });
 
   const total = all.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const safePage = Math.min(Math.max(1, params.page), totalPages);
-  const startIdx = (safePage - 1) * pageSize;
+  const isAll = pageSize === 'all';
+  const totalPages = isAll ? 1 : Math.max(1, Math.ceil(total / pageSize));
+  const safePage = isAll ? 1 : Math.min(Math.max(1, params.page), totalPages);
+  const startIdx = isAll ? 0 : (safePage - 1) * pageSize;
 
   return {
-    items: all.slice(startIdx, startIdx + pageSize),
+    items: isAll ? all : all.slice(startIdx, startIdx + pageSize),
     total,
     page: safePage,
     pageSize,

@@ -341,10 +341,11 @@ export interface DashboardSummary {
 
 export type ScrobbleSortColumn = 'timestamp' | 'track' | 'artist' | 'album' | 'genre' | 'metadata';
 export type ScrobbleSortDirection = 'asc' | 'desc';
+export type ScrobblePageSize = 10 | 15 | 30 | 50 | 'all';
 
 export interface ScrobbleHistoryQuery {
   page: number;
-  pageSize: 10 | 15 | 30 | 50;
+  pageSize: ScrobblePageSize;
   sortBy: ScrobbleSortColumn;
   sortDir: ScrobbleSortDirection;
   timeScope?: {
@@ -371,7 +372,7 @@ export interface PaginatedScrobblesResult {
   items: NormalizedScrobble[];
   total: number;
   page: number;
-  pageSize: 10 | 15 | 30 | 50;
+  pageSize: ScrobblePageSize;
   totalPages: number;
   sortBy: ScrobbleSortColumn;
   sortDir: ScrobbleSortDirection;

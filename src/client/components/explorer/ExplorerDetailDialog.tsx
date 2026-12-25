@@ -7,6 +7,7 @@ import {
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Copy,
   Disc3,
   Pencil,
@@ -19,6 +20,7 @@ import type {
   NormalizedScrobble,
   PaginatedScrobblesResult,
   ScrobbleMetadataPatch,
+  ScrobblePageSize,
   ScrobbleSortColumn,
   ScrobbleSortDirection,
 } from '../../../shared/types.ts';
@@ -48,6 +50,7 @@ const PAGE_SIZE_OPTIONS: { value: string; label: string }[] = [
   { value: '15', label: '15' },
   { value: '30', label: '30' },
   { value: '50', label: '50' },
+  { value: 'all', label: 'All' },
 ];
 
 const SORT_COLUMNS: { id: ScrobbleSortColumn; label: string }[] = [
@@ -120,6 +123,184 @@ function cleanTsvValue(value: string): string {
   return value.replace(/[\t\r\n]+/g, ' ');
 }
 
+function tryParseJsonLenient(text: string): unknown | undefined {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Continue with lenient normalization
+  }
+
+  const normalized = text
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/,\s*([}\]])/g, '$1')
+    .replace(/,\s*$/, '');
+
+  const candidates = [normalized];
+  if (normalized.startsWith('{') && normalized.endsWith('}') && /\}\s*,?\s*\{/.test(normalized)) {
+    candidates.push(`[${normalized.replace(/\}\s*\{/g, '},{')}]`);
+  }
+  if (!normalized.startsWith('{') && !normalized.startsWith('[') && /["']?\w+["']?\s*:/.test(normalized)) {
+    candidates.push(`{${normalized}}`);
+  }
+  if (normalized.startsWith('{') && !normalized.endsWith('}')) {
+    candidates.push(`${normalized}}`);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try next candidate
+    }
+  }
+  return undefined;
+}
+
+function extractJsonLikeFields(text: string): Record<string, string> {
+  const normalized = text
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'");
+  const out: Record<string, string> = {};
+  for (const meta of METADATA_FIELDS) {
+    const doubleQuoted = new RegExp(
+      `["']?${meta.key}["']?\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`,
+      's'
+    ).exec(normalized);
+    if (doubleQuoted) {
+      const rawVal = doubleQuoted[1]
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/\t/g, '\\t');
+      try {
+        out[meta.key] = JSON.parse(`"${rawVal}"`) as string;
+      } catch {
+        out[meta.key] = doubleQuoted[1];
+      }
+      continue;
+    }
+    const singleQuoted = new RegExp(
+      `["']?${meta.key}["']?\\s*:\\s*'((?:\\\\.|[^'\\\\])*)'`,
+      's'
+    ).exec(normalized);
+    if (singleQuoted) {
+      out[meta.key] = singleQuoted[1].replace(/\\'/g, "'");
+    }
+  }
+  return out;
+}
+
+function parsePastedMetadata(raw: string):
+  | {
+      ok: true;
+      fields: Record<keyof ScrobbleMetadataPatch, string>;
+      filledCount: number;
+      rowCount: number;
+    }
+  | { ok: false; error: string } {
+  const cleaned = raw
+    .replace(/[\uFEFF\u200B-\u200D]/g, '')
+    .trim()
+    .replace(/^```(?:json|tsv)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  if (!cleaned) {
+    return {
+      ok: false,
+      error: 'No metadata found. Copy metadata from a scrobble first, or paste JSON/TSV below.',
+    };
+  }
+
+  const fields: Record<keyof ScrobbleMetadataPatch, string> = { ...EMPTY_EDIT_FIELDS };
+  let filledCount = 0;
+  let rowCount = 1;
+
+  const applyRecord = (record: Record<string, unknown>) => {
+    for (const meta of METADATA_FIELDS) {
+      const value = record[meta.key];
+      if (typeof value !== 'string') continue;
+      const val = value.trim().slice(0, meta.maxLength);
+      if (val) {
+        fields[meta.key] = val;
+        filledCount++;
+      }
+    }
+  };
+
+  const looksJsonLike =
+    cleaned.startsWith('{') ||
+    cleaned.startsWith('[') ||
+    METADATA_FIELDS.some((f) => new RegExp(`["']?${f.key}["']?\\s*:`).test(cleaned));
+
+  if (looksJsonLike) {
+    const parsed = tryParseJsonLenient(cleaned);
+    if (parsed !== undefined) {
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 0 || !parsed[0] || typeof parsed[0] !== 'object' || Array.isArray(parsed[0])) {
+          return {
+            ok: false,
+            error: 'JSON array must contain at least one metadata object.',
+          };
+        }
+        rowCount = parsed.length;
+        applyRecord(parsed[0] as Record<string, unknown>);
+      } else if (parsed && typeof parsed === 'object') {
+        applyRecord(parsed as Record<string, unknown>);
+      } else {
+        return {
+          ok: false,
+          error: 'JSON must be a metadata object or an array of metadata objects.',
+        };
+      }
+    } else {
+      const extracted = extractJsonLikeFields(cleaned);
+      if (Object.keys(extracted).length === 0) {
+        return {
+          ok: false,
+          error: 'Could not parse JSON metadata. Paste valid JSON or TSV copied from Copy metadata.',
+        };
+      }
+      applyRecord(extracted);
+    }
+  } else {
+    const lines = cleaned.split(/\r?\n/).filter((line) => line.length > 0);
+    if (lines.length < 2 || !lines[0].includes('\t')) {
+      return {
+        ok: false,
+        error: 'Paste JSON (single scrobble) or TSV with header and data row (multiple scrobbles) from Copy metadata.',
+      };
+    }
+    const headers = lines[0].split('\t').map((h) => h.trim());
+    const editableKeys = new Set<string>(METADATA_FIELDS.map((f) => f.key));
+    if (!headers.some((h) => editableKeys.has(h))) {
+      return {
+        ok: false,
+        error:
+          'TSV header must include at least one metadata column (trackName, artistName, albumName, mainGenre, or subGenre).',
+      };
+    }
+    const cells = lines[1].split('\t');
+    const record: Record<string, unknown> = {};
+    headers.forEach((header, idx) => {
+      if (editableKeys.has(header)) {
+        record[header] = cells[idx] ?? '';
+      }
+    });
+    rowCount = lines.length - 1;
+    applyRecord(record);
+  }
+
+  if (filledCount === 0) {
+    return {
+      ok: false,
+      error:
+        'No editable metadata fields found (trackName, artistName, albumName, mainGenre, or subGenre).',
+    };
+  }
+
+  return { ok: true, fields, filledCount, rowCount };
+}
+
 const TrackArtwork: React.FC<{ url?: string | null }> = ({ url }) => {
   const [failed, setFailed] = useState(false);
 
@@ -170,7 +351,7 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
   onCloseRef.current = onClose;
 
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<10 | 15 | 30 | 50>(15);
+  const [pageSize, setPageSize] = useState<ScrobblePageSize>(15);
   const [sortBy, setSortBy] = useState<ScrobbleSortColumn>('timestamp');
   const [sortDir, setSortDir] = useState<ScrobbleSortDirection>('desc');
   const [result, setResult] = useState<PaginatedScrobblesResult | null>(null);
@@ -180,12 +361,15 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
   const [reloadToken, setReloadToken] = useState(0);
 
   const [selected, setSelected] = useState<Map<string, NormalizedScrobble>>(() => new Map());
-  const [subDialog, setSubDialog] = useState<'delete' | 'edit' | null>(null);
-  const subDialogRef = useRef<'delete' | 'edit' | null>(null);
+  const [subDialog, setSubDialog] = useState<'delete' | 'edit' | 'paste' | null>(null);
+  const subDialogRef = useRef<'delete' | 'edit' | 'paste' | null>(null);
   subDialogRef.current = subDialog;
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<Record<keyof ScrobbleMetadataPatch, string>>(
     EMPTY_EDIT_FIELDS
   );
@@ -193,6 +377,7 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
 
   const timeZone = getBrowserTimeZone();
   const formId = `${titleId}-edit-form`;
+  const pasteFormId = `${titleId}-paste-form`;
 
   useEffect(() => {
     setSelected(new Map());
@@ -306,7 +491,7 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
   };
 
   const handlePageSize = (value: string) => {
-    setPageSize(Number(value) as 10 | 15 | 30 | 50);
+    setPageSize(value === 'all' ? 'all' : (Number(value) as 10 | 15 | 30 | 50));
     setPage(1);
   };
 
@@ -342,7 +527,6 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
     const rows = Array.from(selected.values());
     const columns = [
       'id',
-      'listenedAtUtc',
       'trackName',
       'artistName',
       'albumName',
@@ -356,7 +540,6 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
       text = JSON.stringify(
         {
           id: row.id,
-          listenedAtUtc: row.listenedAtUtc,
           trackName: row.trackName,
           artistName: row.artistName,
           albumName: row.albumName ?? null,
@@ -394,7 +577,56 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
     if (busy) return;
     setDeleteError(null);
     setEditError(null);
+    setPasteError(null);
+    setPasteNotice(null);
     setSubDialog(null);
+  };
+
+  const applyPastedMetadata = (raw: string, source: 'clipboard' | 'manual'): boolean => {
+    const parsed = parsePastedMetadata(raw);
+    if (!parsed.ok) {
+      setPasteText(raw);
+      setPasteError(parsed.error);
+      setSubDialog('paste');
+      return false;
+    }
+    const notice =
+      parsed.rowCount > 1
+        ? `Loaded ${parsed.filledCount} ${parsed.filledCount === 1 ? 'field' : 'fields'} from the first of ${parsed.rowCount} copied rows. Clear any field you want to keep unchanged before saving.`
+        : `Loaded ${parsed.filledCount} ${parsed.filledCount === 1 ? 'field' : 'fields'} from ${
+            source === 'clipboard' ? 'clipboard' : 'pasted metadata'
+          }. Clear any field you want to keep unchanged before saving.`;
+    setEditFields(parsed.fields);
+    setEditError(null);
+    setPasteError(null);
+    setPasteText('');
+    setPasteNotice(notice);
+    setSubDialog('edit');
+    setAnnouncement(notice);
+    return true;
+  };
+
+  const handlePaste = async () => {
+    if (selected.size === 0) return;
+    setPasteError(null);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+        throw new Error('Clipboard API unavailable');
+      }
+      const text = await navigator.clipboard.readText();
+      applyPastedMetadata(text, 'clipboard');
+    } catch {
+      setPasteText('');
+      setPasteError(
+        'Browser blocked automatic clipboard reading. Paste your copied JSON or TSV metadata below.'
+      );
+      setSubDialog('paste');
+    }
+  };
+
+  const handlePasteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    applyPastedMetadata(pasteText, 'manual');
   };
 
   const openDelete = () => {
@@ -435,6 +667,7 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
 
   const openEdit = () => {
     setEditError(null);
+    setPasteNotice(null);
     setEditFields(EMPTY_EDIT_FIELDS);
     setSubDialog('edit');
   };
@@ -471,6 +704,7 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
         return next;
       });
       setSubDialog(null);
+      setPasteNotice(null);
       const message = `Updated metadata for ${res.updated.toLocaleString()} ${
         res.updated === 1 ? 'scrobble' : 'scrobbles'
       }.`;
@@ -576,6 +810,9 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <Button variant="secondary" size="sm" iconLeft={<Copy />} onClick={() => { void handleCopy(); }}>
                 Copy metadata
+              </Button>
+              <Button variant="secondary" size="sm" iconLeft={<ClipboardPaste />} onClick={() => { void handlePaste(); }}>
+                Paste metadata
               </Button>
               <Button variant="secondary" size="sm" iconLeft={<Pencil />} onClick={openEdit}>
                 Add or edit metadata
@@ -702,7 +939,11 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
                           </label>
                         </td>
                         <td className="py-3 px-3 md:px-4 font-mono text-[11px] text-ink-muted tabular-nums">
-                          {String((result.page - 1) * result.pageSize + rowIdx + 1).padStart(2, '0')}
+                          {String(
+                            (result.pageSize === 'all' ? 0 : (result.page - 1) * result.pageSize) +
+                              rowIdx +
+                              1
+                          ).padStart(2, '0')}
                         </td>
                         <td
                           className="py-3 px-3 whitespace-nowrap align-top"
@@ -746,9 +987,12 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
         {result && result.total > 0 && (
           <footer className="shrink-0 px-4 md:px-6 py-3 border-t border-border flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <span className="font-mono text-[11px] text-ink-muted tabular-nums text-center lg:text-left">
-              Showing {(result.page - 1) * result.pageSize + 1}–
-              {Math.min(result.page * result.pageSize, result.total).toLocaleString()} of{' '}
-              {result.total.toLocaleString()} · Page {result.page} / {result.totalPages}
+              Showing{' '}
+              {(result.pageSize === 'all' ? 0 : (result.page - 1) * result.pageSize) + 1}–
+              {result.pageSize === 'all'
+                ? result.total.toLocaleString()
+                : Math.min(result.page * result.pageSize, result.total).toLocaleString()}{' '}
+              of {result.total.toLocaleString()} · Page {result.page} / {result.totalPages}
             </span>
 
             <div className="flex items-center justify-between lg:justify-end gap-3">
@@ -857,6 +1101,57 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
           </Dialog>,
           document.body
         )}
+      {subDialog === 'paste' &&
+        createPortal(
+          <Dialog
+            open
+            title={`Paste metadata for ${selectedCount.toLocaleString()} ${
+              selectedCount === 1 ? 'scrobble' : 'scrobbles'
+            }`}
+            description="Paste JSON or TSV copied with Copy metadata. Only track, artist, album, main genre, and sub genre are loaded for review before saving."
+            onClose={closeSubDialog}
+            overlayClassName="z-[70]"
+            widthClass="max-w-lg"
+            footer={
+              <>
+                <Button variant="secondary" onClick={closeSubDialog} disabled={busy}>
+                  Cancel
+                </Button>
+                <Button type="submit" form={pasteFormId} variant="primary" disabled={busy}>
+                  Review & apply
+                </Button>
+              </>
+            }
+          >
+            <form id={pasteFormId} onSubmit={handlePasteSubmit} className="space-y-4" noValidate>
+              <Field label="Copied metadata (JSON or TSV)" htmlFor={`${titleId}-paste-input`}>
+                <textarea
+                  id={`${titleId}-paste-input`}
+                  data-autofocus
+                  rows={8}
+                  value={pasteText}
+                  onChange={(e) => {
+                    setPasteText(e.target.value);
+                    if (pasteError) setPasteError(null);
+                  }}
+                  placeholder={`{\n  "trackName": "Highway to Hell",\n  "artistName": "AC/DC",\n  "albumName": "Highway to Hell",\n  "mainGenre": "Rock",\n  "subGenre": "Hard Rock"\n}`}
+                  disabled={busy}
+                  className={`${inputClass} min-h-[168px] py-2.5 font-mono text-[12px] leading-[18px] resize-y`}
+                />
+              </Field>
+              {pasteError && (
+                <p
+                  role="alert"
+                  className="flex items-start gap-2 text-[12px] leading-[18px] text-danger"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{pasteError}</span>
+                </p>
+              )}
+            </form>
+          </Dialog>,
+          document.body
+        )}
       {subDialog === 'edit' &&
         createPortal(
           <Dialog
@@ -882,6 +1177,14 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
             }
           >
             <form id={formId} onSubmit={handleEditSubmit} className="space-y-4" noValidate>
+              {pasteNotice && (
+                <div
+                  role="status"
+                  className="border border-accent/40 bg-accent-soft/60 px-3 py-2 text-[12px] leading-[17px] text-ink"
+                >
+                  {pasteNotice}
+                </div>
+              )}
               {METADATA_FIELDS.map((field, idx) => (
                 <Field key={field.key} label={field.label} htmlFor={`${titleId}-${field.key}`}>
                   <input

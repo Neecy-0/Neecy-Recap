@@ -13,6 +13,7 @@ import type {
   ListenBrainzSyncMode,
   PaginatedScrobblesResult,
   ScrobbleMetadataPatch,
+  ScrobblePageSize,
   ScrobbleSortColumn,
   ScrobbleSortDirection,
   SyncCheckpoint,
@@ -59,7 +60,7 @@ export const api = {
 
   getScrobbles(params: {
     page: number;
-    pageSize: 10 | 15 | 30 | 50;
+    pageSize: ScrobblePageSize;
     sortBy: ScrobbleSortColumn;
     sortDir: ScrobbleSortDirection;
     timeScope?: {

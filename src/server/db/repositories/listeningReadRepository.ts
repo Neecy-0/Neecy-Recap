@@ -637,8 +637,11 @@ export class ListeningReadRepository {
     }
 
     if (filter) {
-      whereParams.push(timeZone);
-      const tzParam = `$${whereParams.length}::text`;
+      let tzParam = `'UTC'`;
+      if (filter.dimension.startsWith('time_')) {
+        whereParams.push(timeZone);
+        tzParam = `$${whereParams.length}::text`;
+      }
       const { keyExpr } = dimensionSqlExpr(filter.dimension, tzParam);
       whereParams.push(filter.value);
       whereClauses.push(`(${keyExpr}) = $${whereParams.length}::text`);
@@ -675,17 +678,17 @@ export class ListeningReadRepository {
       whereParams
     );
     const total = Number(countRes.rows[0]?.total ?? 0);
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const safePage = Math.min(Math.max(1, params.page), totalPages);
-    const offset = (safePage - 1) * pageSize;
+    const isAll = pageSize === 'all';
+    const totalPages = isAll ? 1 : Math.max(1, Math.ceil(total / pageSize));
+    const safePage = isAll ? 1 : Math.min(Math.max(1, params.page), totalPages);
+    const offset = isAll ? 0 : (safePage - 1) * pageSize;
 
     if (total === 0) {
       return { items: [], total: 0, page: 1, pageSize, totalPages: 1, sortBy, sortDir };
     }
 
-    const dataParams = [...whereParams, pageSize, offset];
-    const limitParam = `$${whereParams.length + 1}`;
-    const offsetParam = `$${whereParams.length + 2}`;
+    const dataParams = isAll ? whereParams : [...whereParams, pageSize, offset];
+    const limitSql = isAll ? '' : `LIMIT $${whereParams.length + 1} OFFSET $${whereParams.length + 2}`;
     const dataRes = await db.query<
       NormalizedScrobbleRow & {
         effective_main_genre: string | null;
@@ -702,7 +705,7 @@ export class ListeningReadRepository {
        ${buildNormalizedJoinSql()}
        ${whereSql}
        ORDER BY ${orderExpr}
-       LIMIT ${limitParam} OFFSET ${offsetParam};`,
+       ${limitSql};`,
       dataParams
     );
     const mbids = await this.loadMbidsForNormalizedRows(db, dataRes.rows);

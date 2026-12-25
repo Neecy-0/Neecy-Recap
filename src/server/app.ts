@@ -17,6 +17,7 @@ import type {
   ScrobbleSortDirection,
   ScrobbleHistoryQuery,
   ScrobbleMetadataPatch,
+  ScrobblePageSize,
   TimePreset,
   WorkspaceConfig,
 } from '../shared/types.ts';
@@ -185,11 +186,15 @@ export function createApp(): express.Express {
   app.get('/api/v1/scrobbles', async (req, res) => {
     await store.ensureInitialized();
     const rawPage = Number(req.query.page);
+    const rawPageSizeStr = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim().toLowerCase() : '';
     const rawPageSize = Number(req.query.pageSize);
     const allowedSizes = [10, 15, 30, 50] as const;
-    const pageSize = allowedSizes.includes(rawPageSize as 10 | 15 | 30 | 50)
-      ? (rawPageSize as 10 | 15 | 30 | 50)
-      : 10;
+    const pageSize: ScrobblePageSize =
+      rawPageSizeStr === 'all'
+        ? 'all'
+        : allowedSizes.includes(rawPageSize as 10 | 15 | 30 | 50)
+        ? (rawPageSize as 10 | 15 | 30 | 50)
+        : 10;
     const allowedCols: ScrobbleSortColumn[] = ['timestamp', 'track', 'artist', 'album', 'genre', 'metadata'];
     const sortBy = allowedCols.includes(req.query.sortBy as ScrobbleSortColumn)
       ? (req.query.sortBy as ScrobbleSortColumn)

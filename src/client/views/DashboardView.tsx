@@ -659,7 +659,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             <React.Fragment key={row.id}>
                               <tr className="group border-b border-border hover:bg-surface-muted">
                                 <td className="hidden sm:table-cell py-2 px-2 font-mono text-[11px] text-ink-muted tabular-nums align-top">
-                                  {String((scrobbleResult ? (scrobbleResult.page - 1) * scrobbleResult.pageSize : 0) + rowIdx + 1).padStart(2, '0')}
+                                  {String((scrobbleResult && scrobbleResult.pageSize !== 'all' ? (scrobbleResult.page - 1) * scrobbleResult.pageSize : 0) + rowIdx + 1).padStart(2, '0')}
                                 </td>
                                 <td
                                   className="py-2 px-2 font-mono text-[12px] text-ink-muted whitespace-nowrap tabular-nums align-top"
@@ -772,8 +772,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {scrobbleResult && scrobbleResult.total > 0 && (
                     <div className="mt-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                       <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-                        Showing {(scrobbleResult.page - 1) * scrobbleResult.pageSize + 1}–
-                        {Math.min(scrobbleResult.page * scrobbleResult.pageSize, scrobbleResult.total).toLocaleString()} of{' '}
+                        Showing {(scrobbleResult.pageSize === 'all' ? 0 : (scrobbleResult.page - 1) * scrobbleResult.pageSize) + 1}–
+                        {(scrobbleResult.pageSize === 'all' ? scrobbleResult.total : Math.min(scrobbleResult.page * scrobbleResult.pageSize, scrobbleResult.total)).toLocaleString()} of{' '}
                         {scrobbleResult.total.toLocaleString()}
                       </span>
 
