@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   LayoutDashboard,
@@ -74,6 +74,8 @@ export const TopBar: React.FC<TopBarProps> = ({
     const id = window.setInterval(update, 1000);
     return () => window.clearInterval(id);
   }, [timeZone]);
+
+  const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
 
   const go = (item: NavItem) => {
     setMobileMenuOpen(false);
@@ -247,7 +249,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </header>
 
-      <BottomSheet open={mobileMenuOpen} title="Index" onClose={() => setMobileMenuOpen(false)}>
+      <BottomSheet open={mobileMenuOpen} title="Index" onClose={closeMobileMenu}>
         <nav aria-label="Mobile navigation" className="flex flex-col">
           {NAV_ITEMS.map((item) => {
             const active = activeRoute === item.id;

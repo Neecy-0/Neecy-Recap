@@ -151,6 +151,21 @@ export const api = {
     return requestJson<{ job: SyncJob }>('/api/v1/scrobbles/enrich', { method: 'POST' });
   },
 
+  reprocessRawScrobbles(
+    options: { reprocessAll?: boolean; limit?: number } = {}
+  ): Promise<{
+    ok: boolean;
+    processed: number;
+    normalized: number;
+    failed: number;
+    dataStatus: DataStatusSummary;
+  }> {
+    return requestJson('/api/v1/scrobbles/reprocess', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    });
+  },
+
   getJob(jobId: string): Promise<{ job: SyncJob }> {
     return requestJson<{ job: SyncJob }>(`/api/v1/jobs/${jobId}`);
   },

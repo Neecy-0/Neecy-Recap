@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build --base=./",
+    "build": "vite build",
     "start": "NODE_ENV=production tsx server.ts",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/server/db/__tests__/unit.test.ts src/server/db/__tests__/integration.test.ts src/server/db/__tests__/recoveryAndConcurrency.test.ts src/server/db/__tests__/schemaAdoption.test.ts src/server/db/__tests__/realPostgresReconciliation.test.ts src/server/db/__tests__/neonSchemaFinalization.test.ts src/server/domain/booklet/__tests__/booklet.test.ts src/server/db/__tests__/correctionQueueMetadata.test.ts src/server/db/__tests__/correctionWorkerProviders.test.ts src/server/db/__tests__/correctionMetadataLease.test.ts src/server/db/__tests__/workerRuntime.test.ts src/server/platform/__tests__/subrequestBudget.test.ts src/server/integrations/__tests__/budgetErrors.test.ts src/server/domain/__tests__/budgetStop.test.ts worker/__tests__/scheduled.test.ts src/server/domain/__tests__/artworkCache.test.ts src/server/ai/__tests__/aiJobService.test.ts src/server/persistence/__tests__/storeNeonLifecycle.test.ts",

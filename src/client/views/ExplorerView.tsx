@@ -5,6 +5,7 @@ import type {
   DataQueryResult,
   DimensionKey,
   QueryDataPoint,
+  SortKey,
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { getBrowserTimeZone } from '../lib/time.ts';
@@ -13,7 +14,7 @@ import { TimeSpine } from '../components/TimeSpine.tsx';
 import { useTimeScope } from '../components/TimeScope.tsx';
 import { Button } from '../components/ui/Button.tsx';
 import { Tabs } from '../components/ui/Tabs.tsx';
-import { inputClass } from '../components/ui/Field.tsx';
+import { inputClass, selectClass } from '../components/ui/Field.tsx';
 import { FigureCaption, PageMasthead, SectionMark } from '../components/editorial.tsx';
 import { Reveal } from '../components/motion/Reveal.tsx';
 import { ExplorerDetailDialog } from '../components/explorer/ExplorerDetailDialog.tsx';
@@ -21,6 +22,7 @@ import { ExplorerDetailDialog } from '../components/explorer/ExplorerDetailDialo
 interface ExplorerViewProps {
   refreshToken: number;
   onNavigate: (route: AppRoute, path?: string) => void;
+  onDataChanged?: () => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -54,6 +56,15 @@ const GROUP_OPTIONS: { value: ToggleDimension; label: string; short: string }[] 
 ];
 
 const GROUP_PAGE_SIZE = 20;
+
+type TimeSortKey = Extract<SortKey, 'chronological' | 'chronological_desc' | 'value_desc' | 'value_asc'>;
+
+const TIME_SORT_OPTIONS: { value: TimeSortKey; label: string }[] = [
+  { value: 'chronological', label: 'Oldest → newest' },
+  { value: 'chronological_desc', label: 'Newest → oldest' },
+  { value: 'value_desc', label: 'Most plays' },
+  { value: 'value_asc', label: 'Fewest plays' },
+];
 
 function buildPageNumbers(current: number, total: number): (number | 'ellipsis')[] {
   if (total <= 7) {
@@ -122,10 +133,22 @@ function groupSubLabel(dimension: DimensionKey, row: QueryDataPoint): string {
 export const ExplorerView: React.FC<ExplorerViewProps> = ({
   refreshToken,
   onNavigate,
+  onDataChanged,
   onNotify,
 }) => {
-  const { apiRequest, label: scopeLabel } = useTimeScope();
+  const {
+    apiRequest,
+    label: scopeLabel,
+    scope,
+    setScope,
+    range,
+    earliest,
+    unprocessedCount,
+    refreshScope,
+  } = useTimeScope();
   const [dimension, setDimension] = useState<ToggleDimension>('time_day');
+  const [timeSortBy, setTimeSortBy] = useState<TimeSortKey>('chronological');
+  const [normalizing, setNormalizing] = useState(false);
   const [result, setResult] = useState<DataQueryResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -139,7 +162,9 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
     label: string;
   } | null>(null);
 
+  const isTimeDimension = dimension.startsWith('time_');
   const activeGroup = GROUP_OPTIONS.find((o) => o.value === dimension) || GROUP_OPTIONS[0];
+  const hasOlderOutsideScope = Boolean(scope.preset !== 'all' && earliest && range.start > earliest);
 
   const groupQuery = useMemo<DataQueryConfig>(
     () => ({
@@ -147,7 +172,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
       metric: 'total_scrobbles',
       aggregation: 'count',
       transformation: 'none',
-      sortBy: dimension.startsWith('time_') ? 'chronological' : 'value_desc',
+      sortBy: isTimeDimension ? timeSortBy : 'value_desc',
       limit: 0,
       timeScope: {
         preset: apiRequest.preset,
@@ -157,8 +182,43 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
       timeZone: getBrowserTimeZone(),
       filters: [],
     }),
-    [dimension, apiRequest.preset, apiRequest.startDate, apiRequest.endDate]
+    [dimension, isTimeDimension, timeSortBy, apiRequest.preset, apiRequest.startDate, apiRequest.endDate]
   );
+
+  const handleNormalizeRaw = async () => {
+    if (normalizing) return;
+    setNormalizing(true);
+    let totalNormalized = 0;
+    let totalFailed = 0;
+    try {
+      for (let i = 0; i < 20; i++) {
+        const res = await api.reprocessRawScrobbles({ limit: 500 });
+        totalNormalized += res.normalized;
+        totalFailed += res.failed;
+        if (res.processed === 0 || res.dataStatus.unprocessedCount === 0) break;
+      }
+      refreshScope();
+      onDataChanged?.();
+      setDataVersion((n) => n + 1);
+      if (totalFailed > 0) {
+        onNotify(
+          `Normalized ${totalNormalized.toLocaleString()} plays (${totalFailed.toLocaleString()} failed).`,
+          'error'
+        );
+      } else if (totalNormalized > 0) {
+        onNotify(`Normalized ${totalNormalized.toLocaleString()} pending plays.`);
+      } else {
+        onNotify('No pending raw plays needed normalization.');
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to normalize pending raw plays.',
+        'error'
+      );
+    } finally {
+      setNormalizing(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -187,7 +247,7 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
   useEffect(() => {
     setGroupPage(1);
-  }, [dimension, search, apiRequest.preset, apiRequest.startDate, apiRequest.endDate, refreshToken]);
+  }, [dimension, timeSortBy, search, apiRequest.preset, apiRequest.startDate, apiRequest.endDate, refreshToken]);
 
   const allGroups = useMemo(() => {
     const rows = result?.rows ?? [];
@@ -233,6 +293,50 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
 
       <TimeSpine className="mt-5 md:mt-6" />
 
+      {(unprocessedCount > 0 || hasOlderOutsideScope) && (
+        <div className="mt-4 space-y-2">
+          {unprocessedCount > 0 && (
+            <div className="border border-border bg-surface px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-[12px] leading-[17px] text-ink">
+                <span className="font-mono text-[11px] text-accent mr-2">Pending raw</span>
+                <span className="tabular-nums font-medium">{unprocessedCount.toLocaleString()}</span>{' '}
+                raw {unprocessedCount === 1 ? 'play has' : 'plays have'} not been normalized yet and{' '}
+                {unprocessedCount === 1 ? 'is' : 'are'} not shown in Data Explorer.
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="shrink-0"
+                disabled={normalizing}
+                onClick={handleNormalizeRaw}
+              >
+                {normalizing ? 'Normalizing…' : 'Normalize now'}
+              </Button>
+            </div>
+          )}
+
+          {hasOlderOutsideScope && earliest && (
+            <div className="border border-border bg-surface px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-[12px] leading-[17px] text-ink-muted">
+                Earlier plays exist from{' '}
+                <span className="font-mono text-[11px] text-ink tabular-nums">
+                  {formatGroupLabel('time_day', earliest)}
+                </span>{' '}
+                (outside {scopeLabel.toLowerCase()}).
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="shrink-0"
+                onClick={() => setScope({ preset: 'all' })}
+              >
+                Show all time
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       <Reveal className="mt-6 md:mt-8" as="section">
         <SectionMark
           index="01"
@@ -256,19 +360,35 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
               Select a row to open its complete listening detail with time, artwork, artist, album,
               genre, and metadata status.
             </p>
-            <div className="relative sm:w-64 shrink-0">
-              <Search
-                className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter groups"
-                aria-label="Filter groups"
-                className={`${inputClass} pl-9`}
-              />
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center shrink-0">
+              {isTimeDimension && (
+                <select
+                  value={timeSortBy}
+                  onChange={(e) => setTimeSortBy(e.target.value as TimeSortKey)}
+                  aria-label="Sort time groups"
+                  className={`${selectClass} sm:w-44`}
+                >
+                  {TIME_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="relative sm:w-64 shrink-0">
+                <Search
+                  className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter groups"
+                  aria-label="Filter groups"
+                  className={`${inputClass} pl-9`}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -494,7 +614,10 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
           timeScope={apiRequest}
           scopeLabel={scopeLabel}
           onNotify={onNotify}
-          onDataChanged={() => setDataVersion((n) => n + 1)}
+          onDataChanged={() => {
+            setDataVersion((n) => n + 1);
+            onDataChanged?.();
+          }}
           onClose={() => setSelected(null)}
         />
       )}

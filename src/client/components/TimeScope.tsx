@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { TimePreset } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { getBrowserTimeZone } from '../lib/time.ts';
@@ -34,6 +34,10 @@ interface TimeScopeContextValue {
   spineStatus: 'idle' | 'loading' | 'ready' | 'error';
   earliest: string | null;
   latest: string | null;
+  rawCount: number;
+  normalizedCount: number;
+  unprocessedCount: number;
+  refreshScope: () => void;
 }
 
 export const SCOPE_PRESETS: { value: ScopePreset; label: string }[] = [
@@ -110,27 +114,49 @@ export function toApiRequest(scope: TimeScope, fallbackRange: { start: string; e
 
 const TimeScopeContext = createContext<TimeScopeContextValue | null>(null);
 
-export const TimeScopeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const TimeScopeProvider: React.FC<{ children: React.ReactNode; refreshToken?: number }> = ({
+  children,
+  refreshToken = 0,
+}) => {
   const [scope, setScope] = useState<TimeScope>({ preset: '30d' });
   const [ready, setReady] = useState(false);
   const [spineDays, setSpineDays] = useState<SpineDay[]>([]);
   const [spineStatus, setSpineStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [earliest, setEarliest] = useState<string | null>(null);
   const [latest, setLatest] = useState<string | null>(null);
+  const [rawCount, setRawCount] = useState(0);
+  const [normalizedCount, setNormalizedCount] = useState(0);
+  const [unprocessedCount, setUnprocessedCount] = useState(0);
+  const [manualRefresh, setManualRefresh] = useState(0);
+  const hasInitializedScopeRef = useRef(false);
 
-  // Resolve the default scope once: 30D when data exists in the last 30 days, else All time.
+  const refreshScope = useCallback(() => {
+    setManualRefresh((n) => n + 1);
+  }, []);
+
+  // Resolve the default scope once (30D when data exists in the last 30 days, else All time),
+  // and refresh archive counts whenever data changes without overriding the user's selected scope.
   useEffect(() => {
     let active = true;
     api
       .getDataStatus()
       .then((status) => {
         if (!active) return;
-        const latestAt = status.latestScrobbleAt ? Date.parse(status.latestScrobbleAt) : NaN;
-        const hasRecent = Number.isFinite(latestAt) && Date.now() - latestAt <= 30 * 86400_000;
-        setScope({ preset: hasRecent ? '30d' : 'all' });
+        setRawCount(status.rawCount);
+        setNormalizedCount(status.normalizedCount);
+        setUnprocessedCount(status.unprocessedCount);
+        if (!hasInitializedScopeRef.current) {
+          hasInitializedScopeRef.current = true;
+          const latestAt = status.latestScrobbleAt ? Date.parse(status.latestScrobbleAt) : NaN;
+          const hasRecent = Number.isFinite(latestAt) && Date.now() - latestAt <= 30 * 86400_000;
+          setScope({ preset: hasRecent ? '30d' : 'all' });
+        }
       })
       .catch(() => {
-        if (active) setScope({ preset: '30d' });
+        if (active && !hasInitializedScopeRef.current) {
+          hasInitializedScopeRef.current = true;
+          setScope({ preset: '30d' });
+        }
       })
       .finally(() => {
         if (active) setReady(true);
@@ -138,7 +164,7 @@ export const TimeScopeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshToken, manualRefresh]);
 
   // Full-archive daily density for the Time Spine (read-only query; no engine changes).
   useEffect(() => {
@@ -176,7 +202,7 @@ export const TimeScopeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshToken, manualRefresh]);
 
   const updateScope = useCallback((next: TimeScope) => {
     setScope(next);
@@ -196,8 +222,25 @@ export const TimeScopeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       spineStatus,
       earliest,
       latest,
+      rawCount,
+      normalizedCount,
+      unprocessedCount,
+      refreshScope,
     }),
-    [scope, updateScope, apiRequest, range, spineDays, spineStatus, earliest, latest]
+    [
+      scope,
+      updateScope,
+      apiRequest,
+      range,
+      spineDays,
+      spineStatus,
+      earliest,
+      latest,
+      rawCount,
+      normalizedCount,
+      unprocessedCount,
+      refreshScope,
+    ]
   );
 
   if (!ready) {

@@ -165,7 +165,8 @@ export type SortKey =
   | 'value_asc'
   | 'label_asc'
   | 'label_desc'
-  | 'chronological';
+  | 'chronological'
+  | 'chronological_desc';
 
 export type TimePreset = '1d' | '3d' | '5d' | '7d' | '14d' | '30d' | '12m' | 'all' | 'custom';
 

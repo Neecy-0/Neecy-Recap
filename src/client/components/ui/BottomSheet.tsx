@@ -16,6 +16,8 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ open, title, onClose, 
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const restoreRef = useRef<Element | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState(false);
 
@@ -32,6 +34,8 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ open, title, onClose, 
 
   useEffect(() => {
     if (!open) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     restoreRef.current = document.activeElement;
     const panel = panelRef.current;
     const focusTarget = panel?.querySelector<HTMLElement>('[data-autofocus]') || panel?.querySelector<HTMLElement>(FOCUSABLE);
@@ -40,7 +44,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ open, title, onClose, 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== 'Tab' || !panel) return;
@@ -60,15 +64,16 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ open, title, onClose, 
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = previousOverflow;
       const restore = restoreRef.current;
       if (restore instanceof HTMLElement && document.contains(restore)) restore.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!mounted) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center md:hidden">
+    <div className="fixed inset-0 z-50 flex items-end justify-center lg:hidden">
       <div
         className="nc-sheet-backdrop absolute inset-0 bg-ink/50"
         data-open={expanded}

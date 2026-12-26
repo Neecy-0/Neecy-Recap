@@ -1093,7 +1093,8 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       ensureBucket(k, `${k}:00`);
     }
   } else if (config.dimension === 'time_day') {
-    for (const iso of enumerateCalendarDays(startDayIso, endDayIso, 366)) {
+    const maxDays = config.timeScope.preset === 'all' ? 36500 : 3650;
+    for (const iso of enumerateCalendarDays(startDayIso, endDayIso, maxDays)) {
       ensureBucket(iso, iso);
     }
   }
@@ -1309,6 +1310,11 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
       if (a.key === '__unavailable__' && b.key !== '__unavailable__') return 1;
       if (b.key === '__unavailable__' && a.key !== '__unavailable__') return -1;
       return compareLexical(a.key, b.key);
+    }
+    if (config.sortBy === 'chronological_desc') {
+      if (a.key === '__unavailable__' && b.key !== '__unavailable__') return 1;
+      if (b.key === '__unavailable__' && a.key !== '__unavailable__') return -1;
+      return compareLexical(b.key, a.key);
     }
     if (config.sortBy === 'label_asc') return baseCollator.compare(a.label, b.label);
     if (config.sortBy === 'label_desc') return baseCollator.compare(b.label, a.label);

@@ -950,6 +950,7 @@ export const WorkbenchInspector: React.FC<WorkbenchInspectorProps> = ({
                             <option value="value_desc">Value Desc</option>
                             <option value="value_asc">Value Asc</option>
                             <option value="chronological">Chronological</option>
+                            <option value="chronological_desc">Chronological (newest first)</option>
                             <option value="label_asc">Label A-Z</option>
                           </select>
                           <FreeNumberInput

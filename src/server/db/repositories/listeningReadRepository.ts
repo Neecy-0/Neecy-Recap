@@ -759,7 +759,7 @@ export class ListeningReadRepository {
         `SELECT
            (SELECT COUNT(*)::int FROM raw_scrobbles) AS raw_count,
            COUNT(n.id)::int AS normalized_count,
-           COUNT(n.id) FILTER (WHERE n.processing_status = 'Unprocessed')::int AS unprocessed_count,
+           (SELECT COUNT(*)::int FROM raw_scrobbles WHERE processing_status = 'Unprocessed') AS unprocessed_count,
            COUNT(n.id) FILTER (WHERE n.processing_status = 'Error')::int AS error_count,
            COUNT(n.id) FILTER (WHERE n.metadata_status = 'Available')::int AS meta_available,
            COUNT(n.id) FILTER (WHERE n.metadata_status = 'Pending')::int AS meta_pending,
@@ -1455,7 +1455,8 @@ export class ListeningReadRepository {
         ensureBucket(k, `${k}:00`);
       }
     } else if (config.dimension === 'time_day') {
-      for (const iso of enumerateCalendarDays(startDayIso, endDayIso, 366)) {
+      const maxDays = config.timeScope.preset === 'all' ? 36500 : 3650;
+      for (const iso of enumerateCalendarDays(startDayIso, endDayIso, maxDays)) {
         ensureBucket(iso, iso);
       }
     }
@@ -1600,6 +1601,11 @@ export class ListeningReadRepository {
         if (a.key === '__unavailable__' && b.key !== '__unavailable__') return 1;
         if (b.key === '__unavailable__' && a.key !== '__unavailable__') return -1;
         return compareLexical(a.key, b.key);
+      }
+      if (config.sortBy === 'chronological_desc') {
+        if (a.key === '__unavailable__' && b.key !== '__unavailable__') return 1;
+        if (b.key === '__unavailable__' && a.key !== '__unavailable__') return -1;
+        return compareLexical(b.key, a.key);
       }
       if (config.sortBy === 'label_asc') return baseCollator.compare(a.label, b.label);
       if (config.sortBy === 'label_desc') return baseCollator.compare(b.label, a.label);
