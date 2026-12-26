@@ -386,7 +386,9 @@ export function createApp(): express.Express {
       const reprocessAll = Boolean(req.body?.reprocessAll);
       const limit = typeof req.body?.limit === 'number' ? req.body.limit : 500;
       const normalizationVersion =
-        typeof req.body?.normalizationVersion === 'string' ? req.body.normalizationVersion : undefined;
+        typeof req.body?.normalizationVersion === 'string' && req.body.normalizationVersion.trim()
+          ? req.body.normalizationVersion.trim()
+          : undefined;
       const result = await store.reprocessRawScrobblesAsync({
         reprocessAll,
         limit,

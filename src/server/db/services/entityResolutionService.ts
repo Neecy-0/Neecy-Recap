@@ -366,6 +366,16 @@ export class EntityResolutionService {
     const normTitle = normalizeEntityName(cleanTitle);
     const cleanMbid = input.recordingMbid?.trim() ? input.recordingMbid.trim() : null;
 
+    // Acquire transaction-scoped advisory locks in deterministic sorted order to prevent
+    // concurrent lookup-or-create races without deadlocks or premature UNIQUE constraints.
+    const lockKeys = [
+      `track:name:${input.artistId ?? 'null'}:${normTitle}`,
+      ...(cleanMbid ? [`track:mbid:musicbrainz:${cleanMbid}`] : []),
+    ].sort();
+    for (const key of lockKeys) {
+      await this.entityRepo.acquireTransactionLock(db, key);
+    }
+
     let matched: TrackRow | null = null;
     if (cleanMbid) {
       const uuid = await this.entityRepo.findEntityUuidByExternalId(
@@ -405,13 +415,22 @@ export class EntityResolutionService {
 
     if (matched) {
       if (cleanMbid) {
-        await this.entityRepo.linkExternalId(db, {
+        const link = await this.entityRepo.linkExternalId(db, {
           provider: 'musicbrainz',
           entityType: 'recording',
           externalId: cleanMbid,
           entityUuid: matched.id,
           isPrimary: true,
         });
+        if (link.entity_uuid !== matched.id) {
+          const winningTrack = await this.entityRepo.getTrackById(db, link.entity_uuid);
+          if (!winningTrack) {
+            throw new Error(
+              `External recording ID "${cleanMbid}" is already linked to ${link.entity_uuid}, which does not exist in tracks.`
+            );
+          }
+          return { track: winningTrack, externalMbid: cleanMbid, created: false };
+        }
       }
       const resolvedMbid =
         cleanMbid ??
@@ -428,13 +447,23 @@ export class EntityResolutionService {
     });
 
     if (cleanMbid) {
-      await this.entityRepo.linkExternalId(db, {
+      const link = await this.entityRepo.linkExternalId(db, {
         provider: 'musicbrainz',
         entityType: 'recording',
         externalId: cleanMbid,
         entityUuid: created.id,
         isPrimary: true,
       });
+      if (link.entity_uuid !== created.id) {
+        const winningTrack = await this.entityRepo.getTrackById(db, link.entity_uuid);
+        if (!winningTrack) {
+          throw new Error(
+            `External recording ID "${cleanMbid}" is already linked to ${link.entity_uuid}, which does not exist in tracks.`
+          );
+        }
+        await this.entityRepo.deleteTrackById(db, created.id);
+        return { track: winningTrack, externalMbid: cleanMbid, created: false };
+      }
     }
 
     return { track: created, externalMbid: cleanMbid, created: true };

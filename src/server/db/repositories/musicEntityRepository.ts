@@ -159,8 +159,16 @@ export class MusicEntityRepository {
          id, provider, entity_type, external_id, entity_uuid, is_primary, confidence, created_at, updated_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
        ON CONFLICT (provider, entity_type, external_id) DO UPDATE
-         SET is_primary = external_entity_ids.is_primary OR EXCLUDED.is_primary,
-             updated_at = NOW()
+         SET is_primary = CASE
+               WHEN external_entity_ids.entity_uuid = EXCLUDED.entity_uuid
+                 THEN external_entity_ids.is_primary OR EXCLUDED.is_primary
+               ELSE external_entity_ids.is_primary
+             END,
+             updated_at = CASE
+               WHEN external_entity_ids.entity_uuid = EXCLUDED.entity_uuid
+                 THEN NOW()
+               ELSE external_entity_ids.updated_at
+             END
        RETURNING *;`,
       [
         uuidv4(),
@@ -468,6 +476,15 @@ export class MusicEntityRepository {
       [id, clean, normalizeEntityName(clean), input.artistId, input.albumId, input.metadataStatus]
     );
     return res.rows[0];
+  }
+
+  public async deleteTrackById(db: DbQueryable, id: string): Promise<boolean> {
+    const res = await db.query(`DELETE FROM tracks WHERE id = $1;`, [id]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async acquireTransactionLock(db: DbQueryable, lockKey: string): Promise<void> {
+    await db.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0));`, [lockKey]);
   }
 
   public async listArtists(db: DbQueryable): Promise<ArtistRow[]> {

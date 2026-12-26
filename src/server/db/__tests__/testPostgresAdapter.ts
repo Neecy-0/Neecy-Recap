@@ -359,6 +359,9 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     if (/^SELECT 1 AS ok/i.test(clean)) {
       return { rows: [{ ok: 1 }] as unknown as T[], rowCount: 1 };
     }
+    if (/^SELECT pg_advisory_xact_lock\(/i.test(clean)) {
+      return { rows: [{ pg_advisory_xact_lock: '' }] as unknown as T[], rowCount: 1 };
+    }
 
     const parseCreateTable = (tableName: string, body: string) => {
       const cols: ColumnMetaRow[] = [];
@@ -874,8 +877,10 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
         (e) => e.provider === provider && e.entity_type === entityType && e.external_id === externalId
       );
       if (existing) {
-        existing.is_primary = existing.is_primary || isPrimary;
-        existing.updated_at = new Date().toISOString();
+        if (existing.entity_uuid === entityUuid) {
+          existing.is_primary = existing.is_primary || isPrimary;
+          existing.updated_at = new Date().toISOString();
+        }
         return { rows: [existing] as unknown as T[], rowCount: 1 };
       }
       const now = new Date().toISOString();
@@ -1140,6 +1145,12 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
     }
 
     // Tracks
+    if (clean.startsWith('DELETE FROM tracks WHERE id = $1')) {
+      this.assertTableExists(state, 'tracks');
+      const before = state.tracks.length;
+      state.tracks = state.tracks.filter((t) => t.id !== params[0]);
+      return { rows: [] as T[], rowCount: before - state.tracks.length };
+    }
     if (clean.includes('FROM tracks WHERE id = $1')) {
       this.assertTableExists(state, 'tracks');
       const row = state.tracks.find((t) => t.id === params[0]);

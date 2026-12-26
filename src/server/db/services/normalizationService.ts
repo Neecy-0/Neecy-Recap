@@ -243,6 +243,8 @@ export class NormalizationService {
       await db.query(`SAVEPOINT ${savepointName}`);
     }
     try {
+      const effectiveNormVersion =
+        options.normalizationVersion?.trim() || CURRENT_NORMALIZATION_VERSION;
       const fields = extractNormalizationFields(raw.source_id, raw.raw_payload, options.hint);
 
       // Raw menyimpan semua listen (termasuk kembar); hanya satu yang masuk normalized.
@@ -299,7 +301,7 @@ export class NormalizationService {
           entityId: artist.id,
           provider: fields.artistMbid ? 'listenbrainz' : 'inferred',
           externalId: fields.artistMbid,
-          metadataVersion: options.normalizationVersion ?? CURRENT_NORMALIZATION_VERSION,
+          metadataVersion: effectiveNormVersion,
           enrichmentStatus: fields.metadataStatus,
           attributes: {
             area: fields.area,
@@ -322,7 +324,7 @@ export class NormalizationService {
         trackName: track.title,
         listenedAtUtc: fields.listenedAtUtc,
         originalTimestamp: fields.originalTimestamp,
-        normalizationVersion: options.normalizationVersion ?? CURRENT_NORMALIZATION_VERSION,
+        normalizationVersion: effectiveNormVersion,
         processingStatus: 'Normalized',
         metadataStatus: fields.metadataStatus,
         releaseYear: fields.releaseYear ?? albumRes?.album.release_year ?? null,

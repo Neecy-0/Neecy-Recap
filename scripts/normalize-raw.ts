@@ -81,8 +81,9 @@ async function main(): Promise<number> {
   const limit = intArg(args, 'limit', 'NORMALIZE_BATCH_LIMIT', 500, 1, 5000);
   const reprocessAll = boolArg(args, 'reprocess-all', 'NORMALIZE_REPROCESS_ALL');
   const statuses = parseStatuses(stringArg(args, 'statuses') ?? process.env.NORMALIZE_STATUSES);
+  const envNormVersion = process.env.NORMALIZATION_VERSION?.trim();
   const normalizationVersion =
-    stringArg(args, 'normalization-version') ?? process.env.NORMALIZATION_VERSION?.trim() ?? undefined;
+    stringArg(args, 'normalization-version') ?? (envNormVersion || undefined);
 
   const result = await store.reprocessRawScrobblesAsync({
     reprocessAll,

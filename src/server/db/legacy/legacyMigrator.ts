@@ -410,8 +410,19 @@ export class LegacyMigrator {
             const resolvedAlbumId = track.albumId
               ? albumIdMap.get(track.albumId) ?? null
               : null;
+            const cleanTitle = track.title.trim();
+            const normTitle = normalizeEntityName(cleanTitle);
             const cleanMbid = track.mbid?.trim() || null;
             let canonicalId: string | null = null;
+            let createdTrackInIteration = false;
+
+            const lockKeys = [
+              `track:name:${resolvedArtistId ?? 'null'}:${normTitle}`,
+              ...(cleanMbid ? [`track:mbid:musicbrainz:${cleanMbid}`] : []),
+            ].sort();
+            for (const key of lockKeys) {
+              await this.entityRepo.acquireTransactionLock(tx, key);
+            }
 
             if (cleanMbid) {
               canonicalId = await this.entityRepo.findEntityUuidByExternalId(
@@ -423,6 +434,31 @@ export class LegacyMigrator {
             }
 
             if (!canonicalId) {
+              const candidates = await this.entityRepo.findTracksByArtistAndTitle(
+                tx,
+                resolvedArtistId,
+                normTitle
+              );
+              if (cleanMbid) {
+                // Safe reconciliation: only attach MBID to a same-artist/title track with NO MBID yet.
+                for (const candidate of candidates) {
+                  const existingMbid = await this.entityRepo.findExternalIdForEntity(
+                    tx,
+                    'musicbrainz',
+                    'recording',
+                    candidate.id
+                  );
+                  if (!existingMbid) {
+                    canonicalId = candidate.id;
+                    break;
+                  }
+                }
+              } else if (candidates.length > 0) {
+                canonicalId = candidates[0].id;
+              }
+            }
+
+            if (!canonicalId) {
               const targetUuid = ensureValidUuid(track.id);
               const existingByUuid = await this.entityRepo.getTrackById(tx, targetUuid);
               if (existingByUuid) {
@@ -431,12 +467,13 @@ export class LegacyMigrator {
               } else {
                 const created = await this.entityRepo.createTrack(tx, {
                   id: targetUuid,
-                  title: track.title.trim(),
+                  title: cleanTitle,
                   artistId: resolvedArtistId,
                   albumId: resolvedAlbumId,
                   metadataStatus: track.metadataStatus ?? 'Pending',
                 });
                 canonicalId = created.id;
+                createdTrackInIteration = true;
                 migratedCounts.tracks++;
               }
             } else {
@@ -450,14 +487,28 @@ export class LegacyMigrator {
                 'recording',
                 cleanMbid
               );
-              await this.entityRepo.linkExternalId(tx, {
+              const link = await this.entityRepo.linkExternalId(tx, {
                 provider: 'musicbrainz',
                 entityType: 'recording',
                 externalId: cleanMbid,
                 entityUuid: canonicalId,
                 isPrimary: true,
               });
-              if (!prevExt) migratedCounts.externalEntityIds++;
+              if (link.entity_uuid !== canonicalId) {
+                const winningTrack = await this.entityRepo.getTrackById(tx, link.entity_uuid);
+                if (!winningTrack) {
+                  throw new Error(
+                    `External recording ID "${cleanMbid}" is already linked to ${link.entity_uuid}, which does not exist in tracks.`
+                  );
+                }
+                if (createdTrackInIteration) {
+                  await this.entityRepo.deleteTrackById(tx, canonicalId);
+                  migratedCounts.tracks--;
+                }
+                canonicalId = winningTrack.id;
+              } else if (!prevExt) {
+                migratedCounts.externalEntityIds++;
+              }
             }
 
             if (track.id && canonicalId) {
@@ -572,7 +623,63 @@ export class LegacyMigrator {
               resolvedArtistId = found[0]?.id ?? null;
             }
             const resolvedAlbumId = norm.albumId ? albumIdMap.get(norm.albumId) ?? null : null;
-            const resolvedTrackId = norm.trackId ? trackIdMap.get(norm.trackId) ?? null : null;
+            let resolvedTrackId = norm.trackId ? trackIdMap.get(norm.trackId) ?? null : null;
+            if (!resolvedTrackId && norm.trackId && UUID_REGEX.test(norm.trackId.trim())) {
+              const existingTrack = await this.entityRepo.getTrackById(
+                tx,
+                norm.trackId.trim().toLowerCase()
+              );
+              resolvedTrackId = existingTrack?.id ?? null;
+            }
+            const cleanRecMbid = norm.recordingMbid?.trim() || null;
+            if (!resolvedTrackId && cleanRecMbid) {
+              const mbidTrackUuid = await this.entityRepo.findEntityUuidByExternalId(
+                tx,
+                'musicbrainz',
+                'recording',
+                cleanRecMbid
+              );
+              if (mbidTrackUuid) {
+                const existingTrack = await this.entityRepo.getTrackById(tx, mbidTrackUuid);
+                resolvedTrackId = existingTrack?.id ?? null;
+              }
+            }
+            if (!resolvedTrackId && resolvedArtistId && norm.trackName) {
+              const trackCandidates = await this.entityRepo.findTracksByArtistAndTitle(
+                tx,
+                resolvedArtistId,
+                normalizeEntityName(norm.trackName)
+              );
+              if (cleanRecMbid) {
+                const unlinked: typeof trackCandidates = [];
+                for (const candidate of trackCandidates) {
+                  const existingMbid = await this.entityRepo.findExternalIdForEntity(
+                    tx,
+                    'musicbrainz',
+                    'recording',
+                    candidate.id
+                  );
+                  if (!existingMbid) unlinked.push(candidate);
+                }
+                if (unlinked.length === 1) {
+                  resolvedTrackId = unlinked[0].id;
+                } else if (unlinked.length > 1) {
+                  conflicts.push({
+                    domain: 'normalized_scrobble',
+                    legacyId: legacyNormId,
+                    reason: `Missing/unmapped trackId and ${unlinked.length} unlinked track candidates match artist=${resolvedArtistId}, title="${norm.trackName}". Leaving track_id NULL to avoid misattribution.`,
+                  });
+                }
+              } else if (trackCandidates.length === 1) {
+                resolvedTrackId = trackCandidates[0].id;
+              } else if (trackCandidates.length > 1) {
+                conflicts.push({
+                  domain: 'normalized_scrobble',
+                  legacyId: legacyNormId,
+                  reason: `Missing/unmapped trackId and ${trackCandidates.length} track candidates match artist=${resolvedArtistId}, title="${norm.trackName}" without recordingMbid. Leaving track_id NULL to avoid misattribution.`,
+                });
+              }
+            }
 
             const existingNorm = await tx.query<{ id: string }>(
               `SELECT id FROM normalized_scrobbles WHERE raw_scrobble_id = $1 LIMIT 1;`,
