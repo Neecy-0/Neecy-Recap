@@ -2062,12 +2062,43 @@ export class InMemoryPostgresAdapter implements ConnectionTransportAdapter {
       });
       return { rows: [] as T[], rowCount: 1 };
     }
+    if (
+      clean.includes('FROM metadata_provenance') &&
+      clean.includes("provider = 'manual'") &&
+      clean.includes('raw_payload_ref = $1')
+    ) {
+      this.assertTableExists(state, 'metadata_provenance');
+      const rows = state.metadataProvenance
+        .filter(
+          (p) =>
+            p.entity_type === 'normalized_scrobble' &&
+            p.provider === 'manual' &&
+            p.raw_payload_ref === params[0]
+        )
+        .sort((a, b) => String(a.retrieved_at).localeCompare(String(b.retrieved_at)));
+      return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
     if (clean.includes('FROM metadata_provenance') && clean.includes('WHERE entity_type = $1')) {
       this.assertTableExists(state, 'metadata_provenance');
       const rows = state.metadataProvenance
         .filter((p) => p.entity_type === params[0] && p.entity_id === params[1])
         .sort((a, b) => b.priority - a.priority);
       return { rows: rows as unknown as T[], rowCount: rows.length };
+    }
+    if (
+      clean.includes('FROM entity_metadata') &&
+      clean.includes("active_provider = 'manual'") &&
+      clean.includes("entity_type = 'track'")
+    ) {
+      this.assertTableExists(state, 'entity_metadata');
+      const row = state.entityMetadata.find(
+        (e) =>
+          e.entity_type === 'track' &&
+          e.entity_id === params[0] &&
+          e.active_provider === 'manual' &&
+          e.metadata_status === 'Available'
+      );
+      return { rows: (row ? [row] : []) as unknown as T[], rowCount: row ? 1 : 0 };
     }
     if (clean.includes('FROM entity_metadata') && clean.includes('WHERE entity_type = $1')) {
       this.assertTableExists(state, 'entity_metadata');

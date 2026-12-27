@@ -14,6 +14,8 @@ import type {
   RawOperationalStatus,
   RawScrobbleRow,
 } from '../types.ts';
+import { MetadataRepository } from './metadataRepository.ts';
+import { MusicEntityRepository } from './musicEntityRepository.ts';
 
 function canonicalizeJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeJson);
@@ -442,14 +444,60 @@ export class ListeningRepository {
   }
 
   /**
-   * Bulk metadata update in one statement. NULL patch fields keep the stored value;
-   * manually edited rows are marked Available per the existing metadata status pattern.
+   * Bulk manual metadata update: propagates to all normalized_scrobbles sharing the same
+   * `track_id`, keeps genre IDs synced, marks rows Available, and records `manual` (priority 1000)
+   * overrides in metadata_provenance + entity_metadata so normalize/enrichment preserve them.
    */
   public async updateNormalizedScrobblesMetadataByIds(
     db: DbQueryable,
     ids: string[],
     patch: ScrobbleMetadataPatch
   ): Promise<number> {
+    if (ids.length === 0) return 0;
+
+    const selectedRes = await db.query<{
+      id: string;
+      raw_scrobble_id: string;
+      track_id: string | null;
+    }>(
+      `SELECT id, raw_scrobble_id, track_id
+       FROM normalized_scrobbles
+       WHERE id = ANY($1::uuid[]);`,
+      [ids]
+    );
+    const selectedRows = selectedRes.rows;
+    if (selectedRows.length === 0) return 0;
+
+    const trackIds = Array.from(
+      new Set(selectedRows.map((r) => r.track_id).filter((t): t is string => Boolean(t)))
+    );
+
+    const entityRepo = new MusicEntityRepository();
+    const metadataRepo = new MetadataRepository();
+
+    const mainGenreId = patch.mainGenre
+      ? (await entityRepo.upsertGenre(db, patch.mainGenre, true, null)).id
+      : null;
+    const subGenreId = patch.subGenre
+      ? (await entityRepo.upsertGenre(db, patch.subGenre, false, mainGenreId)).id
+      : null;
+
+    const whereClause =
+      trackIds.length > 0
+        ? `WHERE id = ANY($1::uuid[]) OR track_id = ANY($9::uuid[])`
+        : `WHERE id = ANY($1::uuid[])`;
+    const params: unknown[] = [
+      ids,
+      patch.trackName ?? null,
+      patch.artistName ?? null,
+      patch.albumName ?? null,
+      patch.mainGenre ?? null,
+      patch.subGenre ?? null,
+      mainGenreId,
+      subGenreId,
+    ];
+    if (trackIds.length > 0) params.push(trackIds);
+
     const res = await db.query(
       `UPDATE normalized_scrobbles
        SET track_name = COALESCE($2, track_name),
@@ -457,18 +505,15 @@ export class ListeningRepository {
            album_name = COALESCE($4, album_name),
            main_genre_name = COALESCE($5, main_genre_name),
            sub_genre_name = COALESCE($6, sub_genre_name),
+           main_genre_id = COALESCE($7, main_genre_id),
+           sub_genre_id = COALESCE($8, sub_genre_id),
            metadata_status = 'Available',
            updated_at = NOW()
-       WHERE id = ANY($1::uuid[]);`,
-      [
-        ids,
-        patch.trackName ?? null,
-        patch.artistName ?? null,
-        patch.albumName ?? null,
-        patch.mainGenre ?? null,
-        patch.subGenre ?? null,
-      ]
+       ${whereClause};`,
+      params
     );
+
+    await metadataRepo.recordManualScrobbleOverrides(db, selectedRows, patch);
     return res.rowCount ?? 0;
   }
 

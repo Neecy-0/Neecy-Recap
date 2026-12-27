@@ -3,6 +3,7 @@ import { deriveMainAndSubGenre } from '../../domain/genreClassifier.ts';
 import type { DatabaseConnection } from '../connection.ts';
 import { ListeningRepository } from '../repositories/listeningRepository.ts';
 import { MetadataRepository } from '../repositories/metadataRepository.ts';
+import { MusicEntityRepository } from '../repositories/musicEntityRepository.ts';
 import { TransactionManager } from '../transaction.ts';
 import type {
   DbQueryable,
@@ -217,7 +218,8 @@ export class NormalizationService {
     private readonly connection: DatabaseConnection,
     private readonly listeningRepo = new ListeningRepository(),
     private readonly entityService = new EntityResolutionService(),
-    private readonly metadataRepo = new MetadataRepository()
+    private readonly metadataRepo = new MetadataRepository(),
+    private readonly entityRepo = new MusicEntityRepository()
   ) {
     this.txManager = new TransactionManager(connection);
   }
@@ -313,26 +315,63 @@ export class NormalizationService {
         });
       }
 
+      // Apply highest-priority manual metadata overrides (per-scrobble + propagated track-level)
+      // AFTER resolving canonical entity IDs so renames never spawn duplicate entity rows.
+      const manualPatch = await this.metadataRepo.getEffectiveManualPatch(db, {
+        rawScrobbleId: raw.id,
+        trackId: track.id,
+      });
+
+      const manualMainGenreId = manualPatch?.mainGenre
+        ? (await this.entityRepo.upsertGenre(db, manualPatch.mainGenre, true, null)).id
+        : null;
+      const manualSubGenreId = manualPatch?.subGenre
+        ? (await this.entityRepo.upsertGenre(db, manualPatch.subGenre, false, manualMainGenreId)).id
+        : null;
+
+      const resolvedTrackName = manualPatch?.trackName ?? track.title;
+      const resolvedArtistName = manualPatch?.artistName ?? artist.canonical_name;
+      const resolvedAlbumName = manualPatch?.albumName ?? albumRes?.album.title ?? null;
+      const resolvedMainGenreId =
+        manualMainGenreId ?? albumRes?.album.main_genre_id ?? artist.main_genre_id ?? null;
+      const resolvedSubGenreId =
+        manualSubGenreId ?? albumRes?.album.sub_genre_id ?? artist.sub_genre_id ?? null;
+      const resolvedMainGenreName =
+        manualPatch?.mainGenre ??
+        fields.mainGenre ??
+        albumRes?.album.main_genre_name ??
+        artist.main_genre_name ??
+        null;
+      const resolvedSubGenreName =
+        manualPatch?.subGenre ??
+        fields.subGenre ??
+        albumRes?.album.sub_genre_name ??
+        artist.sub_genre_name ??
+        null;
+      const resolvedMetadataStatus: MetadataStatus = manualPatch
+        ? 'Available'
+        : fields.metadataStatus;
+
       const normalized = await this.listeningRepo.upsertNormalizedScrobble(db, {
         rawScrobbleId: raw.id,
         sourceId: raw.source_id,
         artistId: artist.id,
         albumId: albumRes?.album.id ?? null,
         trackId: track.id,
-        artistName: artist.canonical_name,
-        albumName: albumRes?.album.title ?? null,
-        trackName: track.title,
+        artistName: resolvedArtistName,
+        albumName: resolvedAlbumName,
+        trackName: resolvedTrackName,
         listenedAtUtc: fields.listenedAtUtc,
         originalTimestamp: fields.originalTimestamp,
         normalizationVersion: effectiveNormVersion,
         processingStatus: 'Normalized',
-        metadataStatus: fields.metadataStatus,
+        metadataStatus: resolvedMetadataStatus,
         releaseYear: fields.releaseYear ?? albumRes?.album.release_year ?? null,
-        mainGenreId: albumRes?.album.main_genre_id ?? artist.main_genre_id ?? null,
-        subGenreId: albumRes?.album.sub_genre_id ?? artist.sub_genre_id ?? null,
+        mainGenreId: resolvedMainGenreId,
+        subGenreId: resolvedSubGenreId,
         areaId: artist.area_id ?? null,
-        mainGenreName: fields.mainGenre ?? albumRes?.album.main_genre_name ?? artist.main_genre_name ?? null,
-        subGenreName: fields.subGenre ?? albumRes?.album.sub_genre_name ?? artist.sub_genre_name ?? null,
+        mainGenreName: resolvedMainGenreName,
+        subGenreName: resolvedSubGenreName,
         areaName: fields.area ?? artist.area_name ?? null,
         tags: fields.tags,
         coverArtUrl: fields.coverArtUrl ?? albumRes?.album.cover_art_url ?? null,

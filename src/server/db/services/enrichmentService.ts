@@ -220,25 +220,59 @@ export class EnrichmentService {
       }
 
       // Propagate enriched entity-level dimensions across sibling normalized scrobbles
+      // without referencing target alias `n` inside a FROM-clause JOIN (PostgreSQL rule)
+      // and without overwriting genres locked by manual (priority 1000) track overrides.
       await tx.query(
         `UPDATE normalized_scrobbles n
-         SET area_id = COALESCE(n.area_id, a.area_id),
-             area_name = COALESCE(n.area_name, a.area_name),
-             main_genre_id = COALESCE(n.main_genre_id, al.main_genre_id, a.main_genre_id),
-             sub_genre_id = COALESCE(n.sub_genre_id, al.sub_genre_id, a.sub_genre_id),
-             main_genre_name = COALESCE(n.main_genre_name, al.main_genre_name, a.main_genre_name),
-             sub_genre_name = COALESCE(n.sub_genre_name, al.sub_genre_name, a.sub_genre_name),
-             release_year = COALESCE(n.release_year, al.release_year),
-             cover_art_url = COALESCE(n.cover_art_url, al.cover_art_url)
-         FROM artists a
-         LEFT JOIN albums al ON al.id = n.album_id
-         WHERE n.artist_id = a.id
-           AND (
-             (n.area_name IS NULL AND a.area_name IS NOT NULL)
-             OR (n.main_genre_name IS NULL AND COALESCE(al.main_genre_name, a.main_genre_name) IS NOT NULL)
-             OR (n.release_year IS NULL AND al.release_year IS NOT NULL)
-             OR (n.cover_art_url IS NULL AND al.cover_art_url IS NOT NULL)
-           );`
+         SET area_id = COALESCE(n.area_id, src.area_id),
+             area_name = COALESCE(n.area_name, src.area_name),
+             main_genre_id = CASE
+               WHEN src.has_manual_main_genre THEN n.main_genre_id
+               ELSE COALESCE(n.main_genre_id, src.main_genre_id)
+             END,
+             sub_genre_id = CASE
+               WHEN src.has_manual_sub_genre THEN n.sub_genre_id
+               ELSE COALESCE(n.sub_genre_id, src.sub_genre_id)
+             END,
+             main_genre_name = CASE
+               WHEN src.has_manual_main_genre THEN n.main_genre_name
+               ELSE COALESCE(n.main_genre_name, src.main_genre_name)
+             END,
+             sub_genre_name = CASE
+               WHEN src.has_manual_sub_genre THEN n.sub_genre_name
+               ELSE COALESCE(n.sub_genre_name, src.sub_genre_name)
+             END,
+             release_year = COALESCE(n.release_year, src.release_year),
+             cover_art_url = COALESCE(n.cover_art_url, src.cover_art_url)
+         FROM (
+           SELECT n2.id,
+                  a.area_id,
+                  a.area_name,
+                  COALESCE(al.main_genre_id, a.main_genre_id) AS main_genre_id,
+                  COALESCE(al.sub_genre_id, a.sub_genre_id) AS sub_genre_id,
+                  COALESCE(al.main_genre_name, a.main_genre_name) AS main_genre_name,
+                  COALESCE(al.sub_genre_name, a.sub_genre_name) AS sub_genre_name,
+                  al.release_year,
+                  al.cover_art_url,
+                  COALESCE((em.attributes ? 'mainGenre'), FALSE) AS has_manual_main_genre,
+                  COALESCE((em.attributes ? 'subGenre'), FALSE) AS has_manual_sub_genre
+           FROM normalized_scrobbles n2
+           INNER JOIN artists a ON a.id = n2.artist_id
+           LEFT JOIN albums al ON al.id = n2.album_id
+           LEFT JOIN entity_metadata em
+             ON em.entity_type = 'track'
+            AND em.entity_id = n2.track_id
+            AND em.active_provider = 'manual'
+            AND em.metadata_status = 'Available'
+           WHERE (
+             (n2.area_name IS NULL AND a.area_name IS NOT NULL)
+             OR (n2.main_genre_name IS NULL AND COALESCE(al.main_genre_name, a.main_genre_name) IS NOT NULL AND COALESCE((em.attributes ? 'mainGenre'), FALSE) = FALSE)
+             OR (n2.sub_genre_name IS NULL AND COALESCE(al.sub_genre_name, a.sub_genre_name) IS NOT NULL AND COALESCE((em.attributes ? 'subGenre'), FALSE) = FALSE)
+             OR (n2.release_year IS NULL AND al.release_year IS NOT NULL)
+             OR (n2.cover_art_url IS NULL AND al.cover_art_url IS NOT NULL)
+           )
+         ) src
+         WHERE n.id = src.id;`
       );
 
       return updatedCount;
@@ -282,47 +316,21 @@ export class EnrichmentService {
         ? (await this.entityRepo.upsertGenre(tx, patch.subGenre, false, mainGenreId)).id
         : null;
 
-      await tx.query(
-        `UPDATE normalized_scrobbles
-         SET metadata_status = $2,
-             release_year = COALESCE($3, release_year),
-             area_id = COALESCE($4, area_id),
-             area_name = COALESCE($5, area_name),
-             main_genre_id = COALESCE($6, main_genre_id),
-             main_genre_name = COALESCE($7, main_genre_name),
-             sub_genre_id = COALESCE($8, sub_genre_id),
-             sub_genre_name = COALESCE($9, sub_genre_name),
-             tags = CASE WHEN $10::jsonb IS NOT NULL THEN $10::jsonb ELSE tags END,
-             cover_art_url = COALESCE($11, cover_art_url),
-             updated_at = NOW()
-         WHERE id = $1;`,
-        [
-          scrobbleId,
-          patch.metadataStatus,
-          patch.releaseYear ?? null,
-          areaId,
-          patch.area ?? null,
-          mainGenreId,
-          patch.mainGenre ?? null,
-          subGenreId,
-          patch.subGenre ?? null,
-          patch.tags ? JSON.stringify(patch.tags) : null,
-          patch.coverArtUrl ?? null,
-        ]
-      );
-
-      if (row.track_id && patch.recordingMbid) {
-        await this.entityRepo.linkExternalId(tx, {
-          provider: 'musicbrainz',
-          entityType: 'recording',
-          externalId: patch.recordingMbid,
-          entityUuid: row.track_id,
-        });
-        await this.metadataRepo.recordWithProvenance(tx, {
+      let trackProvApplied = true;
+      if (row.track_id) {
+        if (patch.recordingMbid) {
+          await this.entityRepo.linkExternalId(tx, {
+            provider: 'musicbrainz',
+            entityType: 'recording',
+            externalId: patch.recordingMbid,
+            entityUuid: row.track_id,
+          });
+        }
+        const trackProv = await this.metadataRepo.recordWithProvenance(tx, {
           entityType: 'track',
           entityId: row.track_id,
           provider,
-          externalId: patch.recordingMbid,
+          externalId: patch.recordingMbid ?? null,
           metadataVersion: 'mb-fallback-v1',
           enrichmentStatus: patch.metadataStatus,
           attributes: {
@@ -331,6 +339,38 @@ export class EnrichmentService {
             subGenre: patch.subGenre ?? null,
           },
         });
+        trackProvApplied = trackProv.applied;
+      }
+
+      if (trackProvApplied) {
+        await tx.query(
+          `UPDATE normalized_scrobbles
+           SET metadata_status = $2,
+               release_year = COALESCE($3, release_year),
+               area_id = COALESCE($4, area_id),
+               area_name = COALESCE($5, area_name),
+               main_genre_id = COALESCE($6, main_genre_id),
+               main_genre_name = COALESCE($7, main_genre_name),
+               sub_genre_id = COALESCE($8, sub_genre_id),
+               sub_genre_name = COALESCE($9, sub_genre_name),
+               tags = CASE WHEN $10::jsonb IS NOT NULL THEN $10::jsonb ELSE tags END,
+               cover_art_url = COALESCE($11, cover_art_url),
+               updated_at = NOW()
+           WHERE id = $1;`,
+          [
+            scrobbleId,
+            patch.metadataStatus,
+            patch.releaseYear ?? null,
+            areaId,
+            patch.area ?? null,
+            mainGenreId,
+            patch.mainGenre ?? null,
+            subGenreId,
+            patch.subGenre ?? null,
+            patch.tags ? JSON.stringify(patch.tags) : null,
+            patch.coverArtUrl ?? null,
+          ]
+        );
       }
 
       if (row.artist_id) {
@@ -427,41 +467,6 @@ export class EnrichmentService {
         ? (await this.entityRepo.upsertGenre(tx, patch.subGenre, false, mainGenreId)).id
         : null;
 
-      await tx.query(
-        `UPDATE normalized_scrobbles
-         SET metadata_status = $2,
-             release_year = COALESCE($3, release_year),
-             area_id = COALESCE($4, area_id),
-             area_name = COALESCE($5, area_name),
-             main_genre_id = COALESCE($6, main_genre_id),
-             main_genre_name = COALESCE($7, main_genre_name),
-             sub_genre_id = COALESCE($8, sub_genre_id),
-             sub_genre_name = COALESCE($9, sub_genre_name),
-             tags = CASE WHEN $10::jsonb IS NOT NULL AND jsonb_array_length($10::jsonb) > 0 THEN $10::jsonb ELSE tags END,
-             cover_art_url = COALESCE($11, cover_art_url),
-             updated_at = NOW()
-         WHERE track_id = $1;`,
-        [
-          trackId,
-          patch.metadataStatus,
-          patch.releaseYear ?? null,
-          areaId,
-          patch.area ?? null,
-          mainGenreId,
-          patch.mainGenre ?? null,
-          subGenreId,
-          patch.subGenre ?? null,
-          JSON.stringify(patch.tags ?? []),
-          patch.coverArtUrl ?? null,
-        ]
-      );
-      await tx.query(
-        `UPDATE tracks
-         SET metadata_status = $2, updated_at = NOW()
-         WHERE id = $1 AND metadata_status <> 'Available';`,
-        [trackId, patch.metadataStatus]
-      );
-
       if (isUuidLike(patch.recordingMbid)) {
         await this.entityRepo.linkExternalId(tx, {
           provider: 'musicbrainz',
@@ -470,7 +475,7 @@ export class EnrichmentService {
           entityUuid: trackId,
         });
       }
-      await this.metadataRepo.recordWithProvenance(tx, {
+      const trackProv = await this.metadataRepo.recordWithProvenance(tx, {
         entityType: 'track',
         entityId: trackId,
         provider,
@@ -487,6 +492,43 @@ export class EnrichmentService {
         },
       });
 
+      if (trackProv.applied) {
+        await tx.query(
+          `UPDATE normalized_scrobbles
+           SET metadata_status = $2,
+               release_year = COALESCE($3, release_year),
+               area_id = COALESCE($4, area_id),
+               area_name = COALESCE($5, area_name),
+               main_genre_id = COALESCE($6, main_genre_id),
+               main_genre_name = COALESCE($7, main_genre_name),
+               sub_genre_id = COALESCE($8, sub_genre_id),
+               sub_genre_name = COALESCE($9, sub_genre_name),
+               tags = CASE WHEN $10::jsonb IS NOT NULL AND jsonb_array_length($10::jsonb) > 0 THEN $10::jsonb ELSE tags END,
+               cover_art_url = COALESCE($11, cover_art_url),
+               updated_at = NOW()
+           WHERE track_id = $1;`,
+          [
+            trackId,
+            patch.metadataStatus,
+            patch.releaseYear ?? null,
+            areaId,
+            patch.area ?? null,
+            mainGenreId,
+            patch.mainGenre ?? null,
+            subGenreId,
+            patch.subGenre ?? null,
+            JSON.stringify(patch.tags ?? []),
+            patch.coverArtUrl ?? null,
+          ]
+        );
+        await tx.query(
+          `UPDATE tracks
+           SET metadata_status = $2, updated_at = NOW()
+           WHERE id = $1 AND metadata_status <> 'Available';`,
+          [trackId, patch.metadataStatus]
+        );
+      }
+
       if (artist) {
         if (isUuidLike(patch.artistMbid)) {
           await this.entityRepo.linkExternalId(tx, {
@@ -496,17 +538,7 @@ export class EnrichmentService {
             entityUuid: artist.id,
           });
         }
-        await this.entityRepo.updateArtistAttributes(tx, artist.id, {
-          metadataStatus: patch.metadataStatus,
-          areaId,
-          areaName: patch.area ?? null,
-          mainGenreId,
-          subGenreId,
-          mainGenreName: patch.mainGenre ?? null,
-          subGenreName: patch.subGenre ?? null,
-          tags: patch.tags,
-        });
-        await this.metadataRepo.recordWithProvenance(tx, {
+        const artistProv = await this.metadataRepo.recordWithProvenance(tx, {
           entityType: 'artist',
           entityId: artist.id,
           provider,
@@ -520,6 +552,18 @@ export class EnrichmentService {
             tags: patch.tags ?? [],
           },
         });
+        if (artistProv.applied) {
+          await this.entityRepo.updateArtistAttributes(tx, artist.id, {
+            metadataStatus: patch.metadataStatus,
+            areaId,
+            areaName: patch.area ?? null,
+            mainGenreId,
+            subGenreId,
+            mainGenreName: patch.mainGenre ?? null,
+            subGenreName: patch.subGenre ?? null,
+            tags: patch.tags,
+          });
+        }
       }
 
       if (album) {
@@ -531,16 +575,7 @@ export class EnrichmentService {
             entityUuid: album.id,
           });
         }
-        await this.entityRepo.updateAlbumAttributes(tx, album.id, {
-          metadataStatus: patch.metadataStatus,
-          releaseYear: patch.releaseYear ?? null,
-          mainGenreId,
-          subGenreId,
-          mainGenreName: patch.mainGenre ?? null,
-          subGenreName: patch.subGenre ?? null,
-          coverArtUrl: patch.coverArtUrl ?? null,
-        });
-        await this.metadataRepo.recordWithProvenance(tx, {
+        const albumProv = await this.metadataRepo.recordWithProvenance(tx, {
           entityType: 'album',
           entityId: album.id,
           provider,
@@ -554,6 +589,17 @@ export class EnrichmentService {
             coverArtUrl: patch.coverArtUrl ?? null,
           },
         });
+        if (albumProv.applied) {
+          await this.entityRepo.updateAlbumAttributes(tx, album.id, {
+            metadataStatus: patch.metadataStatus,
+            releaseYear: patch.releaseYear ?? null,
+            mainGenreId,
+            subGenreId,
+            mainGenreName: patch.mainGenre ?? null,
+            subGenreName: patch.subGenre ?? null,
+            coverArtUrl: patch.coverArtUrl ?? null,
+          });
+        }
       }
     });
   }

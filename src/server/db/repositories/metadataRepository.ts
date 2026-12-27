@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { MetadataStatus } from '../../../shared/types.ts';
+import type { MetadataStatus, ScrobbleMetadataPatch } from '../../../shared/types.ts';
 import type {
   DbQueryable,
   EntityMetadataRow,
@@ -195,4 +195,131 @@ export class MetadataRepository {
     );
     return res.rows;
   }
+
+  /**
+   * Records a manual in-app metadata override at highest priority (`manual = 1000`):
+   *  - per-scrobble audit row in `metadata_provenance` (`entity_type = 'normalized_scrobble'`,
+   *    `raw_payload_ref = raw_scrobble_id`)
+   *  - track-level override in `entity_metadata` (`entity_type = 'track'`,
+   *    `active_provider = 'manual'`) so edits propagate to all rows sharing the same `track_id`
+   *    and survive future normalization/enrichment runs.
+   */
+  public async recordManualScrobbleOverrides(
+    db: DbQueryable,
+    targets: Array<{ id: string; raw_scrobble_id: string; track_id: string | null }>,
+    patch: ScrobbleMetadataPatch
+  ): Promise<void> {
+    const cleanPatch = extractManualPatchFields(patch);
+    if (Object.keys(cleanPatch).length === 0 || targets.length === 0) return;
+
+    const priority = getProviderPriority('manual');
+    const seenTrackIds = new Set<string>();
+
+    for (const target of targets) {
+      await db.query(
+        `INSERT INTO metadata_provenance (
+           id, entity_type, entity_id, provider, external_id, priority,
+           retrieved_at, metadata_version, enrichment_status, source_payload, raw_payload_ref, created_at
+         ) VALUES ($1, 'normalized_scrobble', $2, 'manual', NULL, $3, NOW(), 'manual-v1', 'Available', $4::jsonb, $5, NOW());`,
+        [uuidv4(), target.id, priority, JSON.stringify(cleanPatch), target.raw_scrobble_id]
+      );
+      if (target.track_id) seenTrackIds.add(target.track_id);
+    }
+
+    for (const trackId of seenTrackIds) {
+      await this.recordWithProvenance(db, {
+        entityType: 'track',
+        entityId: trackId,
+        provider: 'manual',
+        externalId: null,
+        metadataVersion: 'manual-v1',
+        enrichmentStatus: 'Available',
+        attributes: cleanPatch as Record<string, unknown>,
+      });
+    }
+  }
+
+  /**
+   * Resolves the effective manual metadata override for a normalized scrobble by merging
+   * the track-level `entity_metadata` (`active_provider = 'manual'`) row and any per-scrobble
+   * `metadata_provenance` (`provider = 'manual'`) rows in chronological order so the most
+   * recent manual edit always wins (including propagated edits from sibling rows on the same track).
+   */
+  public async getEffectiveManualPatch(
+    db: DbQueryable,
+    params: { rawScrobbleId: string; trackId: string | null }
+  ): Promise<ScrobbleMetadataPatch | null> {
+    const entries: Array<{ ts: number; patch: ScrobbleMetadataPatch }> = [];
+
+    const scrobbleRes = await db.query<{
+      source_payload: Record<string, unknown> | null;
+      retrieved_at: string | Date;
+    }>(
+      `SELECT source_payload, retrieved_at
+       FROM metadata_provenance
+       WHERE entity_type = 'normalized_scrobble'
+         AND provider = 'manual'
+         AND raw_payload_ref = $1
+       ORDER BY retrieved_at ASC, created_at ASC;`,
+      [params.rawScrobbleId]
+    );
+    for (const row of scrobbleRes.rows) {
+      const patch = extractManualPatchFields(row.source_payload);
+      if (Object.keys(patch).length > 0) {
+        const ts =
+          row.retrieved_at instanceof Date
+            ? row.retrieved_at.getTime()
+            : Date.parse(String(row.retrieved_at)) || 0;
+        entries.push({ ts, patch });
+      }
+    }
+
+    if (params.trackId) {
+      const trackRes = await db.query<{
+        attributes: Record<string, unknown> | null;
+        updated_at: string | Date;
+      }>(
+        `SELECT attributes, updated_at
+         FROM entity_metadata
+         WHERE entity_type = 'track'
+           AND entity_id = $1
+           AND active_provider = 'manual'
+           AND metadata_status = 'Available'
+         LIMIT 1;`,
+        [params.trackId]
+      );
+      const trackRow = trackRes.rows[0];
+      if (trackRow) {
+        const patch = extractManualPatchFields(trackRow.attributes);
+        if (Object.keys(patch).length > 0) {
+          const ts =
+            trackRow.updated_at instanceof Date
+              ? trackRow.updated_at.getTime()
+              : Date.parse(String(trackRow.updated_at)) || 0;
+          entries.push({ ts, patch });
+        }
+      }
+    }
+
+    if (entries.length === 0) return null;
+    entries.sort((a, b) => a.ts - b.ts);
+    const merged: ScrobbleMetadataPatch = {};
+    for (const entry of entries) {
+      Object.assign(merged, entry.patch);
+    }
+    return Object.keys(merged).length > 0 ? merged : null;
+  }
+}
+
+function extractManualPatchFields(raw: unknown): ScrobbleMetadataPatch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const record = raw as Record<string, unknown>;
+  const out: ScrobbleMetadataPatch = {};
+  for (const key of ['trackName', 'artistName', 'albumName', 'mainGenre', 'subGenre'] as const) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      out[key] = val.trim();
+    }
+  }
+  return out;
 }
