@@ -22,8 +22,11 @@ export function validateTaskOutput<Output>(
   // A cached value is stored as a JSON string; parse it before validation.
   let parsedInput: unknown = output;
   if (typeof output === 'string') {
+    const trimmed = output.trim();
+    const fenceMatch = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+    const jsonCandidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
     try {
-      parsedInput = JSON.parse(output);
+      parsedInput = JSON.parse(jsonCandidate);
     } catch (err) {
       errors.push(`Output failed schema validation: ${err instanceof Error ? err.message : String(err)}`);
       return { ok: false, errors };

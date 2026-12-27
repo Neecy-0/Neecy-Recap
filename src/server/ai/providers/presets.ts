@@ -11,8 +11,10 @@ export interface ModelPreset {
   readonly taskId: string;
   /** Provider that should serve this task (primary choice). */
   readonly providerId: string;
-  /** Model ID used by the provider. Not embedded in task code. */
+  /** Default model ID used by the primary provider. Overridable via env/composition. */
   readonly modelId: string;
+  /** Optional default model IDs per provider for fallback routing. */
+  readonly providerModels?: Record<string, string>;
   /** Required provider capabilities for this task. */
   readonly requiredCapabilities: {
     structuredOutput: boolean;
@@ -26,40 +28,50 @@ export interface ModelPreset {
   readonly schemaVersion: number;
 }
 
-/** Registered model presets. Numeric limits are open items from the contract;
- * they must be set through model audit and testing, not guessed. */
+/** Default provider model IDs (can be overridden via GEMINI_MODEL_ID / OPENROUTER_MODEL_ID / WORKERS_AI_MODEL_ID). */
+export const DEFAULT_PROVIDER_MODELS = {
+  gemini: 'gemini-helium',
+  openrouter: 'openrouter/free',
+  'workers-ai': '@cf/meta/llama-3.1-8b-instruct',
+} as const;
+
+/** Registered model presets for all four AI tasks. */
 export const MODEL_PRESETS: ModelPreset[] = [
   {
     taskId: 'genreClassify',
     providerId: 'gemini',
-    modelId: '', // Open item: final model ID set after audit
+    modelId: DEFAULT_PROVIDER_MODELS.gemini,
+    providerModels: { ...DEFAULT_PROVIDER_MODELS },
     requiredCapabilities: { structuredOutput: true, streaming: false, supportsBatch: false },
-    promptVersion: 1,
-    schemaVersion: 1,
+    promptVersion: 2,
+    schemaVersion: 2,
   },
   {
     taskId: 'bookletSummary',
     providerId: 'gemini',
-    modelId: '', // Open item
+    modelId: DEFAULT_PROVIDER_MODELS.gemini,
+    providerModels: { ...DEFAULT_PROVIDER_MODELS },
     requiredCapabilities: { structuredOutput: true, streaming: false, supportsBatch: false },
-    promptVersion: 1,
-    schemaVersion: 1,
+    promptVersion: 2,
+    schemaVersion: 2,
   },
   {
     taskId: 'translateBooklet',
     providerId: 'gemini',
-    modelId: '', // Open item
+    modelId: DEFAULT_PROVIDER_MODELS.gemini,
+    providerModels: { ...DEFAULT_PROVIDER_MODELS },
     requiredCapabilities: { structuredOutput: true, streaming: false, supportsBatch: false },
-    promptVersion: 1,
-    schemaVersion: 1,
+    promptVersion: 2,
+    schemaVersion: 2,
   },
   {
     taskId: 'metadataCorrection',
     providerId: 'gemini',
-    modelId: '', // Open item
+    modelId: DEFAULT_PROVIDER_MODELS.gemini,
+    providerModels: { ...DEFAULT_PROVIDER_MODELS },
     requiredCapabilities: { structuredOutput: true, streaming: false, supportsBatch: false },
-    promptVersion: 1,
-    schemaVersion: 1,
+    promptVersion: 2,
+    schemaVersion: 2,
   },
 ];
 

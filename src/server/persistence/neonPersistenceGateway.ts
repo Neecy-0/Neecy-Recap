@@ -197,6 +197,10 @@ export class NeonPersistenceGateway {
     return this.connected;
   }
 
+  public getDatabaseConnection(): DatabaseConnection | null {
+    return this.connected ? this.connection : null;
+  }
+
   public getHealthStatus(): DbHealthStatus {
     return {
       configured: this.connection.isConfigured(),

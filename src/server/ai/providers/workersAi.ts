@@ -27,6 +27,16 @@ export interface WorkersAiProviderConfig {
   modelId: string;
 }
 
+function serializeWorkersPrompt(request: AiCompletionRequest): string {
+  const userContent =
+    typeof request.prompt === 'string' && request.prompt.trim()
+      ? request.prompt
+      : typeof request.input === 'string'
+      ? request.input
+      : JSON.stringify(request.input ?? {});
+  return request.systemPrompt ? `${request.systemPrompt}\n\n${userContent}` : userContent;
+}
+
 export class WorkersAiProvider implements AiProvider {
   public readonly id = 'workers-ai';
   public readonly capabilities: AiProviderCapabilities = {
@@ -36,7 +46,7 @@ export class WorkersAiProvider implements AiProvider {
   };
 
   private readonly binding: WorkersAiBinding | null;
-  private readonly modelId: string;
+  public readonly modelId: string;
 
   constructor(config: WorkersAiProviderConfig) {
     if (!config.binding) {
@@ -60,7 +70,8 @@ export class WorkersAiProvider implements AiProvider {
     let result: unknown;
     try {
       result = await this.binding.run(this.modelId, {
-        prompt: String(request.input ?? ''),
+        prompt: serializeWorkersPrompt(request),
+        ...(request.maxOutputTokens ? { max_tokens: request.maxOutputTokens } : {}),
       });
     } catch (err) {
       throw new AiProviderError(

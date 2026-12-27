@@ -86,9 +86,11 @@ export class FallbackProvider implements AiProvider {
       }
 
       let lastError: Error | null = null;
+      let attemptsUsed = 0;
 
       // Try this provider, with limited retries on transient errors only.
       for (let attempt = 0; attempt <= retryLimit; attempt++) {
+        attemptsUsed = attempt;
         try {
           const result = await provider.complete(request);
           this.lastAttempts.push({
@@ -141,10 +143,10 @@ export class FallbackProvider implements AiProvider {
             break;
           }
 
-          // Transient provider error: retry within this provider.
+          // Transient provider error: retry only when retryable (skip retries on 400/404).
           if (err instanceof AiProviderError) {
-            if (attempt < retryLimit) continue;
-            // Retries exhausted: fall through to fallback.
+            if (err.retryable && attempt < retryLimit) continue;
+            // Retries exhausted or non-retryable: fall through to fallback.
             break;
           }
 
@@ -165,15 +167,16 @@ export class FallbackProvider implements AiProvider {
         modelId: '',
         status: 'error',
         error: lastError?.message ?? 'Provider failed.',
-        retries: retryLimit,
+        retries: attemptsUsed,
       });
     }
 
-    // All providers failed.
-    throw new AiProviderError(
-      'All AI providers failed. Last error: ' + (overallLastError?.message ?? 'unknown'),
-      false
-    );
+    // All providers failed — report each provider's error so root cause isn't hidden.
+    const details = this.lastAttempts
+      .filter((a) => a.status === 'error' && a.error)
+      .map((a) => a.error);
+    const summary = details.length > 0 ? details.join(' | ') : overallLastError?.message ?? 'unknown';
+    throw new AiProviderError('All AI providers failed. ' + summary, false);
   }
 
   private meetsCapabilities(

@@ -16,6 +16,10 @@ export interface AiCompletionRequest {
   promptVersion: number;
   schemaVersion: number;
   input: unknown;
+  systemPrompt?: string;
+  prompt?: string;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
   modelConfig?: Record<string, unknown>;
 }
 

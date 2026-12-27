@@ -962,3 +962,136 @@ export interface ContinuityFlowValidationResult {
   softWarnings: string[];
 }
 
+// ============================================================================
+// AI Module Shared Types (API <-> Client)
+// ============================================================================
+
+export type AiTaskId =
+  | 'genreClassify'
+  | 'bookletSummary'
+  | 'translateBooklet'
+  | 'metadataCorrection';
+
+export type AiJobStatus =
+  | 'pending'
+  | 'processing'
+  | 'retrying'
+  | 'completed'
+  | 'failed'
+  | 'budget_exceeded'
+  | 'cancelled';
+
+export type AiCandidateStatus =
+  | 'proposed'
+  | 'validated'
+  | 'approved'
+  | 'applied'
+  | 'rejected';
+
+export interface AiProviderStatusInfo {
+  id: string;
+  configured: boolean;
+  modelId: string;
+  capabilities: {
+    structuredOutput: boolean;
+    streaming: boolean;
+    supportsBatch: boolean;
+  };
+}
+
+export interface AiModelPresetInfo {
+  taskId: string;
+  providerId: string;
+  modelId: string;
+  promptVersion: number;
+  schemaVersion: number;
+}
+
+export interface AiUsageSummaryInfo {
+  totalRequests: number;
+  totalCacheHits: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalLatencyMs: number;
+  byProvider: Record<string, { requests: number; inputTokens: number; outputTokens: number }>;
+  byTask: Record<string, { requests: number; inputTokens: number; outputTokens: number }>;
+  source: 'neon' | 'memory';
+}
+
+export interface AiStatusResponse {
+  anyProviderConfigured: boolean;
+  providers: AiProviderStatusInfo[];
+  presets: AiModelPresetInfo[];
+  cacheConfigured: boolean;
+  queueConfigured: boolean;
+  persistenceMode: 'neon_relational' | 'local_fallback';
+  usage: AiUsageSummaryInfo;
+}
+
+export interface AiJobSummary {
+  id: string;
+  idempotencyKey: string;
+  taskId: AiTaskId;
+  status: AiJobStatus;
+  providerId: string | null;
+  modelId: string | null;
+  cached: boolean;
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface AiMetadataCandidate {
+  id: string;
+  jobId: string | null;
+  taskId: 'genreClassify' | 'metadataCorrection';
+  entityType: 'normalized_scrobble' | 'track' | 'album' | 'artist';
+  entityId: string;
+  targetScrobbleIds: string[];
+  currentMetadata: Record<string, unknown>;
+  proposedChanges: ScrobbleMetadataPatch;
+  confidence: number;
+  reasoning: string;
+  evidence: string[];
+  status: AiCandidateStatus;
+  reviewedAt: string | null;
+  appliedAt: string | null;
+  createdAt: string;
+}
+
+export interface AiRunTaskResponse<Output = unknown> {
+  taskId: AiTaskId;
+  output: Output;
+  providerId: string;
+  modelId: string;
+  cached: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+  candidate?: AiMetadataCandidate | null;
+}
+
+export interface BookletAiSummary {
+  headline: string;
+  summary: string;
+  observations: string[];
+  highlights: string[];
+  providerId: string;
+  modelId: string;
+  cached: boolean;
+}
+
+export interface BookletAiTranslation {
+  sourceLanguage: string;
+  targetLanguage: string;
+  headline: string;
+  summary: string;
+  observations: string[];
+  highlights: string[];
+  providerId: string;
+  modelId: string;
+  cached: boolean;
+}

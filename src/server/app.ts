@@ -48,6 +48,7 @@ import {
 } from './domain/artworkCache.ts';
 import { isCloudflareWorkersRuntime } from './db/runtime.ts';
 import { runInBackground } from './platform/background.ts';
+import { registerAiRoutes } from './ai/routes.ts';
 
 /**
  * Workers run sync/enrichment inside the request's own subrequest budget (Free plan: 50 per
@@ -898,6 +899,9 @@ export function createApp(): express.Express {
       clearTimeout(timer);
     }
   });
+
+  // AI module routes (provider status, bounded tasks, async queue jobs, usage, manual-approval candidates)
+  registerAiRoutes(app, store, parseMetadataPatch);
 
   // API 404 JSON catch-all
   app.all('/api/*', (_req, res) => {

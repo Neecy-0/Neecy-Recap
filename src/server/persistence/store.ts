@@ -158,6 +158,10 @@ export class PersistenceStore {
     return this.neonGateway.isConfigured();
   }
 
+  public getDatabaseConnection() {
+    return this.neonGateway.getDatabaseConnection();
+  }
+
   private async bootstrapRelationalNeon(): Promise<void> {
     const ok = await this.neonGateway.initializeAndVerify();
     if (!ok) {

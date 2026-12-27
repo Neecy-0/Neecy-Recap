@@ -12,10 +12,13 @@ import {
   Disc3,
   Pencil,
   RefreshCw,
+  Sparkles,
   Trash2,
   X,
+  Check,
 } from 'lucide-react';
 import type {
+  AiMetadataCandidate,
   DimensionKey,
   NormalizedScrobble,
   PaginatedScrobblesResult,
@@ -374,6 +377,8 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
     EMPTY_EDIT_FIELDS
   );
   const [announcement, setAnnouncement] = useState('');
+  const [aiBusy, setAiBusy] = useState<'idle' | 'genreClassify' | 'metadataCorrection' | 'approve' | 'reject'>('idle');
+  const [aiCandidate, setAiCandidate] = useState<AiMetadataCandidate | null>(null);
 
   const timeZone = getBrowserTimeZone();
   const formId = `${titleId}-edit-form`;
@@ -382,7 +387,118 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
   useEffect(() => {
     setSelected(new Map());
     setSubDialog(null);
+    setAiCandidate(null);
   }, [dimension, groupKey]);
+
+  const handleSuggestAi = async (taskId: 'genreClassify' | 'metadataCorrection') => {
+    if (selected.size === 0 || aiBusy !== 'idle') return;
+    const rows = Array.from(selected.values());
+    const sample = rows[0];
+    const ids = rows.map((r) => r.id);
+    setAiBusy(taskId);
+    setAiCandidate(null);
+    try {
+      const input =
+        taskId === 'genreClassify'
+          ? {
+              artistName: sample.artistName,
+              trackName: sample.trackName,
+              albumName: sample.albumName ?? undefined,
+              existingMainGenre: sample.mainGenre ?? undefined,
+              existingSubGenre: sample.subGenre ?? undefined,
+            }
+          : {
+              entityType: 'normalized_scrobble',
+              entityId: sample.id,
+              currentMetadata: {
+                trackName: sample.trackName,
+                artistName: sample.artistName,
+                albumName: sample.albumName,
+                mainGenre: sample.mainGenre,
+                subGenre: sample.subGenre,
+                releaseYear: sample.releaseYear,
+              },
+            };
+
+      const res = await api.runAiTask(taskId, {
+        input,
+        targetScrobbleIds: ids,
+        entityType: 'normalized_scrobble',
+        entityId: sample.id,
+        currentMetadata: {
+          trackName: sample.trackName,
+          artistName: sample.artistName,
+          albumName: sample.albumName,
+          mainGenre: sample.mainGenre,
+          subGenre: sample.subGenre,
+          releaseYear: sample.releaseYear,
+        },
+      });
+
+      if (res.candidate) {
+        setAiCandidate(res.candidate);
+      } else {
+        onNotify('AI returned no metadata changes to review.');
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Could not request AI metadata suggestion.',
+        'error'
+      );
+    } finally {
+      setAiBusy('idle');
+    }
+  };
+
+  const handleApproveAiCandidate = async () => {
+    if (!aiCandidate || aiBusy !== 'idle') return;
+    setAiBusy('approve');
+    try {
+      let updatedCount = 0;
+      if (aiCandidate.status === 'validated' || aiCandidate.status === 'proposed') {
+        try {
+          const res = await api.approveAiCandidate(aiCandidate.id);
+          updatedCount = res.updated;
+        } catch (approveErr) {
+          const status = (approveErr as { status?: number })?.status;
+          // Fall back only when Neon candidate persistence is unavailable (503) or candidate wasn't persisted (404).
+          if (status === 503 || status === 404) {
+            const res = await api.updateScrobblesMetadata(
+              aiCandidate.targetScrobbleIds,
+              aiCandidate.proposedChanges
+            );
+            updatedCount = res.updated;
+          } else {
+            throw approveErr;
+          }
+        }
+      }
+      onNotify(`Applied approved AI suggestion to ${updatedCount.toLocaleString()} plays.`);
+      setAiCandidate(null);
+      setSelected(new Map());
+      setReloadToken((n) => n + 1);
+      onDataChanged();
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Could not apply AI suggestion.',
+        'error'
+      );
+    } finally {
+      setAiBusy('idle');
+    }
+  };
+
+  const handleRejectAiCandidate = async () => {
+    if (!aiCandidate || aiBusy !== 'idle') return;
+    setAiBusy('reject');
+    try {
+      await api.rejectAiCandidate(aiCandidate.id).catch(() => {});
+      setAiCandidate(null);
+      onNotify('Dismissed AI suggestion. No plays were changed.');
+    } finally {
+      setAiBusy('idle');
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -814,11 +930,88 @@ export const ExplorerDetailDialog: React.FC<ExplorerDetailDialogProps> = ({
               <Button variant="secondary" size="sm" iconLeft={<ClipboardPaste />} onClick={() => { void handlePaste(); }}>
                 Paste metadata
               </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={aiBusy === 'genreClassify'}
+                disabled={aiBusy !== 'idle'}
+                iconLeft={aiBusy !== 'genreClassify' ? <Sparkles /> : undefined}
+                onClick={() => { void handleSuggestAi('genreClassify'); }}
+              >
+                Suggest genre
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={aiBusy === 'metadataCorrection'}
+                disabled={aiBusy !== 'idle'}
+                iconLeft={aiBusy !== 'metadataCorrection' ? <Sparkles /> : undefined}
+                onClick={() => { void handleSuggestAi('metadataCorrection'); }}
+              >
+                Suggest fix
+              </Button>
               <Button variant="secondary" size="sm" iconLeft={<Pencil />} onClick={openEdit}>
                 Add or edit metadata
               </Button>
               <Button variant="danger" size="sm" iconLeft={<Trash2 />} onClick={openDelete}>
                 Delete
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {aiCandidate && (
+          <div
+            role="region"
+            aria-label="AI metadata suggestion"
+            className="shrink-0 px-4 md:px-6 py-3 border-b border-border bg-paper flex flex-wrap items-start justify-between gap-3"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-ink-muted">
+                  AI suggestion ({aiCandidate.taskId})
+                </span>
+                <StatusBadge
+                  tone={aiCandidate.confidence >= 0.75 ? 'success' : 'neutral'}
+                  label={`${Math.round(aiCandidate.confidence * 100)}% confidence`}
+                />
+                <span className="font-mono text-[11px] text-ink-muted">
+                  Requires approval · {aiCandidate.targetScrobbleIds.length} plays
+                </span>
+              </div>
+              <div className="font-mono text-[12px] text-ink break-words">
+                {Object.entries(aiCandidate.proposedChanges)
+                  .map(([k, v]) => `${k}: ${String(v)}`)
+                  .join(' · ')}
+              </div>
+              {aiCandidate.reasoning && (
+                <p className="text-[12px] text-ink-muted">{aiCandidate.reasoning}</p>
+              )}
+              {aiCandidate.evidence.length > 0 && (
+                <p className="text-[11px] font-mono text-ink-muted">
+                  Evidence: {aiCandidate.evidence.join('; ')}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={aiBusy === 'approve'}
+                disabled={aiBusy !== 'idle'}
+                iconLeft={aiBusy !== 'approve' ? <Check /> : undefined}
+                onClick={() => { void handleApproveAiCandidate(); }}
+              >
+                Approve &amp; apply
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={aiBusy !== 'idle'}
+                iconLeft={<X />}
+                onClick={() => { void handleRejectAiCandidate(); }}
+              >
+                Reject
               </Button>
             </div>
           </div>

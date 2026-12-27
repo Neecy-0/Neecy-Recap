@@ -1,5 +1,8 @@
 import type { BookletReportType } from '../../../shared/types.ts';
 
+export const BOOKLET_CANVAS_WIDTH = 1080;
+export const BOOKLET_CANVAS_HEIGHT = 1920;
+
 export interface EditionPalette {
   name: string;
   accentLight: string;

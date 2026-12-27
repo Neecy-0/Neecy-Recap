@@ -21,6 +21,7 @@ import { Field, inputClass, textareaClass } from '../components/ui/Field.tsx';
 import { Segmented } from '../components/ui/Segmented.tsx';
 import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 import { PageMasthead } from '../components/editorial.tsx';
+import { AiSettingsSection } from '../components/settings/AiSettingsSection.tsx';
 
 interface SettingsViewProps {
   theme: 'light' | 'dark' | 'system';
@@ -73,7 +74,8 @@ const CHAPTERS = [
   { id: 'chapter-sample', index: '02', label: 'Sample archive' },
   { id: 'chapter-import', index: '03', label: 'Import scrobbles' },
   { id: 'chapter-metadata', index: '04', label: 'Metadata & retention' },
-  { id: 'chapter-jobs', index: '05', label: 'Recent jobs' },
+  { id: 'chapter-ai', index: '05', label: 'AI features' },
+  { id: 'chapter-jobs', index: '06', label: 'Recent jobs' },
 ];
 
 const ChapterMark: React.FC<{ index: string; title: string }> = ({ index, title }) => (
@@ -621,10 +623,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
 
+        {/* AI Module */}
+        <section id="chapter-ai" className="scroll-mt-4 pt-4">
+          <ChapterMark index="05" title="AI features" />
+          <AiSettingsSection onDataChanged={onDataChanged} onNotify={onNotify} />
+        </section>
+
         {/* Jobs */}
         {jobs.length > 0 && (
           <section id="chapter-jobs" className="scroll-mt-4 pt-4">
-            <ChapterMark index="05" title="Recent jobs" />
+            <ChapterMark index="06" title="Recent jobs" />
             <div className="mt-4 bg-surface border border-border divide-y divide-border">
               {jobs.slice(0, 8).map((j) => {
                 const failed = j.status === 'failed';

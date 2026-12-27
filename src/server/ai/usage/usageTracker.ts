@@ -1,23 +1,28 @@
 /**
  * AI usage tracking.
  *
- * Records token counts, latency, provider, and task for each completed AI
- * request. No monetary budget is used; this is infrastructure usage accounting
- * only. Safe to call from multiple concurrent requests.
+ * Records token counts, latency, provider, cache hit, retry count, and task for
+ * each AI request. No monetary budget is used; this is infrastructure usage
+ * accounting only. Safe to call from multiple concurrent requests.
  */
 
 export interface AiUsageRecord {
+  requestId?: string;
   taskId: string;
   providerId: string;
   modelId: string;
   inputTokens: number;
   outputTokens: number;
   latencyMs: number;
+  cacheHit: boolean;
+  retryCount: number;
+  status: 'completed' | 'cached' | 'failed';
   timestamp: string;
 }
 
 export interface UsageSummary {
   totalRequests: number;
+  totalCacheHits: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalLatencyMs: number;
@@ -26,28 +31,47 @@ export interface UsageSummary {
   records: AiUsageRecord[];
 }
 
+export type UsageSink = (record: AiUsageRecord) => void | Promise<void>;
+
 export class UsageTracker {
   private readonly records: AiUsageRecord[] = [];
+  private sink?: UsageSink;
+
+  constructor(options: { sink?: UsageSink } = {}) {
+    this.sink = options.sink;
+  }
+
+  public setSink(sink: UsageSink | undefined): void {
+    this.sink = sink;
+  }
 
   /**
-   * Records one completed AI request.
+   * Records one AI request attempt.
    * Kept to a bounded ring buffer so long-running processes do not grow unboundedly.
    */
   record(input: {
+    requestId?: string;
     taskId: string;
     providerId: string;
     modelId: string;
     inputTokens: number;
     outputTokens: number;
     latencyMs: number;
+    cacheHit?: boolean;
+    retryCount?: number;
+    status?: 'completed' | 'cached' | 'failed';
   }): void {
     const record: AiUsageRecord = {
+      requestId: input.requestId,
       taskId: input.taskId,
       providerId: input.providerId,
       modelId: input.modelId,
       inputTokens: Math.max(0, input.inputTokens),
       outputTokens: Math.max(0, input.outputTokens),
       latencyMs: Math.max(0, input.latencyMs),
+      cacheHit: input.cacheHit ?? input.providerId === 'cache',
+      retryCount: Math.max(0, input.retryCount ?? 0),
+      status: input.status ?? (input.providerId === 'cache' ? 'cached' : 'completed'),
       timestamp: new Date().toISOString(),
     };
     const maxRecords = 10_000;
@@ -55,6 +79,16 @@ export class UsageTracker {
       this.records.shift();
     }
     this.records.push(record);
+    if (this.sink) {
+      try {
+        const res = this.sink(record);
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Usage persistence must never fail the caller's request.
+      }
+    }
   }
 
   /** Returns a snapshot of all recorded usage. */
@@ -65,11 +99,13 @@ export class UsageTracker {
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let totalLatencyMs = 0;
+    let totalCacheHits = 0;
 
     for (const r of this.records) {
       totalInputTokens += r.inputTokens;
       totalOutputTokens += r.outputTokens;
       totalLatencyMs += r.latencyMs;
+      if (r.cacheHit) totalCacheHits++;
 
       const p = byProvider[r.providerId] ?? { requests: 0, inputTokens: 0, outputTokens: 0 };
       p.requests++;
@@ -86,6 +122,7 @@ export class UsageTracker {
 
     return {
       totalRequests: this.records.length,
+      totalCacheHits,
       totalInputTokens,
       totalOutputTokens,
       totalLatencyMs,

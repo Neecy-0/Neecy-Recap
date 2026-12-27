@@ -12,7 +12,11 @@ import {
   HabitRhythmHeatmap,
   ListeningJourneyAreaChart,
 } from './BookletCharts.tsx';
-import { getEditionPalette } from './editorialTheme.ts';
+import {
+  BOOKLET_CANVAS_HEIGHT,
+  BOOKLET_CANVAS_WIDTH,
+  getEditionPalette,
+} from './editorialTheme.ts';
 
 interface BookletPageRendererProps {
   doc: BookletDocument;
@@ -26,7 +30,16 @@ const EditorialArtworkPlate: React.FC<{
   sublabel?: string;
   className?: string;
   accentHex?: string;
-}> = ({ url, fallbacks = [], label, sublabel, className = 'w-full aspect-square', accentHex = '#2348D9' }) => {
+  compact?: boolean;
+}> = ({
+  url,
+  fallbacks = [],
+  label,
+  sublabel,
+  className = 'w-full aspect-square',
+  accentHex = '#2348D9',
+  compact = false,
+}) => {
   const candidates = [url, ...fallbacks].filter((u): u is string => Boolean(u));
   const key = candidates.join('|');
   const [idx, setIdx] = useState(0);
@@ -46,29 +59,39 @@ const EditorialArtworkPlate: React.FC<{
       .join('');
     return (
       <div
-        className={`${className} bg-surface-muted border border-border flex flex-col justify-between p-3 select-none`}
+        className={`${className} bg-surface-muted border border-border flex flex-col justify-between select-none ${
+          compact ? 'p-[8px]' : 'p-[28px]'
+        }`}
         aria-hidden="true"
       >
-        <div className="flex items-center justify-between text-[11px] font-sans uppercase tracking-[0.12em] text-ink-muted">
-          <span>Catalog Plate</span>
-          <span
-            className="w-2 h-2 rounded-full inline-block"
-            style={{ backgroundColor: accentHex }}
-          />
-        </div>
-        <div className="font-serif italic text-3xl sm:text-4xl text-ink leading-none">
+        {!compact && (
+          <div className="flex items-center justify-between text-[18px] font-sans uppercase tracking-[0.12em] text-ink-muted">
+            <span>Catalog Plate</span>
+            <span
+              className="w-[10px] h-[10px] rounded-full inline-block"
+              style={{ backgroundColor: accentHex }}
+            />
+          </div>
+        )}
+        <div
+          className={`font-serif italic text-ink leading-none ${
+            compact ? 'text-[22px] text-center my-auto' : 'text-[88px]'
+          }`}
+        >
           {initials || '♪'}
         </div>
-        <div className="space-y-0.5 min-w-0">
-          <div className="font-sans font-semibold text-[11px] text-ink truncate">
-            {label}
-          </div>
-          {sublabel && (
-            <div className="font-serif italic text-[11px] text-ink-muted truncate">
-              {sublabel}
+        {!compact && (
+          <div className="space-y-[6px] min-w-0">
+            <div className="font-sans font-semibold text-[21px] text-ink truncate">
+              {label}
             </div>
-          )}
-        </div>
+            {sublabel && (
+              <div className="font-serif italic text-[19px] text-ink-muted truncate">
+                {sublabel}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -78,6 +101,7 @@ const EditorialArtworkPlate: React.FC<{
       src={active}
       alt={label}
       loading="eager"
+      referrerPolicy="no-referrer"
       onError={() => setIdx((i) => i + 1)}
       className={`${className} object-cover border border-border bg-surface-muted`}
     />
@@ -110,17 +134,18 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
   return (
     <article
       aria-label={`Booklet Page ${page.folio}: ${page.headline}`}
-      className="w-full aspect-[9/16] bg-paper border border-border shadow-[0_6px_28px_rgba(23,22,20,0.06)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)] flex flex-col justify-between overflow-y-auto px-5 py-5 sm:px-7 sm:py-6 text-ink"
+      style={{ width: BOOKLET_CANVAS_WIDTH, height: BOOKLET_CANVAS_HEIGHT }}
+      className="bg-paper border border-border shadow-[0_12px_48px_rgba(23,22,20,0.08)] dark:shadow-[0_12px_48px_rgba(0,0,0,0.5)] flex flex-col justify-between overflow-hidden px-[68px] py-[60px] text-ink box-border"
     >
-      <div>
-        {/* Editorial Running Masthead + Shared Continuity Thread */}
-        <header className="space-y-2 pb-3 border-b border-border">
-          <div className="flex items-baseline justify-between gap-2 text-[11px] font-sans text-ink-muted">
-            <span className="font-medium tracking-[0.04em] truncate">
+      {/* Top Masthead & Chapter Title (fixed intrinsic editorial rhythm) */}
+      <div className="shrink-0">
+        <header className="space-y-[16px] pb-[20px] border-b border-border">
+          <div className="flex items-baseline justify-between gap-[20px] text-[20px] font-sans text-ink-muted">
+            <span className="font-medium tracking-[0.03em] truncate">
               Neecap Edition · {period.periodLabel}
             </span>
             <span
-              className="font-mono text-[11px] tracking-[0.08em] uppercase shrink-0"
+              className="font-mono text-[19px] tracking-[0.08em] uppercase shrink-0"
               style={{ color: palette.accentLight }}
             >
               <span className="dark:hidden">{period.status}</span>
@@ -137,56 +162,57 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
           />
         </header>
 
-        {/* Page Section Kicker & Large Editorial Serif Headline */}
-        <div className="mt-4">
-          <div className="flex items-center gap-2 text-[11px] font-sans tracking-[0.14em] uppercase text-ink-muted">
+        <div className="mt-[34px]">
+          <div className="flex items-center gap-[14px] text-[19px] font-sans tracking-[0.14em] uppercase text-ink-muted">
             <span
-              className="font-semibold dark:hidden"
+              className="font-semibold shrink-0 dark:hidden"
               style={{ color: palette.accentLight }}
             >
               Chapter 0{page.pageNumber}
             </span>
             <span
-              className="font-semibold hidden dark:inline"
+              className="font-semibold shrink-0 hidden dark:inline"
               style={{ color: palette.accentDark }}
             >
               Chapter 0{page.pageNumber}
             </span>
-            <span>·</span>
+            <span aria-hidden="true">·</span>
             <span className="truncate">{page.sectionKicker}</span>
           </div>
 
-          <h3 className="mt-1.5 font-serif font-medium text-[26px] sm:text-[33px] leading-[1.03] tracking-[-0.025em] text-ink">
+          <h3 className="mt-[14px] font-serif font-medium text-[64px] leading-[1.03] tracking-[-0.025em] text-ink line-clamp-2 [text-wrap:balance]">
             {page.headline}
           </h3>
-          <p className="mt-1.5 font-sans text-xs sm:text-[13px] text-ink-muted leading-snug">
+          <p className="mt-[14px] font-sans text-[24px] text-ink-muted leading-[1.35] line-clamp-2">
             {page.deck}
           </p>
         </div>
+      </div>
 
-        {/* Empty State */}
+      {/* Main Content Canvas (sized for exact 1080x1920 fit without vertical overflow) */}
+      <div className="min-h-0 flex-1 flex flex-col justify-start mt-[34px] overflow-hidden">
         {isEmpty ? (
-          <div className="mt-6 space-y-5">
-            <p className="font-sans text-[13px] leading-[1.7] text-ink max-w-prose">
+          <div className="mt-[36px] space-y-[44px]">
+            <p className="font-sans text-[26px] leading-[1.68] text-ink max-w-[900px]">
               {page.leadNarrative}
             </p>
-            <div className="py-5 border-t border-b border-border space-y-2">
-              <div className="font-serif italic text-base text-ink-muted">
+            <div className="py-[48px] border-t border-b border-border space-y-[18px]">
+              <div className="font-serif italic text-[36px] text-ink-muted">
                 Quiet Period — {period.periodSubtitle}
               </div>
-              <p className="font-sans text-xs text-ink-muted leading-relaxed">
+              <p className="font-sans text-[23px] text-ink-muted leading-[1.6]">
                 Zero scrobbles matched this reporting interval in Asia/Makassar (WITA). No metrics or visual placeholders have been fabricated.
               </p>
             </div>
           </div>
         ) : (
-          <div className="mt-4">
+          <>
             {/* ==================== PAGE 01: EDITORIAL COVER ==================== */}
             {page.pageNumber === 1 && (
-              <div className="space-y-5">
+              <div className="flex flex-col justify-between h-full gap-[28px]">
                 {/* Asymmetric 12-Col Hero Cover Composition */}
-                <div className="grid grid-cols-12 gap-4 sm:gap-5 items-end pt-1">
-                  <div className="col-span-7 space-y-1.5">
+                <div className="grid grid-cols-12 gap-[36px] items-end">
+                  <div className="col-span-7 space-y-[14px] min-w-0">
                     {coverArtwork ? (
                       <>
                         <EditorialArtworkPlate
@@ -196,7 +222,7 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                           sublabel={coverArtwork.sublabel}
                           accentHex={palette.accentLight}
                         />
-                        <div className="font-serif italic text-[11px] text-ink-muted truncate">
+                        <div className="font-serif italic text-[20px] text-ink-muted truncate">
                           Fig. 1 — {coverArtwork.caption}
                         </div>
                       </>
@@ -210,30 +236,30 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                   </div>
 
                   {/* Dominant Key Statistic */}
-                  <div className="col-span-5 flex flex-col justify-end pb-4 space-y-3 border-l border-border pl-4">
+                  <div className="col-span-5 flex flex-col justify-end pb-[24px] space-y-[28px] border-l border-border pl-[32px] min-w-0">
                     <div>
-                      <div className="font-sans text-[11px] uppercase tracking-[0.1em] text-ink-muted">
+                      <div className="font-sans text-[19px] uppercase tracking-[0.12em] text-ink-muted">
                         Total Plays
                       </div>
-                      <div className="mt-0.5 font-serif font-medium text-4xl sm:text-[46px] leading-none tracking-[-0.03em] tabular-nums text-ink">
+                      <div className="mt-[8px] font-serif font-medium text-[92px] leading-none tracking-[-0.03em] tabular-nums text-ink">
                         {data.totals.scrobbles.toLocaleString()}
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-border space-y-1 font-sans text-[11px] text-ink-muted">
-                      <div className="flex justify-between">
+                    <div className="pt-[22px] border-t border-border space-y-[14px] font-sans text-[22px] text-ink-muted">
+                      <div className="flex justify-between gap-[12px]">
                         <span>Artists</span>
                         <span className="font-semibold text-ink tabular-nums">
                           {data.totals.uniqueArtists.toLocaleString()}
                         </span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex justify-between gap-[12px]">
                         <span>Tracks</span>
                         <span className="font-semibold text-ink tabular-nums">
                           {data.totals.uniqueTracks.toLocaleString()}
                         </span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex justify-between gap-[12px]">
                         <span>Albums</span>
                         <span className="font-semibold text-ink tabular-nums">
                           {data.totals.uniqueAlbums.toLocaleString()}
@@ -244,40 +270,40 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                 </div>
 
                 {/* Editorial Cover Introduction with Drop Cap */}
-                <p className="font-sans text-[12.5px] sm:text-[13px] leading-[1.68] text-ink max-w-prose first-letter:text-[38px] first-letter:font-serif first-letter:font-medium first-letter:float-left first-letter:mr-2.5 first-letter:leading-[0.88] first-letter:mt-1">
+                <p className="font-sans text-[26px] leading-[1.6] text-ink line-clamp-6 first-letter:text-[78px] first-letter:font-serif first-letter:font-medium first-letter:float-left first-letter:mr-[18px] first-letter:leading-[0.86] first-letter:mt-[4px]">
                   {page.leadNarrative}
                 </p>
 
                 {/* Quiet Horizon Cadence Strip */}
-                <div className="pt-3 border-t border-border">
+                <div className="pt-[26px] border-t border-border">
                   <CoverPulseHorizon data={data} palette={palette} />
                 </div>
 
-                {/* Editorial Spotlights (Unboxed Typographic Columns) */}
-                <div className="grid grid-cols-12 gap-4 pt-3 border-t border-border">
+                {/* Editorial Spotlights */}
+                <div className="grid grid-cols-12 gap-[36px] pt-[26px] border-t border-border">
                   {data.topArtists[0] && (
                     <div className="col-span-6 min-w-0">
-                      <div className="font-sans text-[11px] uppercase tracking-[0.09em] text-ink-muted">
+                      <div className="font-sans text-[19px] uppercase tracking-[0.1em] text-ink-muted">
                         Most-Played Artist
                       </div>
-                      <div className="mt-0.5 font-serif font-medium text-sm sm:text-base truncate">
+                      <div className="mt-[8px] font-serif font-medium text-[34px] leading-tight truncate text-ink">
                         {data.topArtists[0].name}
                       </div>
-                      <div className="font-sans text-[11px] text-ink-muted tabular-nums">
+                      <div className="mt-[4px] font-sans text-[21px] text-ink-muted tabular-nums">
                         {data.topArtists[0].count} plays ({data.topArtists[0].share}%)
                       </div>
                     </div>
                   )}
 
                   {data.topTracks[0] && (
-                    <div className="col-span-6 min-w-0 border-l border-border pl-4">
-                      <div className="font-sans text-[11px] uppercase tracking-[0.09em] text-ink-muted">
+                    <div className="col-span-6 min-w-0 border-l border-border pl-[32px]">
+                      <div className="font-sans text-[19px] uppercase tracking-[0.1em] text-ink-muted">
                         Signature Track
                       </div>
-                      <div className="mt-0.5 font-serif font-medium text-sm sm:text-base truncate">
+                      <div className="mt-[8px] font-serif font-medium text-[34px] leading-tight truncate text-ink">
                         {data.topTracks[0].name}
                       </div>
-                      <div className="font-sans text-[11px] text-ink-muted truncate tabular-nums">
+                      <div className="mt-[4px] font-sans text-[21px] text-ink-muted truncate tabular-nums">
                         {data.topTracks[0].artistName} · {data.topTracks[0].count}×
                       </div>
                     </div>
@@ -288,13 +314,13 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
 
             {/* ==================== PAGE 02: THE LISTENING JOURNEY ==================== */}
             {page.pageNumber === 2 && (
-              <div className="space-y-4">
-                <p className="font-sans text-[12.5px] sm:text-[13px] leading-[1.65] text-ink max-w-prose">
+              <div className="flex flex-col justify-between h-full gap-[24px]">
+                <p className="font-sans text-[25px] leading-[1.58] text-ink line-clamp-4">
                   {page.leadNarrative}
                 </p>
 
                 {/* Primary Hero Visualization */}
-                <div className="pt-1">
+                <div>
                   <ListeningJourneyAreaChart
                     points={data.progressionTimeline}
                     axisLabel={data.progressionAxisLabel}
@@ -304,26 +330,26 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                   />
                 </div>
 
-                {/* Two Supporting Statistics with Generous Whitespace */}
-                <div className="grid grid-cols-12 gap-4 py-3 border-t border-b border-border">
-                  <div className="col-span-6">
-                    <div className="font-sans text-[11px] uppercase tracking-[0.08em] text-ink-muted">
+                {/* Two Supporting Statistics */}
+                <div className="grid grid-cols-12 gap-[32px] py-[26px] border-t border-b border-border">
+                  <div className="col-span-6 min-w-0">
+                    <div className="font-sans text-[19px] uppercase tracking-[0.09em] text-ink-muted">
                       Average Active Pace
                     </div>
-                    <div className="mt-0.5 font-serif text-2xl font-medium tabular-nums">
+                    <div className="mt-[6px] font-serif text-[52px] leading-none font-medium tabular-nums text-ink">
                       {data.totals.avgPerActiveDay}
-                      <span className="font-sans text-xs font-normal text-ink-muted ml-1.5">
+                      <span className="font-sans text-[21px] font-normal text-ink-muted ml-[10px]">
                         plays / day
                       </span>
                     </div>
                   </div>
-                  <div className="col-span-6 border-l border-border pl-4">
-                    <div className="font-sans text-[11px] uppercase tracking-[0.08em] text-ink-muted">
+                  <div className="col-span-6 border-l border-border pl-[32px] min-w-0">
+                    <div className="font-sans text-[19px] uppercase tracking-[0.09em] text-ink-muted">
                       Longest Streak
                     </div>
-                    <div className="mt-0.5 font-serif text-2xl font-medium tabular-nums">
+                    <div className="mt-[6px] font-serif text-[52px] leading-none font-medium tabular-nums text-ink">
                       {data.totals.longestStreakDays}
-                      <span className="font-sans text-xs font-normal text-ink-muted ml-1.5">
+                      <span className="font-sans text-[21px] font-normal text-ink-muted ml-[10px]">
                         consecutive days
                       </span>
                     </div>
@@ -332,13 +358,13 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
 
                 {/* Contextual Editorial Annotations */}
                 {page.annotations.length > 0 && (
-                  <div className="space-y-2">
+                  <div className="space-y-[14px]">
                     {page.annotations.slice(0, 3).map((ann) => (
-                      <div key={ann.id} className="grid grid-cols-12 gap-2 text-[11.5px] leading-snug">
-                        <div className="col-span-4 font-sans font-semibold text-ink">
+                      <div key={ann.id} className="grid grid-cols-12 gap-[16px] text-[21px] leading-[1.35]">
+                        <div className="col-span-4 font-sans font-semibold text-ink truncate">
                           {ann.label}
                         </div>
-                        <div className="col-span-8 font-sans text-ink-muted">
+                        <div className="col-span-8 font-sans text-ink-muted line-clamp-2">
                           {ann.detail}
                         </div>
                       </div>
@@ -347,7 +373,7 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                 )}
 
                 {/* Genre Flow Ribbon */}
-                <div className="pt-2 border-t border-border">
+                <div className="pt-[20px] border-t border-border">
                   <EditorialGenreStream slices={data.genreProgression} palette={palette} />
                 </div>
               </div>
@@ -355,33 +381,33 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
 
             {/* ==================== PAGE 03: THE ARTISTS AND ALBUMS ==================== */}
             {page.pageNumber === 3 && (
-              <div className="space-y-4">
-                <p className="font-sans text-[12.5px] sm:text-[13px] leading-[1.65] text-ink max-w-prose">
+              <div className="flex flex-col justify-between h-full gap-[22px]">
+                <p className="font-sans text-[24px] leading-[1.55] text-ink line-clamp-3">
                   {page.leadNarrative}
                 </p>
 
-                {/* Open Editorial Artist Ranking (No dense table or card borders) */}
-                <div className="space-y-2.5 pt-1">
-                  <div className="flex items-baseline justify-between text-[11px] font-sans text-ink-muted">
+                {/* Open Editorial Artist Ranking */}
+                <div className="space-y-[18px]">
+                  <div className="flex items-baseline justify-between text-[20px] font-sans text-ink-muted">
                     <span className="font-medium">Leading Artists</span>
-                    <span>Plays & Share</span>
+                    <span>Plays &amp; Share</span>
                   </div>
                   {data.topArtists.slice(0, 5).map((a, idx) => {
                     const maxCount = Math.max(1, data.topArtists[0]?.count ?? 1);
                     const pct = Math.max(4, (a.count / maxCount) * 100);
                     return (
-                      <div key={a.name} className="space-y-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <div className="flex items-baseline gap-2 min-w-0">
-                            <span className="font-serif italic text-sm text-ink-muted w-5 tabular-nums">
+                      <div key={a.name} className="space-y-[8px]">
+                        <div className="flex items-baseline justify-between gap-[16px]">
+                          <div className="flex items-baseline gap-[14px] min-w-0">
+                            <span className="font-serif italic text-[24px] text-ink-muted w-[36px] shrink-0 tabular-nums">
                               0{a.rank}
                             </span>
-                            <span className="font-sans font-semibold text-xs sm:text-[13px] truncate">
+                            <span className="font-sans font-semibold text-[25px] truncate text-ink">
                               {a.name}
                             </span>
                             {a.isNewDiscovery && (
                               <span
-                                className="font-serif italic text-[11px] shrink-0 dark:hidden"
+                                className="font-serif italic text-[20px] shrink-0 dark:hidden"
                                 style={{ color: palette.secondaryLight }}
                               >
                                 New
@@ -389,18 +415,18 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                             )}
                             {a.isNewDiscovery && (
                               <span
-                                className="font-serif italic text-[11px] shrink-0 hidden dark:inline"
+                                className="font-serif italic text-[20px] shrink-0 hidden dark:inline"
                                 style={{ color: palette.secondaryDark }}
                               >
                                 New
                               </span>
                             )}
                           </div>
-                          <span className="font-sans text-[11px] tabular-nums shrink-0 text-ink-muted">
-                            {a.count} <span className="opacity-70">({a.share}%)</span>
+                          <span className="font-sans text-[21px] tabular-nums shrink-0 text-ink-muted">
+                            {a.count} <span className="opacity-75">({a.share}%)</span>
                           </span>
                         </div>
-                        <div className="w-full h-[3px] bg-surface-sunken">
+                        <div className="w-full h-[6px] bg-surface-sunken">
                           <div
                             className="h-full dark:hidden"
                             style={{
@@ -422,7 +448,7 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                 </div>
 
                 {/* Rank Trajectory Bump Chart */}
-                <div className="pt-2 border-t border-border">
+                <div className="pt-[20px] border-t border-border">
                   <ArtistBumpTrajectory
                     artists={data.topArtists}
                     slices={data.subPeriodSlices}
@@ -431,31 +457,32 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                 </div>
 
                 {/* Asymmetric Album Artwork Feature & Tracklist */}
-                <div className="grid grid-cols-12 gap-4 pt-2 border-t border-border">
-                  <div className="col-span-6 space-y-2">
-                    <div className="font-sans text-[11px] uppercase tracking-[0.08em] text-ink-muted">
+                <div className="grid grid-cols-12 gap-[32px] pt-[22px] border-t border-border">
+                  <div className="col-span-6 space-y-[16px] min-w-0">
+                    <div className="font-sans text-[19px] uppercase tracking-[0.09em] text-ink-muted">
                       Featured Albums
                     </div>
                     {data.topAlbums.length === 0 ? (
-                      <div className="font-serif italic text-xs text-ink-muted">
+                      <div className="font-serif italic text-[21px] text-ink-muted">
                         No album releases tagged in this window.
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-[16px]">
                         {data.topAlbums.slice(0, 3).map((al) => (
-                          <div key={`${al.name}-${al.artistName}`} className="flex items-center gap-2.5">
+                          <div key={`${al.name}-${al.artistName}`} className="flex items-center gap-[18px]">
                             <EditorialArtworkPlate
                               url={al.coverArtUrl}
                               fallbacks={al.coverArtFallbacks}
                               label={al.name}
-                              className="w-9 h-9 shrink-0"
+                              className="w-[68px] h-[68px] shrink-0"
                               accentHex={palette.accentLight}
+                              compact
                             />
                             <div className="min-w-0">
-                              <div className="font-sans font-medium text-[11px] truncate">
+                              <div className="font-sans font-semibold text-[21px] leading-tight truncate text-ink">
                                 {al.name}
                               </div>
-                              <div className="font-sans text-[11px] text-ink-muted truncate">
+                              <div className="mt-[2px] font-sans text-[18px] text-ink-muted truncate tabular-nums">
                                 {al.artistName} · {al.count}×
                               </div>
                             </div>
@@ -465,26 +492,30 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                     )}
                   </div>
 
-                  <div className="col-span-6 border-l border-border pl-4 space-y-2">
-                    <div className="font-sans text-[11px] uppercase tracking-[0.08em] text-ink-muted">
+                  <div className="col-span-6 border-l border-border pl-[32px] space-y-[16px] min-w-0">
+                    <div className="font-sans text-[19px] uppercase tracking-[0.09em] text-ink-muted">
                       Essential Tracks
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="space-y-[16px]">
                       {data.topTracks.slice(0, 3).map((tr, idx) => (
                         <div
                           key={`${tr.name}-${tr.artistName}`}
-                          className="flex items-baseline justify-between gap-2 text-[11px]"
+                          className="flex items-baseline justify-between gap-[14px]"
                         >
                           <div className="min-w-0">
-                            <span className="font-serif italic text-ink-muted mr-1">
-                              {idx + 1}.
-                            </span>
-                            <span className="font-medium truncate">{tr.name}</span>
-                            <div className="font-sans text-[11px] text-ink-muted truncate pl-3">
+                            <div className="flex items-baseline gap-[8px] min-w-0">
+                              <span className="font-serif italic text-[21px] text-ink-muted shrink-0">
+                                {idx + 1}.
+                              </span>
+                              <span className="font-sans font-semibold text-[21px] leading-tight truncate text-ink">
+                                {tr.name}
+                              </span>
+                            </div>
+                            <div className="mt-[2px] font-sans text-[18px] text-ink-muted truncate pl-[24px]">
                               {tr.artistName}
                             </div>
                           </div>
-                          <span className="font-sans text-[11px] tabular-nums shrink-0 text-ink-muted">
+                          <span className="font-sans text-[19px] tabular-nums shrink-0 text-ink-muted">
                             {tr.count}×
                           </span>
                         </div>
@@ -494,20 +525,22 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                 </div>
 
                 {/* Discovery vs Returning Insight */}
-                <div className="pt-2 border-t border-border flex items-center justify-between text-[11px] font-sans text-ink-muted">
+                <div className="pt-[20px] border-t border-border flex items-center justify-between gap-[16px] text-[21px] font-sans text-ink-muted">
                   <span>
                     Discovery balance: <strong className="text-ink">{data.discovery.newArtistsCount}</strong> new /{' '}
-                    <strong className="text-ink">{data.discovery.returningArtistsCount}</strong> returning artists
+                    <strong className="text-ink">{data.discovery.returningArtistsCount}</strong> returning
                   </span>
-                  <span className="tabular-nums font-medium">{data.discovery.newArtistSharePct}% new plays</span>
+                  <span className="tabular-nums font-medium shrink-0 text-ink">
+                    {data.discovery.newArtistSharePct}% new plays
+                  </span>
                 </div>
               </div>
             )}
 
             {/* ==================== PAGE 04: THE LISTENING LANDSCAPE ==================== */}
             {page.pageNumber === 4 && (
-              <div className="space-y-4">
-                <p className="font-sans text-[12.5px] sm:text-[13px] leading-[1.65] text-ink max-w-prose">
+              <div className="flex flex-col justify-between h-full gap-[26px]">
+                <p className="font-sans text-[25px] leading-[1.58] text-ink line-clamp-4">
                   {page.leadNarrative}
                 </p>
 
@@ -519,18 +552,18 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
                 />
 
                 {/* Secondary Visual: Calm Listening Habit Heatmap */}
-                <div className="pt-2 border-t border-border">
+                <div className="pt-[24px] border-t border-border">
                   <HabitRhythmHeatmap data={data} palette={palette} />
                 </div>
 
                 {/* Catalog Diversity & Optional Artist Origin Note */}
-                <div className="pt-2 border-t border-border flex flex-wrap items-baseline justify-between gap-2 text-[11px] font-sans text-ink-muted">
+                <div className="pt-[20px] border-t border-border flex flex-wrap items-baseline justify-between gap-[16px] text-[21px] font-sans text-ink-muted">
                   <span>
-                    Catalog diversity index: <strong className="text-ink">{data.discovery.artistDiversityPct}%</strong> ({data.discovery.trackRepeatPct}% track repeat)
+                    Catalog diversity: <strong className="text-ink">{data.discovery.artistDiversityPct}%</strong> ({data.discovery.trackRepeatPct}% repeat)
                   </span>
                   {data.artistOrigins.items.length > 0 && (
                     <span className="truncate max-w-full">
-                      Artist origins:{' '}
+                      Origins:{' '}
                       {data.artistOrigins.items
                         .slice(0, 2)
                         .map((a) => `${a.name} (${a.share}%)`)
@@ -541,22 +574,22 @@ export const BookletPageRenderer: React.FC<BookletPageRendererProps> = ({ doc, p
 
                 {/* Editorial Conclusion Pull-Quote */}
                 {page.closingNote && (
-                  <blockquote className="mt-2 py-3 border-t border-b border-border-strong font-serif italic text-[14px] sm:text-[15px] leading-[1.45] text-ink">
+                  <blockquote className="py-[28px] border-t border-b border-border-strong font-serif italic text-[30px] leading-[1.42] text-ink line-clamp-3">
                     “{page.closingNote}”
                   </blockquote>
                 )}
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
 
       {/* Quiet Editorial Folio Footer */}
-      <footer className="mt-5 pt-2.5 border-t border-border flex items-baseline justify-between gap-3">
-        <div className="font-sans text-[11px] text-ink-muted truncate">
+      <footer className="mt-[28px] pt-[22px] border-t border-border flex items-baseline justify-between gap-[24px] shrink-0">
+        <div className="font-sans text-[20px] text-ink-muted truncate">
           {period.periodSubtitle} · {period.timezone}
         </div>
-        <div className="font-serif italic font-medium text-sm tracking-[0.04em] tabular-nums shrink-0 text-ink">
+        <div className="font-serif italic font-medium text-[28px] tracking-[0.04em] tabular-nums shrink-0 text-ink">
           {page.folio}
         </div>
       </footer>

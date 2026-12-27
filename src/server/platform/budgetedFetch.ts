@@ -4,9 +4,13 @@
  * Rejects with `SubrequestBudgetExceeded` before any network call when the budget is exhausted.
  * Outside a budget scope it behaves exactly like the global `fetch`.
  */
-import { spendSubrequests } from './subrequestBudget.ts';
+import { spendSubrequests, type SpendOptions } from './subrequestBudget.ts';
 
-export async function budgetedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  spendSubrequests(1);
+export async function budgetedFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  options?: SpendOptions
+): Promise<Response> {
+  spendSubrequests(1, options);
   return fetch(input, init);
 }

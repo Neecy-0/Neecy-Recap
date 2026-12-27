@@ -30,6 +30,11 @@ export interface AiTaskValidationRules {
   requiredFields: string[];
 }
 
+export interface AiPromptParts {
+  systemPrompt: string;
+  prompt: string;
+}
+
 export interface AiTask<Input = unknown, Output = unknown> {
   readonly id: string;
   readonly version: number;
@@ -41,4 +46,5 @@ export interface AiTask<Input = unknown, Output = unknown> {
   readonly requiredCapabilities: AiProviderCapabilities;
   readonly requestLimits: AiTaskRequestLimits;
   readonly validationRules: AiTaskValidationRules;
+  buildPrompt?(input: Input): AiPromptParts;
 }

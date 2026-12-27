@@ -93,7 +93,7 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
   return (
     <div className="bg-paper border border-paper-border rounded-none p-4 md:p-5">
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-4 items-end">
-        <div className={reportType === 'yearly' ? 'sm:col-span-7' : 'sm:col-span-3'}>
+        <div className={reportType === 'yearly' ? 'sm:col-span-8' : 'sm:col-span-3'}>
           <label
             htmlFor="booklet-year-select"
             className="block text-[12px] leading-[16px] font-medium text-ink-muted mb-2"
@@ -164,7 +164,7 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
           </div>
         )}
 
-        <div className={reportType === 'yearly' ? 'sm:col-span-5' : 'sm:col-span-4'}>
+        <div className="sm:col-span-4">
           <Button
             variant="primary"
             fullWidth
@@ -172,14 +172,14 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
             iconLeft={!isGenerating ? <BookOpen /> : undefined}
             disabled={isLoadingPeriods}
             onClick={onGenerate}
-            className="h-11"
+            className="h-11 whitespace-nowrap"
           >
-            {isGenerating ? 'Generating booklet…' : 'Generate booklet'}
+            {isGenerating ? 'Generating…' : 'Generate booklet'}
           </Button>
         </div>
       </div>
 
-      <div className="mt-4 pt-3 border-t border-paper-rule flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between text-[12px] leading-[16px] text-ink-muted">
+      <div className="mt-4 pt-3 border-t border-paper-rule min-h-[20px] flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between text-[12px] leading-[16px] text-ink-muted">
         <span>
           Reporting calendar: Asia/Makassar (WITA)
           {maxWeeks === 53 && reportType === 'weekly' ? ` · ISO year ${year} includes week 53` : ''}

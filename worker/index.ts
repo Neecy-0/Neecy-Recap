@@ -6,6 +6,8 @@
  *   inside its own subrequest budget scope (Free plan: 50 subrequests per invocation).
  * - Everything else is served from the `assets` directory (`./dist`) by the Workers static
  *   assets binding, with SPA fallback (`not_found_handling = "single-page-application"`).
+ * - `queue()` consumes asynchronous AI jobs from the `neecap-ai-jobs` Cloudflare Queue inside
+ *   its own subrequest budget scope with idempotent lease claims and retry backoff.
  *
  * Workers forbid async I/O, timers and random-value generation in global scope, so the Express
  * app and its Node handler are created lazily inside `fetch()` on the first request.
@@ -19,16 +21,17 @@
  * Cron: no Cron Trigger is declared here. Scheduled sync and enrichment run in GitHub Actions
  * (`.github/workflows/*.yml`), so scheduled work does not spend Worker subrequests. The exported
  * `scheduled()` handler stays available if a trigger is ever added back to `wrangler.jsonc`.
- *
- * Required configuration: `wrangler.jsonc` at the repository root.
- * Environment: `DATABASE_URL` (Neon PostgreSQL connection string) should be provided as a Worker
- * secret; without it the app runs in its (ephemeral, non-persistent) fallback mode.
- * Optional: `SUBREQUEST_BUDGET` (1..50, default 40) caps subrequests per request.
  */
 import { httpServerHandler } from 'cloudflare:node';
 import { createApp } from '../src/server/app.ts';
 import { handleScheduled } from './scheduled.ts';
-import { runWithWorkerBindings, type ArtworkR2Bucket } from '../src/server/platform/workerBindings.ts';
+import { handleAiQueueBatch, type QueueBatchLike } from './aiQueueConsumer.ts';
+import {
+  runWithWorkerBindings,
+  type AiQueueProducerBinding,
+  type ArtworkR2Bucket,
+  type WorkersAiBindingLike,
+} from '../src/server/platform/workerBindings.ts';
 import {
   createInvocationScope,
   resolveAiReserve,
@@ -47,6 +50,14 @@ interface WorkerExecutionContext {
 export interface WorkerEnv {
   ASSETS?: StaticAssetsBinding;
   ARTWORK_STORAGE?: ArtworkR2Bucket;
+  WORKERS_AI_BINDING?: WorkersAiBindingLike;
+  AI_JOB_QUEUE?: AiQueueProducerBinding;
+  DATABASE_URL?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL_ID?: string;
+  OPENROUTER_API_KEY?: string;
+  OPENROUTER_MODEL_ID?: string;
+  WORKERS_AI_MODEL_ID?: string;
   SUBREQUEST_BUDGET?: string;
 }
 
@@ -96,6 +107,23 @@ export default {
       return env.ASSETS.fetch(request);
     }
     return new Response('Not found', { status: 404 });
+  },
+  /** Cloudflare Queues consumer for asynchronous AI jobs. */
+  async queue(batch: QueueBatchLike, env: WorkerEnv, ctx: WorkerExecutionContext): Promise<void> {
+    const limit = resolveBudgetLimit(env.SUBREQUEST_BUDGET);
+    const scope = createInvocationScope(limit, resolveAiReserve(limit));
+    try {
+      await runWithInvocationScope(scope, () =>
+        runWithWorkerBindings(env, () => handleAiQueueBatch(batch, env))
+      );
+    } finally {
+      const finished = scope.close();
+      if (typeof ctx?.waitUntil === 'function') {
+        ctx.waitUntil(finished);
+      } else {
+        await finished;
+      }
+    }
   },
   /** Cron Trigger handler, kept for an optional trigger in `wrangler.jsonc` (none is declared today). */
   async scheduled(_controller: unknown, env: WorkerEnv): Promise<void> {

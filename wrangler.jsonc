@@ -42,5 +42,22 @@
   "ai": {
     "binding": "WORKERS_AI_BINDING"
   },
-  // ...
+  // Cloudflare Queues binding for asynchronous AI jobs (requires creating `neecap-ai-jobs` and
+  // `neecap-ai-jobs-dlq` queues in Cloudflare before deploying).
+  "queues": {
+    "producers": [
+      {
+        "binding": "AI_JOB_QUEUE",
+        "queue": "neecap-ai-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "neecap-ai-jobs",
+        "max_batch_size": 1,
+        "max_retries": 3,
+        "dead_letter_queue": "neecap-ai-jobs-dlq"
+      }
+    ]
+  }
 }

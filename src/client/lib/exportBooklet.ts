@@ -1,6 +1,10 @@
 import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import type { BookletDocument } from '../../shared/types.ts';
+import {
+  BOOKLET_CANVAS_HEIGHT,
+  BOOKLET_CANVAS_WIDTH,
+} from '../components/booklet/editorialTheme.ts';
 
 function slugifyBooklet(doc: BookletDocument): string {
   const base = `neecap-booklet-${doc.period.periodLabel}`
@@ -71,9 +75,9 @@ async function prepareImagesForCapture(
 
 async function capturePageDataUrl(el: HTMLElement, backgroundColor: string): Promise<string> {
   return toPng(el, {
-    pixelRatio: 2,
-    width: 540,
-    height: 960,
+    pixelRatio: 1,
+    width: BOOKLET_CANVAS_WIDTH,
+    height: BOOKLET_CANVAS_HEIGHT,
     backgroundColor,
     cacheBust: false,
   });
@@ -137,16 +141,16 @@ export async function exportBookletAsPdf(
     const pdf = new jsPDF({
       orientation: 'portrait',
       unit: 'pt',
-      format: [540, 960],
+      format: [BOOKLET_CANVAS_WIDTH, BOOKLET_CANVAS_HEIGHT],
       compress: true,
     });
 
     for (let i = 0; i < pageElements.length; i++) {
       if (i > 0) {
-        pdf.addPage([540, 960], 'portrait');
+        pdf.addPage([BOOKLET_CANVAS_WIDTH, BOOKLET_CANVAS_HEIGHT], 'portrait');
       }
       const dataUrl = await capturePageDataUrl(pageElements[i], bg);
-      pdf.addImage(dataUrl, 'PNG', 0, 0, 540, 960, undefined, 'FAST');
+      pdf.addImage(dataUrl, 'PNG', 0, 0, BOOKLET_CANVAS_WIDTH, BOOKLET_CANVAS_HEIGHT, undefined, 'FAST');
     }
 
     pdf.save(`${slug}.pdf`);

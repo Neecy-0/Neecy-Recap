@@ -3,26 +3,21 @@
  *
  * Orchestrates one AI task end-to-end:
  *  1. Look up the task preset (model, versions, capabilities).
- *  2. Validate input against the task's input schema.
- *  3. Run the provider (fallback chain).
- *  4. Validate output against the task's output schema.
- *  5. Cache the result using the contract key format.
- *  6. Track usage.
- *
- * AI output is never the final result until it passes validation.
- * Tasks only import ports; they never access the database directly or know
- * concrete providers.
+ *  2. Validate input against the task's input schema and rules.
+ *  3. Check contract-versioned cache (including modelId) before spending provider budget.
+ *  4. Build structured prompt & call the provider (fallback chain).
+ *  5. Validate output against the task's output schema (throws AiOutputError on invalid output).
+ *  6. Cache validated output (best-effort, <= 64 KB).
+ *  7. Track usage (including cache hits and failures).
  */
 
 import { validateTaskInput } from '../validation/validateTaskInput.ts';
 import { validateTaskOutput } from '../validation/validateTaskOutput.ts';
 import { aiCacheKey, type CacheKeyParts } from '../ports/aiCachePort.ts';
-import { hashInput, putCachedAiResult, type AiCacheDeps } from '../aiCache.ts';
-import { createBudgetPort } from '../ports/budgetPort.ts';
-import { AiConfigurationError, AiInputError } from '../ports/errors.ts';
+import { AI_CACHE_MAX_BYTES, hashInput } from '../aiCache.ts';
+import { AiConfigurationError, AiInputError, AiOutputError } from '../ports/errors.ts';
 import type { AiRuntime } from '../composition/createAiRuntime.ts';
-import type { AiCachePort } from '../ports/aiCachePort.ts';
-import type { BudgetPort } from '../ports/budgetPort.ts';
+import type { AiPromptParts, AiTaskRequestLimits, AiTaskValidationRules } from '../ports/aiTask.ts';
 
 export interface RunTaskResult<Output = unknown> {
   output: Output;
@@ -37,22 +32,29 @@ export interface RunTaskResult<Output = unknown> {
 const AI_SPEND = { allowReserved: true } as const;
 const BATCH_RESERVE = 1;
 
+export interface RunTaskOptions<Input = unknown> {
+  taskId: string;
+  input: unknown;
+  inputSchema: { encode(input: unknown): string; decode(input: unknown): unknown };
+  outputSchema: { parse(output: unknown): unknown };
+  taskVersion: number;
+  promptVersion: number;
+  schemaVersion: number;
+  validationRules?: AiTaskValidationRules;
+  requestLimits?: AiTaskRequestLimits;
+  buildPrompt?: (input: Input) => AiPromptParts;
+  requestId?: string;
+}
+
 /**
- * Runs a single AI task through the full pipeline: validate -> provider ->
- * validate -> cache -> track.
- *
- * @param runtime - Assembled AI runtime (composition layer).
- * @param taskId - Task identifier (must match a preset).
- * @param input - Raw task input (untrusted).
- * @param inputSchema - Task input schema (encode/decode).
- * @param outputSchema - Task output schema (parse).
- * @param taskVersion - Task version.
- * @param promptVersion - Prompt version.
- * @param schemaVersion - Schema/model contract version.
+ * Runs a single AI task through the full pipeline:
+ * validate -> cache lookup -> prompt -> provider -> validate -> cache put -> track.
  */
 export async function runTask<Input = unknown, Output = unknown>(
   runtime: AiRuntime,
-  {
+  options: RunTaskOptions<Input>
+): Promise<RunTaskResult<Output>> {
+  const {
     taskId,
     input,
     inputSchema,
@@ -60,53 +62,75 @@ export async function runTask<Input = unknown, Output = unknown>(
     taskVersion,
     promptVersion,
     schemaVersion,
-  }: {
-    taskId: string;
-    input: unknown;
-    inputSchema: { encode(input: unknown): string; decode(input: unknown): unknown };
-    outputSchema: { parse(output: unknown): unknown };
-    taskVersion: number;
-    promptVersion: number;
-    schemaVersion: number;
-  },
-): Promise<RunTaskResult<Output>> {
+    validationRules,
+    requestLimits,
+    buildPrompt,
+    requestId,
+  } = options;
+
   const preset = runtime.getPreset(taskId);
   if (!preset) {
     throw new AiConfigurationError(`No model preset registered for task "${taskId}".`);
   }
   if (!preset.modelId) {
     throw new AiConfigurationError(
-      `No model ID set for task "${taskId}" preset. Set it in src/server/ai/providers/presets.ts.`,
+      `No model ID set for task "${taskId}" preset. Set it in src/server/ai/providers/presets.ts or environment.`
     );
   }
 
   // 1. Validate input.
-  const inputValidation = validateTaskInput(input, inputSchema);
+  const inputValidation = validateTaskInput(input, inputSchema, validationRules);
   if (!inputValidation.ok) {
     throw new AiInputError(
-      `Invalid input for task "${taskId}": ${inputValidation.errors.join('; ')}`,
+      `Invalid input for task "${taskId}": ${inputValidation.errors.join('; ')}`
     );
   }
-  const decodedInput = inputValidation.input;
+  const decodedInput = inputValidation.input as Input;
 
-  // 2. Build the contract key for caching.
-  const inputHash = hashInput(JSON.stringify(decodedInput ?? ''));
+  // Enforce max request size before hitting cache or provider.
+  const encodedInput = inputSchema.encode(decodedInput);
+  if (
+    requestLimits?.maxRequestSizeBytes &&
+    Buffer.byteLength(encodedInput, 'utf8') > requestLimits.maxRequestSizeBytes
+  ) {
+    throw new AiInputError(
+      `Input exceeds max request size (${requestLimits.maxRequestSizeBytes} bytes) for task "${taskId}".`
+    );
+  }
+
+  // 2. Build contract key for caching (includes modelId so model swaps miss cache).
+  const effectivePromptVersion = preset.promptVersion ?? promptVersion;
+  const effectiveSchemaVersion = preset.schemaVersion ?? schemaVersion;
+  const inputHash = hashInput(encodedInput);
   const cacheKeyParts: CacheKeyParts = {
     taskId,
     taskVersion,
-    promptVersion: preset.promptVersion,
-    schemaVersion: preset.schemaVersion,
+    promptVersion: effectivePromptVersion,
+    schemaVersion: effectiveSchemaVersion,
+    modelId: preset.modelId,
     inputHash,
   };
   const cacheKey = aiCacheKey(cacheKeyParts);
 
-  // 3. Check cache first.
+  // 3. Check cache first (does not consume provider budget).
   if (runtime.cache) {
     try {
       const hit = await runtime.cache.get(cacheKey);
       if (hit !== null) {
         const parsed = validateTaskOutput(hit, outputSchema);
         if (parsed.ok) {
+          runtime.usage.record({
+            requestId,
+            taskId,
+            providerId: 'cache',
+            modelId: preset.modelId,
+            inputTokens: 0,
+            outputTokens: 0,
+            latencyMs: 0,
+            cacheHit: true,
+            retryCount: 0,
+            status: 'cached',
+          });
           return {
             output: parsed.output as Output,
             providerId: 'cache',
@@ -117,23 +141,29 @@ export async function runTask<Input = unknown, Output = unknown>(
             latencyMs: 0,
           };
         }
-        // Cached value failed validation: treat as miss.
       }
     } catch {
-      // Best-effort cache read: a failure is a miss.
+      // Best-effort cache read: treat failure as miss.
     }
   }
 
-  // 4. Run the provider.
+  // 4. Build prompt and call the provider.
+  const promptParts = buildPrompt ? buildPrompt(decodedInput) : undefined;
   const request = {
     taskId,
     taskVersion,
-    promptVersion: preset.promptVersion,
-    schemaVersion: preset.schemaVersion,
+    promptVersion: effectivePromptVersion,
+    schemaVersion: effectiveSchemaVersion,
     input: decodedInput,
+    systemPrompt: promptParts?.systemPrompt,
+    prompt: promptParts?.prompt,
+    maxOutputTokens: requestLimits?.maxOutputTokens,
+    timeoutMs: requestLimits?.requestTimeoutMs,
     modelConfig: {
       requiredCapabilities: preset.requiredCapabilities,
       modelId: preset.modelId,
+      openRouterModelId: preset.providerModels?.openrouter,
+      retryLimit: requestLimits?.retryLimit,
     },
   };
 
@@ -141,25 +171,52 @@ export async function runTask<Input = unknown, Output = unknown>(
   try {
     result = await runtime.provider.complete(request);
   } catch (err) {
-    if (err instanceof AiConfigurationError) throw err;
+    runtime.usage.record({
+      requestId,
+      taskId,
+      providerId: runtime.provider.id,
+      modelId: preset.modelId,
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+      cacheHit: false,
+      retryCount: requestLimits?.retryLimit ?? 0,
+      status: 'failed',
+    });
     throw err;
   }
 
-  // 5. Validate output.
+  // 5. Validate output (throw AiOutputError so retry/fallback policies classify correctly).
   const outputValidation = validateTaskOutput(result.output, outputSchema);
   if (!outputValidation.ok) {
-    throw new AiConfigurationError(
-      `Provider output failed validation for task "${taskId}": ${outputValidation.errors.join('; ')}`,
+    runtime.usage.record({
+      requestId,
+      taskId,
+      providerId: result.providerId,
+      modelId: result.modelId,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      latencyMs: result.latencyMs,
+      cacheHit: false,
+      retryCount: 0,
+      status: 'failed',
+    });
+    throw new AiOutputError(
+      `Provider output failed validation for task "${taskId}": ${outputValidation.errors.join('; ')}`
     );
   }
   const validatedOutput = outputValidation.output as Output;
 
-  // 6. Cache the result (best-effort).
+  // 6. Cache validated output (best-effort, respecting size limit and budget port).
   const serialized = JSON.stringify(validatedOutput);
-  if (runtime.cache) {
-    const budget = createBudgetPort({ allowReserved: true });
+  if (
+    runtime.cache &&
+    Buffer.byteLength(serialized, 'utf8') <= AI_CACHE_MAX_BYTES &&
+    runtime.budget.canSpend(1, AI_SPEND)
+  ) {
     try {
-      await putCachedAiResult(cacheKey, serialized, runtime.cache as unknown as AiCacheDeps, budget);
+      runtime.budget.spend(1, AI_SPEND);
+      await runtime.cache.put(cacheKey, serialized);
     } catch {
       // Best-effort cache write: result is still returned.
     }
@@ -167,12 +224,16 @@ export async function runTask<Input = unknown, Output = unknown>(
 
   // 7. Track usage.
   runtime.usage.record({
+    requestId,
     taskId,
     providerId: result.providerId,
     modelId: result.modelId,
     inputTokens: result.inputTokens,
     outputTokens: result.outputTokens,
     latencyMs: result.latencyMs,
+    cacheHit: false,
+    retryCount: 0,
+    status: 'completed',
   });
 
   return {
@@ -200,7 +261,7 @@ export interface BatchResult {
   counts: Record<'cached' | 'completed' | 'pending' | 'error', number>;
 }
 
-export interface BatchOptions {
+export interface BatchOptions<Input = unknown> {
   taskId: string;
   inputs: unknown[];
   inputSchema: { encode(input: unknown): string; decode(input: unknown): unknown };
@@ -208,36 +269,88 @@ export interface BatchOptions {
   taskVersion: number;
   promptVersion: number;
   schemaVersion: number;
+  validationRules?: AiTaskValidationRules;
+  requestLimits?: AiTaskRequestLimits;
+  buildPrompt?: (input: Input) => AiPromptParts;
 }
 
 /**
- * Runs one task over many inputs. Each input is processed independently through
- * `runTask`. One failure does not stop the batch. Budget exhaustion leaves the
- * rest pending.
+ * Runs one task over many inputs. Checks cache hits before spending provider
+ * budget so cached items never prematurely stop a batch.
  */
-export async function runTaskBatch(
+export async function runTaskBatch<Input = unknown>(
   runtime: AiRuntime,
-  options: BatchOptions,
+  options: BatchOptions<Input>
 ): Promise<BatchResult> {
-  const { taskId, inputs, inputSchema, outputSchema, taskVersion, promptVersion, schemaVersion } =
-    options;
+  const {
+    taskId,
+    inputs,
+    inputSchema,
+    outputSchema,
+    taskVersion,
+    promptVersion,
+    schemaVersion,
+    validationRules,
+    requestLimits,
+    buildPrompt,
+  } = options;
 
   const items: BatchItemResult[] = inputs.map((_, index) => ({
     index,
     status: 'pending' as const,
   }));
 
-  const budget = createBudgetPort({ allowReserved: true });
+  const preset = runtime.getPreset(taskId);
   let budgetStopped = false;
 
   for (let i = 0; i < inputs.length && !budgetStopped; i++) {
-    if (!budget.canSpend(BATCH_RESERVE)) {
+    // Check cache before spending provider budget.
+    if (runtime.cache && preset?.modelId) {
+      try {
+        const inputCheck = validateTaskInput(inputs[i], inputSchema, validationRules);
+        if (inputCheck.ok) {
+          const encoded = inputSchema.encode(inputCheck.input);
+          const key = aiCacheKey({
+            taskId,
+            taskVersion,
+            promptVersion: preset.promptVersion ?? promptVersion,
+            schemaVersion: preset.schemaVersion ?? schemaVersion,
+            modelId: preset.modelId,
+            inputHash: hashInput(encoded),
+          });
+          const hit = await runtime.cache.get(key);
+          if (hit !== null) {
+            const parsed = validateTaskOutput(hit, outputSchema);
+            if (parsed.ok) {
+              items[i].status = 'cached';
+              items[i].output = parsed.output;
+              runtime.usage.record({
+                taskId,
+                providerId: 'cache',
+                modelId: preset.modelId,
+                inputTokens: 0,
+                outputTokens: 0,
+                latencyMs: 0,
+                cacheHit: true,
+                retryCount: 0,
+                status: 'cached',
+              });
+              continue;
+            }
+          }
+        }
+      } catch {
+        // Fall through to normal execution on cache lookup error.
+      }
+    }
+
+    if (!runtime.budget.canSpend(BATCH_RESERVE, AI_SPEND)) {
       budgetStopped = true;
       break;
     }
 
     try {
-      budget.spend(BATCH_RESERVE);
+      runtime.budget.spend(BATCH_RESERVE, AI_SPEND);
       const result = await runTask(runtime, {
         taskId,
         input: inputs[i],
@@ -246,19 +359,16 @@ export async function runTaskBatch(
         taskVersion,
         promptVersion,
         schemaVersion,
+        validationRules,
+        requestLimits,
+        buildPrompt,
       });
 
-      if (result.cached) {
-        items[i].status = 'cached';
-        items[i].output = result.output;
-      } else {
-        items[i].status = 'completed';
-        items[i].output = result.output;
-      }
+      items[i].status = result.cached ? 'cached' : 'completed';
+      items[i].output = result.output;
     } catch (err) {
       items[i].status = 'error';
-      items[i].error =
-        err instanceof Error ? err.message : 'Provider call failed.';
+      items[i].error = err instanceof Error ? err.message : 'Provider call failed.';
     }
   }
 

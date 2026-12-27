@@ -45,13 +45,13 @@ export const EditorialContinuityThread: React.FC<{
     samples.push(raw[idx] ?? 0);
   }
   const maxVal = Math.max(1, ...samples);
-  const W = 460;
-  const H = 18;
+  const W = 944;
+  const H = 32;
 
   const pts = samples.map((v, i) => {
     const x = (i / (sampleCount - 1)) * W;
     const normalized = data.isEmpty ? 0.15 : 0.15 + (v / maxVal) * 0.7;
-    const y = H - 2 - normalized * (H - 5);
+    const y = H - 4 - normalized * (H - 10);
     return { x, y };
   });
 
@@ -66,12 +66,12 @@ export const EditorialContinuityThread: React.FC<{
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
-      className="w-full h-4 block overflow-visible"
+      className="w-full h-[32px] block overflow-visible"
       aria-hidden="true"
     >
-      <path d={buildPath(pts)} fill="none" stroke={mutedLine} strokeWidth="1" />
-      <path d={buildPath(activeSlice)} fill="none" stroke={accent} strokeWidth="1.8" />
-      <circle cx={activeEndPt.x} cy={activeEndPt.y} r="2.6" fill={accent} />
+      <path d={buildPath(pts)} fill="none" stroke={mutedLine} strokeWidth="2" />
+      <path d={buildPath(activeSlice)} fill="none" stroke={accent} strokeWidth="3.6" />
+      <circle cx={activeEndPt.x} cy={activeEndPt.y} r="5.5" fill={accent} />
     </svg>
   );
 };
@@ -101,23 +101,23 @@ export const CoverPulseHorizon: React.FC<{
       : 0;
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-baseline justify-between text-[11px]" style={{ color: mutedInk }}>
+    <div className="space-y-[16px]">
+      <div className="flex items-baseline justify-between text-[21px] leading-snug" style={{ color: mutedInk }}>
         <span className="font-sans font-medium">Listening Consistency</span>
         <span className="font-sans tabular-nums font-medium" style={{ color: ink }}>
           {data.totals.activeDays} of {data.totals.elapsedDaysInPeriod} days ({activePct}%)
         </span>
       </div>
-      <div className="w-full h-1.5 flex overflow-hidden" style={{ backgroundColor: track }}>
+      <div className="w-full h-[12px] flex overflow-hidden" style={{ backgroundColor: track }}>
         <div style={{ width: `${activePct}%`, backgroundColor: accent }} />
       </div>
 
       {topArtist && (
-        <div className="pt-1 flex items-baseline justify-between text-[11px]" style={{ color: mutedInk }}>
+        <div className="pt-[4px] flex items-baseline justify-between text-[21px] leading-snug" style={{ color: mutedInk }}>
           <span className="font-sans">
             Top 3 artists account for <strong style={{ color: ink }}>{top3Share}%</strong> of plays
           </span>
-          <span className="font-sans tabular-nums" style={{ color: secondary }}>
+          <span className="font-sans tabular-nums shrink-0" style={{ color: secondary }}>
             Lead: {topArtist.share}%
           </span>
         </div>
@@ -144,12 +144,12 @@ export const ListeningJourneyAreaChart: React.FC<{
   const ink = isDark ? '#EBEEF1' : '#12161A';
   const paper = isDark ? '#101418' : '#FAFAF7';
 
-  const W = 460;
-  const H = 228;
-  const padL = 26;
-  const padR = 14;
-  const padT = 30;
-  const padB = 26;
+  const W = 944;
+  const H = 390;
+  const padL = 56;
+  const padR = 24;
+  const padT = 56;
+  const padB = 46;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -199,8 +199,8 @@ export const ListeningJourneyAreaChart: React.FC<{
   const gradId = `journey-grad-${palette.name.replace(/\s+/g, '-')}`;
 
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between text-[11px] font-sans" style={{ color: mutedInk }}>
+    <div className="space-y-[12px]">
+      <div className="flex items-baseline justify-between text-[21px] font-sans" style={{ color: mutedInk }}>
         <span className="font-medium">{axisLabel}</span>
         <span className="tabular-nums">Period Avg: {avgVal.toFixed(1)} plays</span>
       </div>
@@ -225,14 +225,14 @@ export const ListeningJourneyAreaChart: React.FC<{
                 x2={W - padR}
                 y2={gy}
                 stroke={gridColor}
-                strokeWidth={frac === 0 ? '1.2' : '0.8'}
+                strokeWidth={frac === 0 ? '2' : '1.4'}
               />
               <text
-                x={padL - 5}
-                y={gy + 3}
+                x={padL - 12}
+                y={gy + 6}
                 textAnchor="end"
                 fill={mutedInk}
-                fontSize="11"
+                fontSize="19"
                 fontFamily="var(--font-sans)"
               >
                 {val}
@@ -250,16 +250,16 @@ export const ListeningJourneyAreaChart: React.FC<{
               x2={W - padR}
               y2={avgY}
               stroke={secondary}
-              strokeWidth="1"
-              strokeDasharray="2.5 3"
+              strokeWidth="2"
+              strokeDasharray="6 6"
               opacity="0.75"
             />
             <text
               x={W - padR}
-              y={Math.max(padT + 9, avgY - 4)}
+              y={Math.max(padT + 18, avgY - 10)}
               textAnchor="end"
               fill={secondary}
-              fontSize="11"
+              fontSize="19"
               fontFamily="var(--font-sans)"
               fontWeight="600"
             >
@@ -271,7 +271,7 @@ export const ListeningJourneyAreaChart: React.FC<{
         {/* Flowing Area & Curve */}
         {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
         {linePath && (
-          <path d={linePath} fill="none" stroke={accent} strokeWidth="2.2" strokeLinejoin="round" />
+          <path d={linePath} fill="none" stroke={accent} strokeWidth="4" strokeLinejoin="round" />
         )}
 
         {/* Temporal ticks */}
@@ -280,17 +280,17 @@ export const ListeningJourneyAreaChart: React.FC<{
           return (
             <g key={pt.key}>
               {pt.count > 0 && (
-                <circle cx={x} cy={y} r="2" fill={accent} opacity="0.75">
+                <circle cx={x} cy={y} r="4" fill={accent} opacity="0.78">
                   <title>{`${pt.label}: ${pt.count} plays (${pt.uniqueArtists} artists)`}</title>
                 </circle>
               )}
               {showTick && (
                 <text
                   x={x}
-                  y={H - 7}
+                  y={H - 12}
                   textAnchor={idx === 0 ? 'start' : idx === coords.length - 1 ? 'end' : 'middle'}
                   fill={mutedInk}
-                  fontSize="11"
+                  fontSize="19"
                   fontFamily="var(--font-sans)"
                 >
                   {pt.shortLabel}
@@ -307,19 +307,19 @@ export const ListeningJourneyAreaChart: React.FC<{
               x1={peakCoord.x}
               y1={peakCoord.y}
               x2={peakCoord.x}
-              y2={Math.max(14, peakCoord.y - 16)}
+              y2={Math.max(28, peakCoord.y - 28)}
               stroke={ink}
-              strokeWidth="1"
+              strokeWidth="2"
             />
-            <circle cx={peakCoord.x} cy={peakCoord.y} r="4.5" fill={secondary} stroke={paper} strokeWidth="1.5" />
+            <circle cx={peakCoord.x} cy={peakCoord.y} r="8" fill={secondary} stroke={paper} strokeWidth="3" />
             <text
-              x={Math.min(W - padR - 4, Math.max(padL + 4, peakCoord.x))}
-              y={Math.max(10, peakCoord.y - 19)}
+              x={Math.min(W - padR - 6, Math.max(padL + 6, peakCoord.x))}
+              y={Math.max(20, peakCoord.y - 36)}
               textAnchor={
                 peakCoord.x > W * 0.78 ? 'end' : peakCoord.x < W * 0.22 ? 'start' : 'middle'
               }
               fill={ink}
-              fontSize="11"
+              fontSize="20"
               fontWeight="700"
               fontFamily="var(--font-sans)"
             >
@@ -329,15 +329,15 @@ export const ListeningJourneyAreaChart: React.FC<{
         )}
 
         {/* Inline Quiet Contrast Marker */}
-        {quietCoord && Math.abs(quietCoord.x - (peakCoord?.x ?? 0)) > 48 && (
+        {quietCoord && Math.abs(quietCoord.x - (peakCoord?.x ?? 0)) > 96 && (
           <g>
-            <circle cx={quietCoord.x} cy={quietCoord.y} r="3.5" fill={paper} stroke={mutedInk} strokeWidth="1.5" />
+            <circle cx={quietCoord.x} cy={quietCoord.y} r="6.5" fill={paper} stroke={mutedInk} strokeWidth="2.8" />
             <text
-              x={Math.min(W - padR - 4, Math.max(padL + 4, quietCoord.x))}
-              y={Math.min(padT + plotH - 6, quietCoord.y - 8)}
+              x={Math.min(W - padR - 6, Math.max(padL + 6, quietCoord.x))}
+              y={Math.min(padT + plotH - 12, quietCoord.y - 16)}
               textAnchor="middle"
               fill={mutedInk}
-              fontSize="11"
+              fontSize="19"
               fontFamily="var(--font-sans)"
             >
               Low: {quietCoord.pt.count}
@@ -372,18 +372,18 @@ export const EditorialGenreStream: React.FC<{
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-baseline justify-between text-[11px] font-sans" style={{ color: mutedInk }}>
+    <div className="space-y-[14px]">
+      <div className="flex items-baseline justify-between text-[20px] font-sans" style={{ color: mutedInk }}>
         <span className="font-medium">Genre Shifts Across the Period</span>
         <span>Share %</span>
       </div>
-      <div className="space-y-1.5">
-        {slices.slice(0, 7).map((sl) => (
-          <div key={sl.key} className="grid grid-cols-12 items-center gap-2 text-[11px] font-sans">
+      <div className="space-y-[12px]">
+        {slices.slice(0, 5).map((sl) => (
+          <div key={sl.key} className="grid grid-cols-12 items-center gap-[14px] text-[19px] font-sans">
             <span className="col-span-3 truncate" style={{ color: mutedInk }}>
               {sl.label}
             </span>
-            <div className="col-span-8 h-2.5 flex overflow-hidden" style={{ backgroundColor: trackBg }}>
+            <div className="col-span-8 h-[18px] flex overflow-hidden" style={{ backgroundColor: trackBg }}>
               {sl.segments.map((seg) => {
                 const cIdx = legendGenres.indexOf(seg.genre) % shades.length;
                 return (
@@ -401,11 +401,11 @@ export const EditorialGenreStream: React.FC<{
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap gap-x-3.5 gap-y-1 pt-0.5 text-[11px] font-sans" style={{ color: mutedInk }}>
+      <div className="flex flex-wrap gap-x-[24px] gap-y-[8px] pt-[4px] text-[19px] font-sans" style={{ color: mutedInk }}>
         {legendGenres.slice(0, 4).map((g, idx) => (
-          <span key={g} className="inline-flex items-center gap-1.5">
+          <span key={g} className="inline-flex items-center gap-[10px]">
             <span
-              className="inline-block w-2 h-2 rounded-full"
+              className="inline-block w-[12px] h-[12px] rounded-full shrink-0"
               style={{ backgroundColor: shades[idx % shades.length] }}
             />
             <span>{g}</span>
@@ -436,12 +436,12 @@ export const ArtistBumpTrajectory: React.FC<{
     slices.length >= 2 && top5.some((a) => a.subPeriodRanks.filter(Boolean).length >= 2);
   if (!validSlices || top5.length === 0) return null;
 
-  const W = 460;
-  const H = 128;
-  const padL = 22;
-  const padR = 16;
-  const padT = 16;
-  const padB = 22;
+  const W = 944;
+  const H = 225;
+  const padL = 46;
+  const padR = 28;
+  const padT = 26;
+  const padB = 40;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const legendArtists = top5
@@ -449,8 +449,8 @@ export const ArtistBumpTrajectory: React.FC<{
     .filter(({ artist }) => artist.subPeriodRanks.some((r) => r !== null && r <= 5));
 
   return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between text-[11px] font-sans" style={{ color: mutedInk }}>
+    <div className="space-y-[10px]">
+      <div className="flex items-baseline justify-between text-[20px] font-sans" style={{ color: mutedInk }}>
         <span className="font-medium">Rank Movements Across Sub-Periods</span>
         <span>#1 Top – #5</span>
       </div>
@@ -459,8 +459,8 @@ export const ArtistBumpTrajectory: React.FC<{
           const y = padT + ((r - 1) / 4) * plotH;
           return (
             <g key={r}>
-              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke={gridColor} strokeWidth="0.9" />
-              <text x={padL - 6} y={y + 3} textAnchor="end" fill={mutedInk} fontSize="11" fontFamily="var(--font-sans)">
+              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke={gridColor} strokeWidth="1.6" />
+              <text x={padL - 12} y={y + 6} textAnchor="end" fill={mutedInk} fontSize="19" fontFamily="var(--font-sans)">
                 #{r}
               </text>
             </g>
@@ -473,10 +473,10 @@ export const ArtistBumpTrajectory: React.FC<{
             <text
               key={sl.key}
               x={x}
-              y={H - 5}
+              y={H - 10}
               textAnchor={sIdx === 0 ? 'start' : sIdx === slices.length - 1 ? 'end' : 'middle'}
               fill={mutedInk}
-              fontSize="11"
+              fontSize="19"
               fontFamily="var(--font-sans)"
             >
               {sl.label.replace(/\s*\(.*\)/, '')}
@@ -506,17 +506,17 @@ export const ArtistBumpTrajectory: React.FC<{
           return (
             <g key={artist.name}>
               {pts.length >= 2 && (
-                <path d={d} fill="none" stroke={color} strokeWidth={aIdx === 0 ? 2.4 : 1.7} />
+                <path d={d} fill="none" stroke={color} strokeWidth={aIdx === 0 ? 4.4 : 3.2} />
               )}
               {pts.map((p, i) => (
                 <circle
                   key={i}
                   cx={p.x}
                   cy={p.y}
-                  r={aIdx === 0 ? 3.5 : 2.7}
+                  r={aIdx === 0 ? 6.5 : 5.2}
                   fill={color}
                   stroke={paper}
-                  strokeWidth="1.2"
+                  strokeWidth="2.4"
                 >
                   <title>{`${artist.name} · Rank #${p.rank}`}</title>
                 </circle>
@@ -526,18 +526,18 @@ export const ArtistBumpTrajectory: React.FC<{
         })}
       </svg>
       <div
-        className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border border-border px-3 py-2 text-[11px] font-sans"
+        className="mt-[10px] flex flex-wrap items-center gap-x-[24px] gap-y-[8px] border border-border px-[20px] py-[12px] text-[18px] font-sans"
         style={{ backgroundColor: paper, color: mutedInk }}
       >
-        <span className="uppercase tracking-[0.1em] text-[11px] font-semibold">Artists</span>
+        <span className="uppercase tracking-[0.1em] text-[17px] font-semibold">Artists</span>
         {legendArtists.map(({ artist, aIdx }) => (
-          <span key={artist.name} className="inline-flex items-center gap-1.5 max-w-full">
+          <span key={artist.name} className="inline-flex items-center gap-[10px] max-w-full">
             <span
-              className="inline-block w-3 h-[2px] shrink-0"
+              className="inline-block w-[20px] h-[3px] shrink-0"
               style={{ backgroundColor: shades[aIdx % shades.length] }}
             />
             <span
-              className="break-words leading-tight"
+              className="truncate max-w-[220px] leading-tight"
               style={{ color: aIdx === 0 ? ink : mutedInk, fontWeight: aIdx === 0 ? 600 : 400 }}
             >
               {artist.name}
@@ -565,7 +565,7 @@ export const GenreCompositionTreemap: React.FC<{
 
   if (genres.length === 0) {
     return (
-      <div className="py-5 border-t border-b border-border text-xs font-sans" style={{ color: mutedInk }}>
+      <div className="py-[32px] border-t border-b border-border text-[22px] leading-relaxed font-sans" style={{ color: mutedInk }}>
         No enriched genre tags are attached to tracks in this period. Run metadata enrichment in Settings to map your genre landscape.
       </div>
     );
@@ -580,9 +580,9 @@ export const GenreCompositionTreemap: React.FC<{
   const row1Total = row1Items.reduce((acc, g) => acc + g.count, 0);
   const row1Frac = row2Items.length > 0 ? Math.max(0.42, Math.min(0.75, row1Total / totalShown)) : 1;
 
-  const W = 460;
-  const H = 148;
-  const gap = 3;
+  const W = 944;
+  const H = 310;
+  const gap = 6;
   const r1H = row2Items.length > 0 ? Math.round((H - gap) * row1Frac) : H;
   const r2H = H - r1H - gap;
 
@@ -603,7 +603,7 @@ export const GenreCompositionTreemap: React.FC<{
     const w =
       idx === row1Items.length - 1
         ? W - cursorX
-        : Math.max(60, Math.round((W - gap * (row1Items.length - 1)) * frac));
+        : Math.max(120, Math.round((W - gap * (row1Items.length - 1)) * frac));
     tiles.push({
       x: cursorX,
       y: 0,
@@ -625,7 +625,7 @@ export const GenreCompositionTreemap: React.FC<{
       const w =
         i === row2Items.length - 1
           ? W - x2
-          : Math.max(44, Math.round((W - gap * (row2Items.length - 1)) * frac));
+          : Math.max(92, Math.round((W - gap * (row2Items.length - 1)) * frac));
       tiles.push({
         x: x2,
         y: r1H + gap,
@@ -642,8 +642,8 @@ export const GenreCompositionTreemap: React.FC<{
   const textForTile = (idx: number) => (isDark && idx <= 2 ? '#0C1014' : idx <= 2 && !isDark ? '#FAFAF7' : ink);
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-baseline justify-between text-[11px] font-sans" style={{ color: mutedInk }}>
+    <div className="space-y-[16px]">
+      <div className="flex items-baseline justify-between text-[21px] font-sans" style={{ color: mutedInk }}>
         <span className="font-medium">Genre Composition</span>
         <span className="tabular-nums">{coveragePct}% tagged coverage</span>
       </div>
@@ -651,8 +651,8 @@ export const GenreCompositionTreemap: React.FC<{
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block" role="img" aria-label="Genre composition treemap">
         {tiles.map((t) => {
           const textColor = t.idx >= 3 ? (isDark ? '#0C1014' : '#FFFFFF') : textForTile(t.idx);
-          const showLabel = t.w >= 72 && t.h >= 34;
-          const showSub = t.w >= 115 && t.h >= 58 && t.item.subGenres[0];
+          const showLabel = t.w >= 140 && t.h >= 68;
+          const showSub = t.w >= 230 && t.h >= 115 && t.item.subGenres[0];
           return (
             <g key={t.item.name}>
               <rect x={t.x} y={t.y} width={Math.max(1, t.w)} height={Math.max(1, t.h)} fill={t.color}>
@@ -661,34 +661,34 @@ export const GenreCompositionTreemap: React.FC<{
               {showLabel && (
                 <>
                   <text
-                    x={t.x + 10}
-                    y={t.y + 20}
+                    x={t.x + 20}
+                    y={t.y + 38}
                     fill={textColor}
-                    fontSize={t.idx === 0 ? '13' : '11'}
+                    fontSize={t.idx === 0 ? '26' : '21'}
                     fontWeight="700"
                     fontFamily="var(--font-sans)"
                   >
-                    {t.item.name.length > Math.floor(t.w / 7.5)
-                      ? `${t.item.name.slice(0, Math.max(4, Math.floor(t.w / 7.5) - 1))}…`
+                    {t.item.name.length > Math.floor(t.w / 14.5)
+                      ? `${t.item.name.slice(0, Math.max(4, Math.floor(t.w / 14.5) - 1))}…`
                       : t.item.name}
                   </text>
                   <text
-                    x={t.x + 10}
-                    y={t.y + 34}
+                    x={t.x + 20}
+                    y={t.y + 66}
                     fill={textColor}
-                    opacity="0.88"
-                    fontSize="11"
+                    opacity="0.9"
+                    fontSize="19"
                     fontFamily="var(--font-sans)"
                   >
                     {t.item.share}% · {t.item.count} plays
                   </text>
                   {showSub && (
                     <text
-                      x={t.x + 10}
-                      y={t.y + t.h - 10}
+                      x={t.x + 20}
+                      y={t.y + t.h - 20}
                       fill={textColor}
-                      opacity="0.75"
-                      fontSize="11"
+                      opacity="0.78"
+                      fontSize="19"
                       fontFamily="var(--font-serif)"
                       fontStyle="italic"
                     >
@@ -703,11 +703,11 @@ export const GenreCompositionTreemap: React.FC<{
       </svg>
 
       {/* Quiet Editorial Legend for compact tiles */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-sans" style={{ color: mutedInk }}>
+      <div className="flex flex-wrap gap-x-[28px] gap-y-[10px] text-[20px] font-sans" style={{ color: mutedInk }}>
         {topItems.map((g, idx) => (
-          <span key={g.name} className="inline-flex items-center gap-1.5">
+          <span key={g.name} className="inline-flex items-center gap-[10px]">
             <span
-              className="inline-block w-2 h-2"
+              className="inline-block w-[14px] h-[14px] shrink-0"
               style={{ backgroundColor: shades[idx % shades.length] }}
             />
             <span style={{ color: ink }} className="font-medium">
@@ -746,8 +746,8 @@ export const HabitRhythmHeatmap: React.FC<{
   ];
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-baseline justify-between text-[11px] font-sans" style={{ color: mutedInk }}>
+    <div className="space-y-[14px]">
+      <div className="flex items-baseline justify-between text-[21px] font-sans" style={{ color: mutedInk }}>
         <span className="font-medium">Listening Rhythm (WITA)</span>
         <span className="tabular-nums">
           {peakWeekday && peakHour
@@ -756,7 +756,7 @@ export const HabitRhythmHeatmap: React.FC<{
         </span>
       </div>
 
-      <div className="grid grid-cols-[62px_repeat(7,1fr)] gap-1.5 items-center text-[11px] font-sans">
+      <div className="grid grid-cols-[124px_repeat(7,1fr)] gap-[10px] items-center text-[19px] font-sans">
         <div />
         {weekdays.map((wd) => (
           <div key={wd} className="text-center font-medium" style={{ color: mutedInk }}>
@@ -765,7 +765,7 @@ export const HabitRhythmHeatmap: React.FC<{
         ))}
         {dayparts.map((dp) => (
           <React.Fragment key={dp.key}>
-            <div className="pr-1 text-[11px]" style={{ color: mutedInk }}>
+            <div className="pr-[8px] text-[19px]" style={{ color: mutedInk }}>
               {dp.label}
             </div>
             {weekdays.map((wd, wIdx) => {
@@ -778,7 +778,7 @@ export const HabitRhythmHeatmap: React.FC<{
                 <div
                   key={`${dp.key}-${wIdx}`}
                   title={`${wd} ${dp.label} WITA: ${count} scrobbles`}
-                  className="h-5 flex items-center justify-center tabular-nums text-[11px] font-medium"
+                  className="h-[46px] flex items-center justify-center tabular-nums text-[19px] font-medium"
                   style={{
                     backgroundColor: count === 0 ? emptyBg : accent,
                     opacity: count === 0 ? 1 : ratio,
@@ -792,10 +792,10 @@ export const HabitRhythmHeatmap: React.FC<{
           </React.Fragment>
         ))}
       </div>
-      <div className="text-[11px] font-sans flex justify-between" style={{ color: mutedInk }}>
+      <div className="text-[19px] font-sans flex justify-between gap-[16px]" style={{ color: mutedInk }}>
         <span>Cell shade indicates intensity relative to peak block</span>
         {peakHour && (
-          <span style={{ color: ink }} className="font-medium tabular-nums">
+          <span style={{ color: ink }} className="font-medium tabular-nums shrink-0">
             Most active hour: {peakHour.label} WITA
           </span>
         )}

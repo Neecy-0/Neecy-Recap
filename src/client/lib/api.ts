@@ -1,4 +1,10 @@
 import type {
+  AiCandidateStatus,
+  AiJobSummary,
+  AiMetadataCandidate,
+  AiRunTaskResponse,
+  AiStatusResponse,
+  AiTaskId,
   AppSettings,
   BookletAvailablePeriodsResponse,
   BookletDocument,
@@ -226,5 +232,54 @@ export const api = {
     return requestJson<{ ok: boolean }>(`/api/v1/workspaces/${id}`, {
       method: 'DELETE',
     });
+  },
+
+  getAiStatus(): Promise<AiStatusResponse> {
+    return requestJson<AiStatusResponse>('/api/v1/ai/status');
+  },
+
+  runAiTask<Output = unknown>(
+    taskId: AiTaskId,
+    payload: {
+      input: Record<string, unknown>;
+      targetScrobbleIds?: string[];
+      entityType?: 'normalized_scrobble' | 'track' | 'album' | 'artist';
+      entityId?: string;
+      currentMetadata?: Record<string, unknown>;
+    }
+  ): Promise<AiRunTaskResponse<Output>> {
+    return requestJson<AiRunTaskResponse<Output>>(`/api/v1/ai/tasks/${taskId}/run`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getAiJobs(): Promise<{ jobs: AiJobSummary[]; source: 'neon' | 'memory' }> {
+    return requestJson<{ jobs: AiJobSummary[]; source: 'neon' | 'memory' }>('/api/v1/ai/jobs');
+  },
+
+  getAiCandidates(
+    status?: AiCandidateStatus
+  ): Promise<{ candidates: AiMetadataCandidate[]; source: 'neon' | 'memory' }> {
+    const q = status ? `?status=${encodeURIComponent(status)}` : '';
+    return requestJson<{ candidates: AiMetadataCandidate[]; source: 'neon' | 'memory' }>(
+      `/api/v1/ai/candidates${q}`
+    );
+  },
+
+  approveAiCandidate(
+    id: string
+  ): Promise<{ candidate: AiMetadataCandidate; updated: number }> {
+    return requestJson<{ candidate: AiMetadataCandidate; updated: number }>(
+      `/api/v1/ai/candidates/${encodeURIComponent(id)}/approve`,
+      { method: 'POST' }
+    );
+  },
+
+  rejectAiCandidate(id: string): Promise<{ candidate: AiMetadataCandidate }> {
+    return requestJson<{ candidate: AiMetadataCandidate }>(
+      `/api/v1/ai/candidates/${encodeURIComponent(id)}/reject`,
+      { method: 'POST' }
+    );
   },
 };
