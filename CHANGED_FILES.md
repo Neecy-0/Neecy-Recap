@@ -1,3 +1,123 @@
+# AI Module Phase 5 — changed files (Integration Testing)
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included.
+
+| Status | Path |
+| --- | --- |
+| added | `src/server/ai/index.ts` |
+| added | `src/server/ai/__tests__/aiPhase5.test.ts` |
+| modified | `src/server/ai/application/aiService.ts` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# AI Module Phase 3/4 Review — changed files
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included.
+
+| Status | Path |
+| --- | --- |
+| removed | `src/server/ai/queue/aiQueue.ts` |
+| removed | `src/server/ai/application/runAiBatch.ts` |
+| added | `src/server/ai/__tests__/aiTasks.test.ts` |
+| modified | `src/server/ai/application/aiService.ts` |
+| modified | `src/server/ai/composition/createAiRuntime.ts` |
+| modified | `src/server/ai/tasks/genreClassify.ts` |
+| modified | `src/server/ai/tasks/bookletSummary.ts` |
+| modified | `src/server/ai/tasks/translateBooklet.ts` |
+| modified | `src/server/ai/tasks/metadataCorrection.ts` |
+| modified | `src/server/ai/validation/validateTaskOutput.ts` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# AI Module Phase 4 — changed files (Task Implementations)
+# AI Module Phase 3 — changed files (Runtime Infrastructure)
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included.
+
+| Status | Path |
+| --- | --- |
+| added | `src/server/ai/composition/createAiRuntime.ts` |
+| added | `src/server/ai/cache/r2Cache.ts` |
+| added | `src/server/ai/queue/aiQueue.ts` |
+| added | `src/server/ai/usage/usageTracker.ts` |
+| added | `src/server/ai/application/aiService.ts` |
+| added | `src/server/ai/application/runAiBatch.ts` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# AI Module Contract — changed files (CAI_ MODULE.md)
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included. This section records the contract files only.
+
+| Status | Path |
+| --- | --- |
+| added | `CAI_ MODULE.md` |
+| added | `AGENTS.md` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# AI Module Phase 2 — changed files (Provider Adapters and Conditional Fallback)
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included.
+
+| Status | Path |
+| --- | --- |
+| added | `src/server/ai/providers/presets.ts` |
+| added | `src/server/ai/providers/gemini.ts` |
+| added | `src/server/ai/providers/openAiCompatible.ts` |
+| added | `src/server/ai/providers/workersAi.ts` |
+| added | `src/server/ai/providers/fallback.ts` |
+| added | `src/server/ai/providers/index.ts` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# AI Module Phase 1 — changed files (Ports and Validation Contracts)
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included.
+
+| Status | Path |
+| --- | --- |
+| added | `src/server/ai/ports/aiProvider.ts` |
+| added | `src/server/ai/ports/aiTask.ts` |
+| added | `src/server/ai/ports/aiCachePort.ts` |
+| added | `src/server/ai/ports/budgetPort.ts` |
+| added | `src/server/ai/ports/errors.ts` |
+| added | `src/server/ai/validation/validateTaskInput.ts` |
+| added | `src/server/ai/validation/validateTaskOutput.ts` |
+| modified | `src/server/ai/aiJobService.ts` |
+| modified | `src/server/ai/aiCache.ts` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# AI Module Phase 0 Audit — changed files
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included.
+
+| Status | Path |
+| --- | --- |
+| added | `docs/ai-phase0-audit.md` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
+# Batch G — changed files (AI batch runner and cache, infrastructure only)
+
+Extract at the repository root. All paths are relative to the repo root.
+No database migration, DDL, commit, or deployment is included. This section records the contract files only.
+
+| Status | Path |
+| --- | --- |
+| added | `CAI_ MODULE.md` |
+| added | `AGENTS.md` |
+| modified | `CHANGELOG.md` |
+| modified | `CHANGED_FILES.md` |
+
 # Batch G — changed files (AI batch runner and cache, infrastructure only)
 
 Extract at the repository root. All paths are relative to the repo root.

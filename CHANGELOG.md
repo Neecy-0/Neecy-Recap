@@ -1,5 +1,129 @@
 # Changelog
 
+## 2026-12-27 — Phase 5: AI Integration Testing
+
+### Added
+- **`src/server/ai/index.ts`**: Public API barrel exporting contracts, tasks, providers, composition, application services, cache, usage tracking, and validation.
+- **`src/server/ai/__tests__/aiPhase5.test.ts`**: 17 integration tests covering fallback behavior, structured output, cache invalidation, request limits, idempotency, metadata integrity, booklet consistency, and `runTaskById` composition wiring.
+
+### Fixed
+- **`src/server/ai/application/aiService.ts`**: cache input hash now uses `JSON.stringify(decodedInput)` instead of `String(decodedInput)` so objects hash to distinct keys (previously all objects hashed to `"[object Object]"`).
+
+### Verified
+- `tsc --noEmit` passes.
+- All 44 AI tests pass (7 aiJobService + 20 aiTasks + 17 aiPhase5).
+- Rules A–E still apply.
+
+## 2026-12-27 — Phase 3/4 Review: Remove Unused Queue, Wire Tasks
+
+### Removed
+- **`src/server/ai/queue/aiQueue.ts`**: unused in-memory queue (nothing imported it). Idempotency contract (rule D) is expressed through the existing `enrichment_jobs` PostgreSQL queue and `enrichmentWorker.ts` lease pattern instead.
+- **`src/server/ai/application/runAiBatch.ts`**: redundant with `aiJobService.ts` batch logic. Replaced by `runTaskBatch` in `aiService.ts`, which runs each input through `runTask`.
+
+### Changed
+- **`src/server/ai/application/aiService.ts`**: added `runTaskBatch` (batch helper) and `BatchResult`/`BatchItemResult`/`BatchOptions` types. Reuses `runTask` per input; budget exhaustion leaves remaining items pending.
+- **`src/server/ai/composition/createAiRuntime.ts`**: wires all four tasks into `AiRuntime.tasks` (a `Map` keyed by task id) and exports `runTaskById(runtime, taskId, input)` to invoke any registered task by id.
+- **`src/server/ai/validation/validateTaskOutput.ts`**: cached values stored as JSON strings are now parsed before schema validation.
+- **Task modules** (`genreClassify`, `bookletSummary`, `translateBooklet`, `metadataCorrection`): pass `validationRules` to `validateTaskInput` so required-field checks run; batch functions return `BatchResult`; use `runTaskBatch` instead of deleted `runAiBatch`.
+
+### Verified
+- `tsc --noEmit` passes.
+- `aiJobService.test.ts` AI-1..AI-7 all pass.
+- `aiTasks.test.ts` 20 tests pass (task contracts, validation, pipeline, batch, `runTaskById`, budget stop).
+- Rules A–E still apply.
+
+## 2026-12-27 — Phase 4: AI Task Implementations
+
+### Added
+- **`src/server/ai/tasks/genreClassify.ts`**: genreClassify task — classifies a track's main genre and sub-genre with confidence. Input: `{ trackName, artistName, albumName?, existingMainGenre?, existingSubGenre? }`. Output: `{ mainGenre, subGenre, confidence }`. Requires structuredOutput: true.
+- **`src/server/ai/tasks/bookletSummary.ts`**: bookletSummary task — summarizes booklet aggregated data into narrative text. Input: `{ periodLabel, totals, topArtists, topTracks, topGenres, rhythm? }`. Output: `{ summary, highlights }`. Requires structuredOutput: true.
+- **`src/server/ai/tasks/translateBooklet.ts`**: translateBooklet task — translates booklet text content to a target language. Input: `{ text, targetLanguage, sourceLanguage? }`. Output: `{ translatedText, sourceLanguage }`. Requires structuredOutput: true.
+- **`src/server/ai/tasks/metadataCorrection.ts`**: metadataCorrection task — corrects a single metadata field value. Input: `{ field, currentValue, context? }`. Output: `{ correctedValue, reason, confidence }`. Requires structuredOutput: true.
+- **`src/server/ai/tasks/index.ts`**: Task registry — exports all four tasks and a `TASKS` map keyed by task id.
+
+### Design
+- Each task defines input/output schemas (encode/decode/parse), request limits, and validation rules per the `AiTask` port contract.
+- Each task exposes `run<TaskName>` (single input via `runTask`) and `run<TaskName>Batch` (multiple inputs via `runAiBatch`).
+- Model IDs come from presets (not hardcoded in tasks). Tasks never access the database or know concrete providers.
+- Input validation runs before the provider call; output validation runs before caching. AI output is never final until it passes validation.
+
+### Verified
+- `tsc --noEmit` passes.
+- `aiJobService.test.ts` AI-1..AI-7 all pass.
+- Rules A–E still apply: budgetPort bridges to subrequestBudget (A); contract key format (B); r2Cache is `AiCachePort` only (C); queue idempotency contract (D); `genreClassifier.ts` untouched (E).
+
+## 2026-12-27 — Phase 3: AI Runtime Infrastructure
+
+### Added
+- **`src/server/ai/composition/createAiRuntime.ts`**: Composition layer — the only place that reads environment and assembles providers, cache, budget, and usage tracking. Providers never read `process.env` directly; config is injected.
+- **`src/server/ai/cache/r2Cache.ts`**: R2-backed `AiCachePort` adapter (get/put only). No dependency on Gemini, OpenRouter, or Workers AI (rule C). Best-effort reads/writes under the `ai/` prefix of the artwork bucket.
+- **`src/server/ai/queue/aiQueue.ts`**: In-memory AI job queue with idempotency contract (rule D): stable job ID (UUID), idempotency-key deduplication, lease/ownership with atomic validation, retry with exponential backoff, dead-letter handling, and lease-expiry recovery after consumer failure. Follows the `enrichmentWorker.ts` lease pattern.
+- **`src/server/ai/usage/usageTracker.ts`**: Usage tracking — records tokens, latency, provider, and task per completed AI request. Bounded ring buffer; no monetary budget.
+- **`src/server/ai/application/aiService.ts`**: Application service for single-task execution: validate input → provider → validate output → cache → track usage. AI output is never final until it passes validation.
+- **`src/server/ai/application/runAiBatch.ts`**: Batch application service — runs one task over many inputs through `aiService`, respecting the invocation budget. One failure does not stop the batch; budget exhaustion leaves remaining items pending.
+
+### Modified
+- **`src/server/ai/application/aiService.ts`**: imports `aiCacheKey` from `aiCachePort.ts` (contract key format: `ai:<taskId>:v<taskVersion>:p<promptVersion>:s<schemaVersion>:<inputHash>`).
+
+### Verified
+- `tsc --noEmit` passes.
+- `aiJobService.test.ts` AI-1..AI-7 all pass.
+- Rules A–E applied: budgetPort bridges to subrequestBudget (A); cache key includes task/version/prompt/schema/input hash (B); r2Cache is `AiCachePort` only with no provider dependency (C); queue has stable job ID + idempotency key + lease/ownership + retry + dead-letter + recovery (D); `genreClassifier.ts` untouched (E).
+
+## 2026-12-27 — Phase 2: AI Provider Adapters and Conditional Fallback
+
+### Added
+- **`src/server/ai/providers/presets.ts`**: Per-task model presets (model ID, provider preference, capabilities, prompt/schema versions). Model IDs are open items — not hardcoded in tasks.
+- **`src/server/ai/providers/gemini.ts`**: Gemini native API adapter. Auth via GEMINI_API_KEY (injected by composition layer). Normalized response output.
+- **`src/server/ai/providers/openAiCompatible.ts`**: OpenRouter (OpenAI-compatible) adapter. Auth via OPENROUTER_API_KEY.
+- **`src/server/ai/providers/workersAi.ts`**: Cloudflare Workers AI adapter. Uses WORKERS_AI_BINDING, no extra API key.
+- **`src/server/ai/providers/fallback.ts`**: Conditional fallback provider (Gemini → OpenRouter → Workers AI). Error classification per contract 6.1: config/input errors stop without fallback; transient errors retry then fall back; unsupported capability skips provider; budget exhaustion stops request. Capability gating per task requirements.
+- **`src/server/ai/providers/index.ts`**: Provider registry exports.
+
+### Verified
+- `tsc --noEmit` passes.
+- `aiJobService.test.ts` AI-1..AI-7 all pass.
+- Rules A–E applied: budgetPort bridges to subrequestBudget (A); presets separate model config from tasks (E-compatible); r2Cache is AiCachePort only with no provider dependency (C).
+
+## 2026-12-27 — Phase 1: AI Module Ports and Validation Contracts
+
+### Added
+- **`src/server/ai/ports/aiProvider.ts`**: `AiProvider`, `AiProviderCapabilities`, `AiCompletionRequest`, `AiCompletionResult` contracts.
+- **`src/server/ai/ports/aiTask.ts`**: `AiTask` contract (id, version, schemas, prompt version, model config, capabilities, limits, validation rules).
+- **`src/server/ai/ports/aiCachePort.ts`**: `AiCachePort` plus contract key format `ai:<taskId>:v<taskVersion>:p<promptVersion>:s<schemaVersion>:<inputHash>` and invalidation policy (rule B).
+- **`src/server/ai/ports/budgetPort.ts`**: request-limit guard + usage accounting bridging to `subrequestBudget.ts` AI reserve; no second limit system (rule A).
+- **`src/server/ai/ports/errors.ts`**: AI error types (`AiConfigurationError`, `AiInputError`, `AiOutputError`, `AiProviderError`, `AiUnsupportedCapabilityError`, `AiBudgetExceededError`).
+- **`src/server/ai/validation/validateTaskInput.ts`**: input validation treating external input as untrusted.
+- **`src/server/ai/validation/validateTaskOutput.ts`**: output validation; failed validation is not stored as final result.
+
+### Modified
+- **`src/server/ai/aiJobService.ts`**: budget routed through `budgetPort` (rule A); imports aligned to new ports.
+- **`src/server/ai/aiCache.ts`**: contract key format support via `buildCacheKey`; backward-compatible `aiCacheKey` kept for existing tests; budget routed through `budgetPort` (rule B); `r2Cache.ts` responsibility clarified as `AiCachePort` only, no provider dependency (rule C).
+- **`docs/ai-phase0-audit.md`**: unchanged (Phase 0 report).
+
+### Verified
+- `tsc --noEmit` passes.
+- `aiJobService.test.ts` AI-1..AI-7 all pass.
+- `genreClassifier.ts` untouched (rule E); deterministic and AI task remain separate.
+
+## 2026-12-27 — Phase 0: AI Module Audit Report
+
+### Added
+- **`docs/ai-phase0-audit.md`**: Phase 0 audit report covering existing-component inventory, gap analysis, dependency map, file change proposal, and CPU/execution risk assessment for `src/server/ai/`. Finds ports, tasks, providers, composition, application services, validation, observability, and queue integration missing; `aiJobService.ts`, `aiCache.ts`, `subrequestBudget.ts`, DB schema, and enrichment worker present as reusable infrastructure.
+
+### Governance
+- Per the contract: no automatic repo changes, no commit, no deployment, no production database change, and no change to existing persistence contracts (ListenBrainz, MusicBrainz, CAA). Implementation begins only after the Phase 0 repository audit.
+
+## 2026-12-27 — AI Module Contract (CAI_ MODULE.md)
+
+### Added
+- **`CAI_ MODULE.md`**: Technical architecture and implementation contract for the Neecap AI module (`src/server/ai/`). Defines provider-independent ports, three providers (Gemini, OpenRouter, Cloudflare Workers AI) with conditional fallback, four tasks (genre classification, booklet summary, translate booklet, metadata correction), R2 cache via AiCachePort, Neon job status/usage logs, Cloudflare Queues execution, request-level limits with usage tracking, and security/data integrity rules.
+- **`AGENTS.md`**: Agent instructions referencing `CAI_ MODULE.md` as the binding contract for the AI module implementation.
+- **`CHANGED_FILES.md`**: New section listing files added by this contract.
+
+### Governance
+- Per the contract: no automatic repo changes, no commit, no deployment, no production database change, and no change to existing persistence contracts (ListenBrainz, MusicBrainz, CAA). Implementation begins only after the Phase 0 repository audit.
+
 ## 2026-12-22 — P1 Button Motion (Impeccable Motion Audit)
 
 ### Added
