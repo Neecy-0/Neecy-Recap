@@ -38,5 +38,9 @@
       "binding": "ARTWORK_STORAGE",
       "bucket_name": "neecap-r2"
     }
-  ]
+  ],
+  "ai": {
+    "binding": "WORKERS_AI_BINDING"
+  },
+  // ...
 }
