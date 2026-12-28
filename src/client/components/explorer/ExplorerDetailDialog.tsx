@@ -9,7 +9,6 @@ import {
   ChevronRight,
   ClipboardPaste,
   Copy,
-  Disc3,
   Pencil,
   RefreshCw,
   Sparkles,
@@ -28,6 +27,7 @@ import type {
   ScrobbleSortDirection,
 } from '../../../shared/types.ts';
 import { api } from '../../lib/api.ts';
+import { FermataHalfNoteIcon } from './ExplorerGroupVisual.tsx';
 import { formatListenBrainzTooltip, getBrowserTimeZone } from '../../lib/time.ts';
 import type { ApiTimeRequest } from '../TimeScope.tsx';
 import { Button } from '../ui/Button.tsx';
@@ -318,11 +318,12 @@ const TrackArtwork: React.FC<{ url?: string | null }> = ({ url }) => {
           src={url}
           alt=""
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="w-full h-full object-cover"
         />
       ) : (
-        <Disc3 className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+        <FermataHalfNoteIcon className="w-6 h-6 text-ink-muted" />
       )}
     </span>
   );

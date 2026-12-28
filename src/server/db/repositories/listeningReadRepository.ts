@@ -1244,6 +1244,16 @@ export class ListeningReadRepository {
     const relYearExpr = `COALESCE(n.release_year, al.release_year)`;
     const mainGenreExpr = `NULLIF(COALESCE(n.main_genre_name, al.main_genre_name, ar.main_genre_name), '')`;
     const areaExpr = `NULLIF(COALESCE(n.area_name, ar.area_name, ar.country_code), '')`;
+    const coverArtAggSql =
+      config.dimension === 'artist'
+        ? `COALESCE(MAX(NULLIF(ar.image_url, '')), MAX(NULLIF(ar.image_wide_url, '')), MAX(NULLIF(al.cover_art_url, '')), MAX(NULLIF(n.cover_art_url, '')))`
+        : config.dimension === 'album'
+        ? `COALESCE(MAX(NULLIF(al.cover_art_url, '')), MAX(NULLIF(n.cover_art_url, '')))`
+        : config.dimension === 'track'
+        ? `COALESCE(MAX(NULLIF(n.cover_art_url, '')), MAX(NULLIF(al.cover_art_url, '')))`
+        : `NULL::text`;
+    const countryCodeAggSql =
+      config.dimension === 'area' ? `MAX(NULLIF(ar.country_code, ''))` : `NULL::text`;
 
     const [summaryRes, bucketRes, dailyBucketRes, linkRes, treeRes] = await Promise.all([
       db.query<{
@@ -1280,6 +1290,8 @@ export class ListeningReadRepository {
         avg_release_year: string | number | null;
         dominant_decade: string | number | null;
         meta_status: MetadataStatus | null;
+        cover_art_url: string | null;
+        country_code: string | null;
       }>(
         `SELECT
            ${primary.keyExpr} AS b_key,
@@ -1293,7 +1305,9 @@ export class ListeningReadRepository {
            COUNT(DISTINCT TO_CHAR((n.listened_at_utc AT TIME ZONE ${tzParam})::date, 'YYYY-MM-DD'))::int AS listening_days,
            ROUND(AVG(${relYearExpr}))::int AS avg_release_year,
            MODE() WITHIN GROUP (ORDER BY (FLOOR(${relYearExpr} / 10.0)::int * 10)) AS dominant_decade,
-           MIN(n.metadata_status) AS meta_status
+           MIN(n.metadata_status) AS meta_status,
+           ${coverArtAggSql} AS cover_art_url,
+           ${countryCodeAggSql} AS country_code
          ${buildNormalizedJoinSql()}
          WHERE ${whereSql}
          GROUP BY 1, 2;`,
@@ -1420,6 +1434,8 @@ export class ListeningReadRepository {
       avgReleaseYear: number;
       dominantDecade: number;
       metaStatus?: MetadataStatus;
+      coverArtUrl: string | null;
+      countryCode: string | null;
       dailyVals: number[];
       dailyStats: DailyAgg[];
     }
@@ -1441,6 +1457,8 @@ export class ListeningReadRepository {
           listeningDays: 0,
           avgReleaseYear: 0,
           dominantDecade: 0,
+          coverArtUrl: null,
+          countryCode: null,
           dailyVals: [],
           dailyStats: [],
         };
@@ -1473,6 +1491,8 @@ export class ListeningReadRepository {
       e.avgReleaseYear = row.avg_release_year ? Number(row.avg_release_year) : 0;
       e.dominantDecade = row.dominant_decade ? Number(row.dominant_decade) : 0;
       e.metaStatus = row.meta_status ?? undefined;
+      e.coverArtUrl = row.cover_art_url ?? null;
+      e.countryCode = row.country_code ?? null;
       e.dailyStats = dailyMap.get(row.b_key) ?? [];
       e.dailyVals = e.dailyStats.map((d) => d.count).sort((a, b) => a - b);
     }
@@ -1592,6 +1612,8 @@ export class ListeningReadRepository {
           uniqueGenres: b.uniqueGenres,
           uniqueAreas: b.uniqueAreas,
           listeningDays: b.listeningDays,
+          ...(b.coverArtUrl ? { coverArtUrl: b.coverArtUrl } : {}),
+          ...(b.countryCode ? { countryCode: b.countryCode } : {}),
         },
       };
     });

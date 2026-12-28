@@ -1045,6 +1045,9 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
     genres: Set<string>;
     areas: Set<string>;
     releaseYears: number[];
+    coverArtUrl: string | null;
+    coverArtPriority: number;
+    countryCode: string | null;
     days: Set<string>;
     dailyCounts: Map<string, number>;
     dailyStats: Map<
@@ -1077,6 +1080,9 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
         genres: new Set(),
         areas: new Set(),
         releaseYears: [],
+        coverArtUrl: null,
+        coverArtPriority: 99,
+        countryCode: null,
         days: new Set(),
         dailyCounts: new Map(),
         dailyStats: new Map(),
@@ -1119,6 +1125,41 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
 
     const dims = resolveScrobbleDimensions(s, lookups, dimsCache);
     const albumEntity = s.albumId ? lookups.albums.get(s.albumId) : undefined;
+    const artistEntity = s.artistId ? lookups.artists.get(s.artistId) : undefined;
+    if (
+      config.dimension === 'artist' ||
+      config.dimension === 'album' ||
+      config.dimension === 'track'
+    ) {
+      const candidates: Array<[string | null | undefined, number]> =
+        config.dimension === 'artist'
+          ? [
+              [artistEntity?.imageUrl, 1],
+              [artistEntity?.imageWideUrl, 2],
+              [albumEntity?.coverArtUrl, 3],
+              [s.coverArtUrl, 4],
+            ]
+          : config.dimension === 'album'
+          ? [
+              [albumEntity?.coverArtUrl, 1],
+              [s.coverArtUrl, 2],
+            ]
+          : [
+              [s.coverArtUrl, 1],
+              [albumEntity?.coverArtUrl, 2],
+            ];
+      for (const [url, priority] of candidates) {
+        const trimmed = url?.trim();
+        if (trimmed && priority < b.coverArtPriority) {
+          b.coverArtUrl = trimmed;
+          b.coverArtPriority = priority;
+          break;
+        }
+      }
+    } else if (config.dimension === 'area' && !b.countryCode) {
+      const cc = artistEntity?.country?.trim();
+      if (cc) b.countryCode = cc;
+    }
     const scrobbleColorId = buildScrobbleColorIdentity(
       s,
       config.dimension,
@@ -1300,6 +1341,8 @@ export function executeDataQuery(config: DataQueryConfig): DataQueryResult {
         uniqueGenres: b.genres.size,
         uniqueAreas: b.areas.size,
         listeningDays: b.days.size,
+        ...(b.coverArtUrl ? { coverArtUrl: b.coverArtUrl } : {}),
+        ...(b.countryCode ? { countryCode: b.countryCode } : {}),
       },
     };
   });

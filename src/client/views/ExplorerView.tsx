@@ -18,6 +18,7 @@ import { inputClass, selectClass } from '../components/ui/Field.tsx';
 import { FigureCaption, PageMasthead, SectionMark } from '../components/editorial.tsx';
 import { Reveal } from '../components/motion/Reveal.tsx';
 import { ExplorerDetailDialog } from '../components/explorer/ExplorerDetailDialog.tsx';
+import { ExplorerGroupVisual } from '../components/explorer/ExplorerGroupVisual.tsx';
 
 interface ExplorerViewProps {
   refreshToken: number;
@@ -112,6 +113,11 @@ function formatGroupLabel(dimension: DimensionKey, label: string): string {
 function numberFromExtra(row: QueryDataPoint, key: string): number {
   const value = row.extra?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function stringFromExtra(row: QueryDataPoint, key: string): string | null {
+  const value = row.extra?.[key];
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
 function groupSubLabel(dimension: DimensionKey, row: QueryDataPoint): string {
@@ -482,6 +488,13 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                   const rank = (safeGroupPage - 1) * GROUP_PAGE_SIZE + idx + 1;
                   const label = formatGroupLabel(dimension, row.label);
                   const sub = groupSubLabel(dimension, row);
+                  const showVisual =
+                    dimension === 'track' ||
+                    dimension === 'artist' ||
+                    dimension === 'album' ||
+                    dimension === 'area';
+                  const coverArtUrl = stringFromExtra(row, 'coverArtUrl');
+                  const countryCode = stringFromExtra(row, 'countryCode');
                   return (
                     <li key={row.key}>
                       <button
@@ -495,12 +508,22 @@ export const ExplorerView: React.FC<ExplorerViewProps> = ({
                         <span className="font-mono text-[11px] leading-[14px] tabular-nums text-ink-muted">
                           {String(rank).padStart(2, '0')}
                         </span>
-                        <span className="min-w-0">
-                          <span className="block text-[13px] leading-[18px] font-medium text-ink break-words">
-                            {label}
-                          </span>
-                          <span className="mt-0.5 block text-[12px] leading-[16px] text-ink-muted md:hidden">
-                            {sub} · {row.share}%
+                        <span className="min-w-0 flex items-center gap-3">
+                          {showVisual && (
+                            <ExplorerGroupVisual
+                              dimension={dimension}
+                              label={label}
+                              coverArtUrl={coverArtUrl}
+                              countryCode={countryCode}
+                            />
+                          )}
+                          <span className="min-w-0">
+                            <span className="block text-[13px] leading-[18px] font-medium text-ink break-words">
+                              {label}
+                            </span>
+                            <span className="mt-0.5 block text-[12px] leading-[16px] text-ink-muted md:hidden">
+                              {sub} · {row.share}%
+                            </span>
                           </span>
                         </span>
                         <span className="font-mono text-[12px] md:text-[13px] tabular-nums text-ink text-right">
